@@ -1,14 +1,15 @@
+use crate::animator::SiteSnapshot;
 use crate::config::SiteEntry;
 use crate::monitor::PanelGeometry;
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
-    CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, InvalidateRect,
-    LineTo, MoveToEx, RoundRect, SelectObject, SetBkMode, SetTextColor, UpdateWindow,
-    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER,
-    DT_SINGLELINE, DT_VCENTER, FF_SWISS, FW_MEDIUM, FW_NORMAL, FW_SEMIBOLD, HFONT,
-    OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
+    CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC,
+    InvalidateRect, LineTo, MoveToEx, ReleaseDC, RoundRect, SelectObject, SetBkMode,
+    SetTextColor, UpdateWindow, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
+    DEFAULT_PITCH, DT_CENTER, DT_SINGLELINE, DT_VCENTER, FF_SWISS, FW_MEDIUM, FW_NORMAL,
+    FW_SEMIBOLD, HDC, HFONT, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
@@ -286,6 +287,38 @@ impl TabBar {
         }
     }
 
+    pub fn render_snapshot(&self) -> Option<SiteSnapshot> {
+        unsafe {
+            let state = &*self.state_ptr;
+            let w = state.width;
+            let h = state.height;
+            if w <= 0 || h <= 0 {
+                return None;
+            }
+            let screen_dc = GetDC(null_mut());
+            if screen_dc.is_null() {
+                return None;
+            }
+            let mem_dc = CreateCompatibleDC(screen_dc);
+            if mem_dc.is_null() {
+                ReleaseDC(null_mut(), screen_dc);
+                return None;
+            }
+            let bmp = CreateCompatibleBitmap(screen_dc, w, h);
+            if bmp.is_null() {
+                DeleteDC(mem_dc);
+                ReleaseDC(null_mut(), screen_dc);
+                return None;
+            }
+            let old_bmp = SelectObject(mem_dc, bmp);
+            paint_tabbar_into_dc(mem_dc, w, h, state);
+            SelectObject(mem_dc, old_bmp);
+            DeleteDC(mem_dc);
+            ReleaseDC(null_mut(), screen_dc);
+            Some(SiteSnapshot::from_raw(bmp, w, h))
+        }
+    }
+
     pub fn hide(&self) {
         unsafe {
             ShowWindow(self.hwnd, SW_HIDE);
@@ -533,6 +566,22 @@ unsafe fn paint_tabbar(hwnd: HWND, state: &TabBarState) {
     let bmp = CreateCompatibleBitmap(hdc, w, h);
     let old_bmp = SelectObject(mem_dc, bmp);
 
+    paint_tabbar_into_dc(mem_dc, w, h, state);
+
+    BitBlt(hdc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY);
+    SelectObject(mem_dc, old_bmp);
+    DeleteObject(bmp);
+    DeleteDC(mem_dc);
+    EndPaint(hwnd, &ps);
+}
+
+unsafe fn paint_tabbar_into_dc(mem_dc: HDC, w: i32, h: i32, state: &TabBarState) {
+    let rc = RECT {
+        left: 0,
+        top: 0,
+        right: w,
+        bottom: h,
+    };
     let bg_brush = CreateSolidBrush(COL_BG);
     FillRect(mem_dc, &rc, bg_brush);
     DeleteObject(bg_brush);
@@ -650,12 +699,6 @@ unsafe fn paint_tabbar(hwnd: HWND, state: &TabBarState) {
     DeleteObject(font);
     DeleteObject(font_bold);
     DeleteObject(icon_font);
-
-    BitBlt(hdc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY);
-    SelectObject(mem_dc, old_bmp);
-    DeleteObject(bmp);
-    DeleteDC(mem_dc);
-    EndPaint(hwnd, &ps);
 }
 
 unsafe fn create_ui_font(dpi: u32, bold: bool) -> HFONT {

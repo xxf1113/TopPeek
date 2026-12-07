@@ -20,10 +20,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowRect,
     GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW,
     SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE,
-    GW_HWNDPREV, GW_OWNER, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, SW_SHOW,
-    SW_SHOWNOACTIVATE, WM_CLOSE, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_THICKFRAME,
+    GW_HWNDPREV, GW_OWNER, HWND_NOTOPMOST, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE,
+    WM_CLOSE, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_THICKFRAME,
 };
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -242,13 +241,12 @@ pub fn prepare_panel_window(hwnd: HWND) {
         ShowWindow(hwnd, SW_HIDE);
 
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        let new_ex =
-            (ex & !(WS_EX_APPWINDOW as isize)) | (WS_EX_TOOLWINDOW as isize) | (WS_EX_TOPMOST as isize);
+        let new_ex = (ex & !(WS_EX_APPWINDOW as isize)) | (WS_EX_TOOLWINDOW as isize);
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new_ex);
 
         SetWindowPos(
             hwnd,
-            HWND_TOPMOST,
+            HWND_NOTOPMOST,
             0,
             0,
             0,
@@ -353,13 +351,53 @@ pub fn position_edge_window(
     };
 
     unsafe {
-        if make_visible {
-            if IsIconic(hwnd) != 0 {
-                ShowWindow(hwnd, SW_RESTORE);
-            }
-            ShowWindow(hwnd, if activate { SW_SHOW } else { SW_SHOWNOACTIVATE });
+        if make_visible && IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
         }
         SetWindowPos(hwnd, insert_after, win_x, win_y, win_w, win_h, flags);
+    }
+}
+
+pub fn show_edge_notopmost(
+    hwnd: HWND,
+    geom: &PanelGeometry,
+    visible_top_y: i32,
+    insets: FrameInsets,
+    make_visible: bool,
+) {
+    let web_top_y = visible_top_y + geom.tab_bar_h;
+    let win_x = geom.vis_x - insets.left;
+    let win_y = web_top_y - insets.top - geom.titlebar_crop_px;
+    let win_w = geom.vis_w + insets.left + insets.right;
+    let win_h = geom.web_h + insets.top + geom.titlebar_crop_px + insets.bottom;
+    let mut flags = SWP_NOACTIVATE;
+    if make_visible {
+        flags |= SWP_SHOWWINDOW;
+    }
+
+    unsafe {
+        if make_visible && IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        }
+        SetWindowPos(hwnd, HWND_NOTOPMOST, win_x, win_y, win_w, win_h, flags);
+    }
+}
+
+pub fn set_edge_topmost(hwnd: HWND, topmost: bool) {
+    if !is_valid_window(hwnd) {
+        return;
+    }
+    let insert_after = if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            insert_after,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+        );
     }
 }
 

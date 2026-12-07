@@ -31,6 +31,12 @@ pub struct SiteSnapshot {
     pub h: i32,
 }
 
+impl SiteSnapshot {
+    pub fn from_raw(bmp: HBITMAP, w: i32, h: i32) -> Self {
+        Self { bmp, w, h }
+    }
+}
+
 impl Drop for SiteSnapshot {
     fn drop(&mut self) {
         if !self.bmp.is_null() {

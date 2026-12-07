@@ -17,7 +17,8 @@ use edge::{
     activate_edge_window, close_edge_window, find_edge_exe, hide_edge_window, is_owned_by_edge,
     is_valid_window, is_window_above, is_window_showing, measure_frame_insets,
     move_panel_pair_fast, position_edge_window, read_edge_visible_rect, refresh_edge_window,
-    resize_edge_no_zorder, spawn_and_capture_app_window, wait_vsync, FrameInsets,
+    resize_edge_no_zorder, set_edge_topmost, show_edge_notopmost, spawn_and_capture_app_window,
+    wait_vsync, FrameInsets,
 };
 use monitor::{
     compute_geometry, ease_out_cubic, ease_out_expo, is_fullscreen_active, is_in_hot_zone,
@@ -412,52 +413,45 @@ impl AppState {
         }
         let insert_after = self.visible_tabbar_hwnd().or(proxy_hwnd);
         let mut insets = self.current_insets();
-        position_edge_window(
-            hwnd,
-            &self.geom,
-            self.mon.top,
-            insets,
-            false,
-            true,
-            insert_after,
-        );
-        if self.insets.is_none() {
-            if let Some(measured) = measure_frame_insets(hwnd) {
-                self.insets = Some(measured);
-                insets = measured;
-                position_edge_window(
-                    hwnd,
-                    &self.geom,
-                    self.mon.top,
-                    insets,
-                    false,
-                    false,
-                    insert_after,
-                );
-            }
-        }
         if activate {
+            show_edge_notopmost(hwnd, &self.geom, self.mon.top, insets, true);
+            if self.insets.is_none() {
+                if let Some(measured) = measure_frame_insets(hwnd) {
+                    self.insets = Some(measured);
+                    insets = measured;
+                    show_edge_notopmost(hwnd, &self.geom, self.mon.top, insets, false);
+                }
+            }
             if self.cfg.auto_focus_on_show {
                 focus::force_foreground_window(hwnd);
             } else {
                 activate_edge_window(hwnd);
             }
-            if let Some(proxy) = &self.anim_proxy {
-                proxy.bring_to_top();
-                let proxy_h = proxy.hwnd();
-                if let Some(tb) = &mut self.tab_bar {
-                    tb.position_behind(proxy_h, &self.geom, self.mon.top);
-                }
-            }
+        } else {
             position_edge_window(
                 hwnd,
                 &self.geom,
                 self.mon.top,
                 insets,
                 false,
-                false,
+                true,
                 insert_after,
             );
+            if self.insets.is_none() {
+                if let Some(measured) = measure_frame_insets(hwnd) {
+                    self.insets = Some(measured);
+                    insets = measured;
+                    position_edge_window(
+                        hwnd,
+                        &self.geom,
+                        self.mon.top,
+                        insets,
+                        false,
+                        false,
+                        insert_after,
+                    );
+                }
+            }
         }
     }
 
@@ -581,15 +575,15 @@ impl AppState {
             }
             let tb_hwnd = self.visible_tabbar_hwnd();
             let mut insets = self.current_insets();
-            position_edge_window(hwnd, &self.geom, start_y, insets, false, true, tb_hwnd);
-            if self.insets.is_none() {
-                if let Some(measured) = measure_frame_insets(hwnd) {
-                    self.insets = Some(measured);
-                    insets = measured;
-                    position_edge_window(hwnd, &self.geom, start_y, insets, false, false, tb_hwnd);
-                }
-            }
             if activate_on_finish {
+                show_edge_notopmost(hwnd, &self.geom, start_y, insets, true);
+                if self.insets.is_none() {
+                    if let Some(measured) = measure_frame_insets(hwnd) {
+                        self.insets = Some(measured);
+                        insets = measured;
+                        show_edge_notopmost(hwnd, &self.geom, start_y, insets, false);
+                    }
+                }
                 if self.cfg.auto_focus_on_show {
                     focus::force_foreground_window(hwnd);
                 } else {
@@ -598,7 +592,23 @@ impl AppState {
                 if let Some(tb) = &self.tab_bar {
                     tb.bring_to_top();
                 }
-                position_edge_window(hwnd, &self.geom, start_y, insets, false, false, tb_hwnd);
+            } else {
+                position_edge_window(hwnd, &self.geom, start_y, insets, false, true, tb_hwnd);
+                if self.insets.is_none() {
+                    if let Some(measured) = measure_frame_insets(hwnd) {
+                        self.insets = Some(measured);
+                        insets = measured;
+                        position_edge_window(
+                            hwnd,
+                            &self.geom,
+                            start_y,
+                            insets,
+                            false,
+                            false,
+                            tb_hwnd,
+                        );
+                    }
+                }
             }
             self.current_top_y = start_y;
             wait_vsync();
@@ -792,15 +802,17 @@ impl AppState {
                                 tb.position_behind(proxy_h, &self.geom, self.mon.top);
                             }
                         }
-                        position_edge_window(
-                            hwnd,
-                            &self.geom,
-                            self.mon.top,
-                            self.current_insets(),
-                            false,
-                            false,
-                            tb_hwnd.or(proxy_hwnd),
-                        );
+                        if !activate_on_finish {
+                            position_edge_window(
+                                hwnd,
+                                &self.geom,
+                                self.mon.top,
+                                self.current_insets(),
+                                false,
+                                false,
+                                tb_hwnd.or(proxy_hwnd),
+                            );
+                        }
                         wait_vsync();
                         if let Some(proxy) = &mut self.anim_proxy {
                             proxy.stop();
@@ -933,15 +945,6 @@ impl AppState {
                             tb.position_behind(proxy_h, &self.geom, self.mon.top);
                         }
                     }
-                    position_edge_window(
-                        hwnd,
-                        &self.geom,
-                        self.mon.top,
-                        self.current_insets(),
-                        false,
-                        false,
-                        tb_hwnd.or(proxy_hwnd),
-                    );
                     wait_vsync();
                     if let Some(proxy) = &mut self.anim_proxy {
                         proxy.stop();
@@ -979,6 +982,7 @@ impl AppState {
     }
 
     fn activate_and_focus(&self, hwnd: HWND) {
+        set_edge_topmost(hwnd, false);
         if self.cfg.auto_focus_on_show {
             focus::force_foreground_window(hwnd);
             focus::focus_webpage_input_async(hwnd, self.mon.top + self.geom.tab_bar_h);
@@ -1007,7 +1011,20 @@ impl AppState {
                 .filter(|&h| is_valid_window(h))
             {
                 let insets = self.current_insets();
-                position_edge_window(hwnd, &self.geom, self.mon.top, insets, false, false, tb_hwnd);
+                let fg = unsafe { GetForegroundWindow() };
+                if !fg.is_null() && is_owned_by_edge(fg, hwnd) {
+                    show_edge_notopmost(hwnd, &self.geom, self.mon.top, insets, false);
+                } else {
+                    position_edge_window(
+                        hwnd,
+                        &self.geom,
+                        self.mon.top,
+                        insets,
+                        false,
+                        false,
+                        tb_hwnd,
+                    );
+                }
                 if let Some(tb) = &self.tab_bar {
                     tb.bring_to_top();
                 }
@@ -1291,19 +1308,8 @@ impl AppState {
 
             let mut proxy_started = false;
             if (was_shown || was_switching) && has_body_snap && self.anim_proxy.is_some() {
-                if was_switching {
-                    if let Some(tb) = &mut self.tab_bar {
-                        tb.position(&self.geom, self.mon.top, true);
-                        tb.paint_now();
-                    }
-                }
                 let fresh_tab = if self.geom.tab_bar_h > 0 {
-                    capture_screen_rect(
-                        self.geom.vis_x,
-                        self.mon.top,
-                        self.geom.vis_w,
-                        self.geom.tab_bar_h,
-                    )
+                    self.tab_bar.as_ref().and_then(|tb| tb.render_snapshot())
                 } else {
                     None
                 };
@@ -1344,42 +1350,17 @@ impl AppState {
                             tb.position_behind(proxy_h, &self.geom, self.mon.top);
                         }
                     }
-                    let insert_after = self.visible_tabbar_hwnd().or(proxy_hwnd);
-                    position_edge_window(
-                        new_hwnd,
-                        &self.geom,
-                        self.mon.top,
-                        insets,
-                        false,
-                        true,
-                        insert_after,
-                    );
+                    show_edge_notopmost(new_hwnd, &self.geom, self.mon.top, insets, true);
                     if self.cfg.auto_focus_on_show {
                         focus::force_foreground_window(new_hwnd);
                     } else {
                         activate_edge_window(new_hwnd);
                     }
-                    if let Some(proxy) = &self.anim_proxy {
-                        proxy.bring_to_top();
-                        let proxy_h = proxy.hwnd();
-                        if let Some(tb) = &mut self.tab_bar {
-                            tb.position_behind(proxy_h, &self.geom, self.mon.top);
-                        }
-                    }
-                    position_edge_window(
-                        new_hwnd,
-                        &self.geom,
-                        self.mon.top,
-                        insets,
-                        false,
-                        false,
-                        insert_after,
-                    );
                     self.current_top_y = self.mon.top;
                     self.anim_progress = 1.0;
                     self.panel_state = PanelState::Switching {
                         start: Instant::now(),
-                        duration_ms: if has_target_snap { 95 } else { 60 },
+                        duration_ms: if has_target_snap { 140 } else { 70 },
                     };
                 } else {
                     if let Some(tb) = &mut self.tab_bar {
@@ -1387,16 +1368,7 @@ impl AppState {
                         tb.position(&self.geom, self.mon.top, true);
                         tb.bring_to_top();
                     }
-                    let tb_hwnd = self.visible_tabbar_hwnd();
-                    position_edge_window(
-                        new_hwnd,
-                        &self.geom,
-                        self.mon.top,
-                        insets,
-                        false,
-                        true,
-                        tb_hwnd,
-                    );
+                    show_edge_notopmost(new_hwnd, &self.geom, self.mon.top, insets, true);
                     if self.cfg.auto_focus_on_show {
                         focus::force_foreground_window(new_hwnd);
                     } else {
@@ -1405,15 +1377,6 @@ impl AppState {
                     if let Some(tb) = &self.tab_bar {
                         tb.bring_to_top();
                     }
-                    position_edge_window(
-                        new_hwnd,
-                        &self.geom,
-                        self.mon.top,
-                        insets,
-                        false,
-                        false,
-                        tb_hwnd,
-                    );
                     if self.cfg.auto_focus_on_show {
                         focus::focus_webpage_input_async(
                             new_hwnd,
@@ -1455,6 +1418,21 @@ impl AppState {
         self.away_since = None;
         if let Some(tb) = &mut self.tab_bar {
             tb.update_data(&self.cfg.sites, self.active_site, self.pinned, self.mon.dpi);
+        }
+        if matches!(self.panel_state, PanelState::Shown) {
+            if let Some(edge_hwnd) = self
+                .site_hwnds
+                .get(self.active_site)
+                .and_then(|&h| h)
+                .filter(|&h| is_valid_window(h))
+            {
+                let fg = unsafe { GetForegroundWindow() };
+                let focused = !fg.is_null() && is_owned_by_edge(fg, edge_hwnd);
+                set_edge_topmost(edge_hwnd, self.pinned && !focused);
+                if let Some(tb) = &self.tab_bar {
+                    tb.bring_to_top();
+                }
+            }
         }
     }
 
@@ -1514,7 +1492,15 @@ impl AppState {
                     tb.bring_to_top();
                 }
                 let tb_hwnd = self.visible_tabbar_hwnd();
-                position_edge_window(hwnd, &self.geom, self.mon.top, insets, false, true, tb_hwnd);
+                let fg = unsafe { GetForegroundWindow() };
+                if !fg.is_null() && is_owned_by_edge(fg, hwnd) {
+                    show_edge_notopmost(hwnd, &self.geom, self.mon.top, insets, true);
+                } else {
+                    position_edge_window(hwnd, &self.geom, self.mon.top, insets, false, true, tb_hwnd);
+                }
+                if let Some(tb) = &self.tab_bar {
+                    tb.bring_to_top();
+                }
                 self.sync_keyboard_hook();
             } else {
                 self.finish_hide_cleanup();
@@ -1851,7 +1837,8 @@ unsafe extern "system" fn controller_wnd_proc(
             ) {
                 let fg_hwnd = wparam as HWND;
                 if let Some(edge_hwnd) = state.site_hwnds.get(state.active_site).and_then(|&h| h) {
-                    if is_owned_by_edge(fg_hwnd, edge_hwnd) {
+                    if !fg_hwnd.is_null() && is_owned_by_edge(fg_hwnd, edge_hwnd) {
+                        set_edge_topmost(edge_hwnd, false);
                         if state.anim_proxy.as_ref().is_some_and(|p| p.is_active()) {
                             if let Some(proxy) = &state.anim_proxy {
                                 proxy.bring_to_top();
@@ -1861,6 +1848,11 @@ unsafe extern "system" fn controller_wnd_proc(
                                 }
                             }
                         } else if let Some(tb) = &state.tab_bar {
+                            tb.bring_to_top();
+                        }
+                    } else if state.pinned && matches!(state.panel_state, PanelState::Shown) {
+                        set_edge_topmost(edge_hwnd, true);
+                        if let Some(tb) = &state.tab_bar {
                             tb.bring_to_top();
                         }
                     }
