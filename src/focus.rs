@@ -12,7 +12,7 @@ use windows::Win32::UI::Accessibility::{
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsWindow, SetForegroundWindow,
+    GetForegroundWindow, GetWindowThreadProcessId, IsWindow, SetForegroundWindow,
 };
 
 struct ComGuard {
@@ -53,7 +53,6 @@ pub fn force_foreground_window(hwnd: HWND) {
         let attached_target =
             target_tid != 0 && target_tid != cur_tid && AttachThreadInput(cur_tid, target_tid, 1) != 0;
 
-        BringWindowToTop(hwnd);
         SetForegroundWindow(hwnd);
 
         if attached_target {

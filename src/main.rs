@@ -398,7 +398,7 @@ impl AppState {
         }
     }
 
-    fn wake_real_panel_behind_proxy(&mut self, hwnd: HWND) {
+    fn wake_real_panel_behind_proxy(&mut self, hwnd: HWND, activate: bool) {
         let proxy_hwnd = self.anim_proxy.as_ref().map(|p| p.hwnd());
         if let Some(proxy_h) = proxy_hwnd {
             if let Some(tb) = &mut self.tab_bar {
@@ -431,6 +431,29 @@ impl AppState {
                     insert_after,
                 );
             }
+        }
+        if activate {
+            if self.cfg.auto_focus_on_show {
+                focus::force_foreground_window(hwnd);
+            } else {
+                activate_edge_window(hwnd);
+            }
+            if let Some(proxy) = &self.anim_proxy {
+                proxy.bring_to_top();
+                let proxy_h = proxy.hwnd();
+                if let Some(tb) = &mut self.tab_bar {
+                    tb.position_behind(proxy_h, &self.geom, self.mon.top);
+                }
+            }
+            position_edge_window(
+                hwnd,
+                &self.geom,
+                self.mon.top,
+                insets,
+                false,
+                false,
+                insert_after,
+            );
         }
     }
 
@@ -561,6 +584,17 @@ impl AppState {
                     insets = measured;
                     position_edge_window(hwnd, &self.geom, start_y, insets, false, false, tb_hwnd);
                 }
+            }
+            if activate_on_finish {
+                if self.cfg.auto_focus_on_show {
+                    focus::force_foreground_window(hwnd);
+                } else {
+                    activate_edge_window(hwnd);
+                }
+                if let Some(tb) = &self.tab_bar {
+                    tb.bring_to_top();
+                }
+                position_edge_window(hwnd, &self.geom, start_y, insets, false, false, tb_hwnd);
             }
             self.current_top_y = start_y;
             wait_vsync();
@@ -712,7 +746,7 @@ impl AppState {
                         proxy.render_frame(style, &self.geom, self.mon.top, p, false);
                     }
                     if !edge_woken && (p >= wake_threshold(style) || raw_t >= 1.0) {
-                        self.wake_real_panel_behind_proxy(hwnd);
+                        self.wake_real_panel_behind_proxy(hwnd, activate_on_finish);
                         if let PanelState::Showing {
                             edge_woken: ref mut ew,
                             ..
@@ -722,12 +756,39 @@ impl AppState {
                         }
                     }
                     if raw_t >= 1.0 {
+                        let proxy_hwnd = self.anim_proxy.as_ref().map(|p| p.hwnd());
+                        if let Some(proxy_h) = proxy_hwnd {
+                            if let Some(tb) = &mut self.tab_bar {
+                                tb.position_behind(proxy_h, &self.geom, self.mon.top);
+                            }
+                        }
+                        position_edge_window(
+                            hwnd,
+                            &self.geom,
+                            self.mon.top,
+                            self.current_insets(),
+                            false,
+                            false,
+                            tb_hwnd.or(proxy_hwnd),
+                        );
                         wait_vsync();
                         if let Some(proxy) = &mut self.anim_proxy {
                             proxy.stop();
                         }
                         if activate_on_finish {
-                            self.activate_and_focus(hwnd);
+                            if unsafe { GetForegroundWindow() } != hwnd {
+                                self.activate_and_focus(hwnd);
+                            } else {
+                                if self.cfg.auto_focus_on_show {
+                                    focus::focus_webpage_input_async(
+                                        hwnd,
+                                        self.mon.top + self.geom.tab_bar_h,
+                                    );
+                                }
+                                if let Some(tb) = &self.tab_bar {
+                                    tb.bring_to_top();
+                                }
+                            }
                         } else if let Some(tb) = &self.tab_bar {
                             tb.bring_to_top();
                         }
@@ -754,7 +815,19 @@ impl AppState {
 
                     if is_done {
                         if activate_on_finish {
-                            self.activate_and_focus(hwnd);
+                            if unsafe { GetForegroundWindow() } != hwnd {
+                                self.activate_and_focus(hwnd);
+                            } else {
+                                if self.cfg.auto_focus_on_show {
+                                    focus::focus_webpage_input_async(
+                                        hwnd,
+                                        self.mon.top + self.geom.tab_bar_h,
+                                    );
+                                }
+                                if let Some(tb) = &self.tab_bar {
+                                    tb.bring_to_top();
+                                }
+                            }
                         }
                         self.mark_shown_cursor_state();
                         self.panel_state = PanelState::Shown;
@@ -1573,7 +1646,15 @@ unsafe extern "system" fn controller_wnd_proc(
                 let fg_hwnd = wparam as HWND;
                 if let Some(edge_hwnd) = state.site_hwnds.get(state.active_site).and_then(|&h| h) {
                     if is_owned_by_edge(fg_hwnd, edge_hwnd) {
-                        if let Some(tb) = &state.tab_bar {
+                        if state.anim_proxy.as_ref().is_some_and(|p| p.is_active()) {
+                            if let Some(proxy) = &state.anim_proxy {
+                                proxy.bring_to_top();
+                                let ph = proxy.hwnd();
+                                if let Some(tb) = &mut state.tab_bar {
+                                    tb.position_behind(ph, &state.geom, state.mon.top);
+                                }
+                            }
+                        } else if let Some(tb) = &state.tab_bar {
                             tb.bring_to_top();
                         }
                     }

@@ -229,8 +229,8 @@ impl TabBar {
             );
             if resized {
                 InvalidateRect(self.hwnd, null_mut(), 0);
-                UpdateWindow(self.hwnd);
             }
+            UpdateWindow(self.hwnd);
         }
     }
 
@@ -321,11 +321,11 @@ fn recompute_layout(state: &mut TabBarState) {
 
     // Compact right-side controls (ordered right to left)
     let actions = [
-        (HitTarget::Hide, "×".to_string(), scale(22, dpi), small_gap),
+        (HitTarget::Hide, "\u{E711}".to_string(), scale(24, dpi), small_gap),
         (HitTarget::Pin, "\u{E718}".to_string(), scale(24, dpi), small_gap),
-        (HitTarget::Refresh, "↻".to_string(), scale(22, dpi), gap),
-        (HitTarget::Widen, "+".to_string(), scale(20, dpi), small_gap),
-        (HitTarget::Narrow, "−".to_string(), scale(20, dpi), gap),
+        (HitTarget::Refresh, "\u{E72C}".to_string(), scale(24, dpi), gap),
+        (HitTarget::Widen, "\u{E710}".to_string(), scale(24, dpi), small_gap),
+        (HitTarget::Narrow, "\u{E738}".to_string(), scale(24, dpi), gap),
     ];
 
     let mut right_edge = w - margin;
@@ -612,9 +612,9 @@ unsafe fn paint_tabbar(hwnd: HWND, state: &TabBarState) {
         );
         let old_font = SelectObject(
             mem_dc,
-            if btn.target == HitTarget::Pin {
+            if !matches!(btn.target, HitTarget::Site(_)) {
                 icon_font
-            } else if is_active_site || is_active_pin {
+            } else if is_active_site {
                 font_bold
             } else {
                 font
@@ -674,7 +674,7 @@ unsafe fn create_ui_font(dpi: u32, bold: bool) -> HFONT {
 }
 
 unsafe fn create_icon_font(dpi: u32) -> HFONT {
-    let height = -scale(13, dpi);
+    let height = -scale(11, dpi);
     let face = to_wide("Segoe Fluent Icons");
     CreateFontW(
         height,
