@@ -418,12 +418,6 @@ pub fn activate_edge_window(hwnd: HWND) {
     }
 }
 
-pub fn show_edge_window(hwnd: HWND, activate: bool) {
-    unsafe {
-        ShowWindow(hwnd, if activate { SW_SHOW } else { SW_SHOWNOACTIVATE });
-    }
-}
-
 pub fn hide_edge_window(hwnd: HWND) {
     unsafe {
         ShowWindow(hwnd, SW_HIDE);

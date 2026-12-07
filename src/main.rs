@@ -17,7 +17,7 @@ use edge::{
     activate_edge_window, close_edge_window, find_edge_exe, hide_edge_window, is_owned_by_edge,
     is_valid_window, is_window_above, is_window_showing, measure_frame_insets,
     move_panel_pair_fast, position_edge_window, read_edge_visible_rect, refresh_edge_window,
-    resize_edge_no_zorder, show_edge_window, spawn_and_capture_app_window, wait_vsync, FrameInsets,
+    resize_edge_no_zorder, spawn_and_capture_app_window, wait_vsync, FrameInsets,
 };
 use monitor::{
     compute_geometry, ease_out_cubic, ease_out_expo, is_fullscreen_active, is_in_hot_zone,
@@ -166,6 +166,10 @@ enum PanelState {
         edge_woken: bool,
     },
     Shown,
+    Switching {
+        start: Instant,
+        duration_ms: u32,
+    },
     Hiding {
         start: Instant,
         from_progress: f32,
@@ -296,7 +300,7 @@ impl AppState {
     fn is_animating(&self) -> bool {
         matches!(
             self.panel_state,
-            PanelState::Showing { .. } | PanelState::Hiding { .. }
+            PanelState::Showing { .. } | PanelState::Switching { .. } | PanelState::Hiding { .. }
         )
     }
 
@@ -637,6 +641,30 @@ impl AppState {
             return;
         }
 
+        if matches!(self.panel_state, PanelState::Switching { .. })
+            && self.anim_proxy.as_ref().is_some_and(|p| p.is_active())
+        {
+            if let Some(tb) = &self.tab_bar {
+                tb.hide();
+            }
+            if let Some(hwnd) = self
+                .site_hwnds
+                .get(self.active_site)
+                .and_then(|&h| h)
+                .filter(|&h| is_valid_window(h))
+            {
+                hide_edge_window(hwnd);
+            }
+            self.anim_progress = 1.0;
+            self.panel_state = PanelState::Hiding {
+                start: Instant::now(),
+                from_progress: 1.0,
+                from_y: self.mon.top,
+                use_proxy: true,
+            };
+            return;
+        }
+
         if let PanelState::Showing {
             use_proxy: true,
             edge_woken,
@@ -713,7 +741,9 @@ impl AppState {
     fn toggle_panel(&mut self) {
         match self.panel_state {
             PanelState::Hidden | PanelState::Hiding { .. } => self.start_slide_in(true),
-            PanelState::Shown | PanelState::Showing { .. } => self.start_slide_out(),
+            PanelState::Shown | PanelState::Showing { .. } | PanelState::Switching { .. } => {
+                self.start_slide_out()
+            }
         }
     }
 
@@ -885,6 +915,56 @@ impl AppState {
                     if is_done {
                         self.finish_hide_cleanup();
                     }
+                }
+            }
+            PanelState::Switching { start, duration_ms } => {
+                let Some(hwnd) = active_hwnd.filter(|&h| is_valid_window(h)) else {
+                    self.finish_hide_cleanup();
+                    return;
+                };
+                if start.elapsed().as_millis() < duration_ms as u128 {
+                    if let Some(proxy) = &self.anim_proxy {
+                        proxy.bring_to_top();
+                    }
+                } else {
+                    let proxy_hwnd = self.anim_proxy.as_ref().map(|p| p.hwnd());
+                    if let Some(proxy_h) = proxy_hwnd {
+                        if let Some(tb) = &mut self.tab_bar {
+                            tb.position_behind(proxy_h, &self.geom, self.mon.top);
+                        }
+                    }
+                    position_edge_window(
+                        hwnd,
+                        &self.geom,
+                        self.mon.top,
+                        self.current_insets(),
+                        false,
+                        false,
+                        tb_hwnd.or(proxy_hwnd),
+                    );
+                    wait_vsync();
+                    if let Some(proxy) = &mut self.anim_proxy {
+                        proxy.stop();
+                    }
+                    if unsafe { GetForegroundWindow() } != hwnd {
+                        self.activate_and_focus(hwnd);
+                    } else {
+                        if self.cfg.auto_focus_on_show {
+                            focus::focus_webpage_input_async(
+                                hwnd,
+                                self.mon.top + self.geom.tab_bar_h,
+                            );
+                        }
+                        if let Some(tb) = &self.tab_bar {
+                            tb.bring_to_top();
+                        }
+                    }
+                    self.current_top_y = self.mon.top;
+                    self.anim_progress = 1.0;
+                    self.mark_shown_cursor_state();
+                    self.panel_state = PanelState::Shown;
+                    self.away_since = None;
+                    self.sync_keyboard_hook();
                 }
             }
             PanelState::Hidden | PanelState::Shown => {}
@@ -1133,8 +1213,10 @@ impl AppState {
     }
 
     fn cycle_site(&mut self, forward: bool) {
-        if !matches!(self.panel_state, PanelState::Shown)
-            || self.spawning
+        if !matches!(
+            self.panel_state,
+            PanelState::Shown | PanelState::Switching { .. }
+        ) || self.spawning
             || self.cfg.sites.len() <= 1
         {
             return;
@@ -1171,19 +1253,75 @@ impl AppState {
             return;
         }
 
-        if matches!(self.panel_state, PanelState::Shown) {
+        let was_shown = matches!(self.panel_state, PanelState::Shown);
+        let was_switching = matches!(self.panel_state, PanelState::Switching { .. });
+        let old_idx = self.active_site;
+        if was_shown {
             self.capture_active_snapshot();
         }
-        let old_hwnd = self.site_hwnds.get(self.active_site).and_then(|&h| h);
+        let old_hwnd = self.site_hwnds.get(old_idx).and_then(|&h| h);
         self.active_site = idx;
 
         if matches!(
             self.panel_state,
-            PanelState::Shown | PanelState::Showing { .. }
+            PanelState::Shown | PanelState::Showing { .. } | PanelState::Switching { .. }
         ) {
-            if let Some(proxy) = &mut self.anim_proxy {
+            if let Some(tb) = &mut self.tab_bar {
+                tb.update_data(&self.cfg.sites, idx, self.pinned, self.mon.dpi);
+                if was_shown {
+                    tb.paint_now();
+                }
+            }
+
+            let has_target_snap = self
+                .site_snapshots
+                .get(idx)
+                .and_then(|s| s.as_ref())
+                .is_some_and(|s| {
+                    (s.w - self.geom.vis_w).abs() <= 8 && (s.h - self.geom.vis_h).abs() <= 8
+                });
+            let body_idx = if has_target_snap { idx } else { old_idx };
+            let has_body_snap = self
+                .site_snapshots
+                .get(body_idx)
+                .and_then(|s| s.as_ref())
+                .is_some_and(|s| {
+                    (s.w - self.geom.vis_w).abs() <= 8 && (s.h - self.geom.vis_h).abs() <= 8
+                });
+
+            let mut proxy_started = false;
+            if (was_shown || was_switching) && has_body_snap && self.anim_proxy.is_some() {
+                if was_switching {
+                    if let Some(tb) = &mut self.tab_bar {
+                        tb.position(&self.geom, self.mon.top, true);
+                        tb.paint_now();
+                    }
+                }
+                let fresh_tab = if self.geom.tab_bar_h > 0 {
+                    capture_screen_rect(
+                        self.geom.vis_x,
+                        self.mon.top,
+                        self.geom.vis_w,
+                        self.geom.tab_bar_h,
+                    )
+                } else {
+                    None
+                };
+                if let (Some(body_snap), Some(proxy)) = (
+                    self.site_snapshots.get(body_idx).and_then(|s| s.as_ref()),
+                    &mut self.anim_proxy,
+                ) {
+                    proxy.begin_switch(body_snap, fresh_tab, &self.geom, self.mon.top);
+                    proxy_started = true;
+                }
+            } else if let Some(proxy) = &mut self.anim_proxy {
                 proxy.stop();
             }
+
+            if proxy_started {
+                wait_vsync();
+            }
+
             if let Some(h) = old_hwnd.filter(|&h| is_valid_window(h)) {
                 hide_edge_window(h);
             }
@@ -1198,28 +1336,96 @@ impl AppState {
             }
             if let Some(new_hwnd) = self.ensure_site_window(idx) {
                 let insets = self.current_insets();
-                if let Some(tb) = &mut self.tab_bar {
-                    tb.update_data(&self.cfg.sites, idx, self.pinned, self.mon.dpi);
-                    tb.position(&self.geom, self.mon.top, true);
-                    tb.bring_to_top();
+                let proxy_active = self.anim_proxy.as_ref().is_some_and(|p| p.is_active());
+                if proxy_active {
+                    let proxy_hwnd = self.anim_proxy.as_ref().map(|p| p.hwnd());
+                    if let Some(proxy_h) = proxy_hwnd {
+                        if let Some(tb) = &mut self.tab_bar {
+                            tb.position_behind(proxy_h, &self.geom, self.mon.top);
+                        }
+                    }
+                    let insert_after = self.visible_tabbar_hwnd().or(proxy_hwnd);
+                    position_edge_window(
+                        new_hwnd,
+                        &self.geom,
+                        self.mon.top,
+                        insets,
+                        false,
+                        true,
+                        insert_after,
+                    );
+                    if self.cfg.auto_focus_on_show {
+                        focus::force_foreground_window(new_hwnd);
+                    } else {
+                        activate_edge_window(new_hwnd);
+                    }
+                    if let Some(proxy) = &self.anim_proxy {
+                        proxy.bring_to_top();
+                        let proxy_h = proxy.hwnd();
+                        if let Some(tb) = &mut self.tab_bar {
+                            tb.position_behind(proxy_h, &self.geom, self.mon.top);
+                        }
+                    }
+                    position_edge_window(
+                        new_hwnd,
+                        &self.geom,
+                        self.mon.top,
+                        insets,
+                        false,
+                        false,
+                        insert_after,
+                    );
+                    self.current_top_y = self.mon.top;
+                    self.anim_progress = 1.0;
+                    self.panel_state = PanelState::Switching {
+                        start: Instant::now(),
+                        duration_ms: if has_target_snap { 95 } else { 60 },
+                    };
+                } else {
+                    if let Some(tb) = &mut self.tab_bar {
+                        tb.update_data(&self.cfg.sites, idx, self.pinned, self.mon.dpi);
+                        tb.position(&self.geom, self.mon.top, true);
+                        tb.bring_to_top();
+                    }
+                    let tb_hwnd = self.visible_tabbar_hwnd();
+                    position_edge_window(
+                        new_hwnd,
+                        &self.geom,
+                        self.mon.top,
+                        insets,
+                        false,
+                        true,
+                        tb_hwnd,
+                    );
+                    if self.cfg.auto_focus_on_show {
+                        focus::force_foreground_window(new_hwnd);
+                    } else {
+                        activate_edge_window(new_hwnd);
+                    }
+                    if let Some(tb) = &self.tab_bar {
+                        tb.bring_to_top();
+                    }
+                    position_edge_window(
+                        new_hwnd,
+                        &self.geom,
+                        self.mon.top,
+                        insets,
+                        false,
+                        false,
+                        tb_hwnd,
+                    );
+                    if self.cfg.auto_focus_on_show {
+                        focus::focus_webpage_input_async(
+                            new_hwnd,
+                            self.mon.top + self.geom.tab_bar_h,
+                        );
+                    }
+                    self.current_top_y = self.mon.top;
+                    self.mark_shown_cursor_state();
+                    self.panel_state = PanelState::Shown;
+                    self.away_since = None;
+                    self.sync_keyboard_hook();
                 }
-                let tb_hwnd = self.visible_tabbar_hwnd();
-                position_edge_window(
-                    new_hwnd,
-                    &self.geom,
-                    self.mon.top,
-                    insets,
-                    true,
-                    true,
-                    tb_hwnd,
-                );
-                show_edge_window(new_hwnd, true);
-                self.activate_and_focus(new_hwnd);
-                self.current_top_y = self.mon.top;
-                self.mark_shown_cursor_state();
-                self.panel_state = PanelState::Shown;
-                self.away_since = None;
-                self.sync_keyboard_hook();
             } else {
                 self.finish_hide_cleanup();
             }
@@ -1467,7 +1673,7 @@ impl AppState {
                     self.start_slide_out();
                 }
             }
-            PanelState::Showing { .. } | PanelState::Hiding { .. } => {}
+            PanelState::Showing { .. } | PanelState::Switching { .. } | PanelState::Hiding { .. } => {}
         }
     }
 
@@ -1641,7 +1847,7 @@ unsafe extern "system" fn controller_wnd_proc(
         WM_APP_FOREGROUND_CHANGED => {
             if matches!(
                 state.panel_state,
-                PanelState::Shown | PanelState::Showing { .. }
+                PanelState::Shown | PanelState::Showing { .. } | PanelState::Switching { .. }
             ) {
                 let fg_hwnd = wparam as HWND;
                 if let Some(edge_hwnd) = state.site_hwnds.get(state.active_site).and_then(|&h| h) {

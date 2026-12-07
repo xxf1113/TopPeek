@@ -88,12 +88,16 @@ struct ProxyPaintState {
     snap_bmp: HBITMAP,
     snap_w: i32,
     snap_h: i32,
+    tab_bmp: HBITMAP,
+    tab_w: i32,
+    tab_h: i32,
     style: AnimStyle,
 }
 
 pub struct AnimProxy {
     hwnd: HWND,
     state_ptr: *mut ProxyPaintState,
+    tab_override: Option<SiteSnapshot>,
     active: bool,
     shown_once: bool,
 }
@@ -115,6 +119,9 @@ impl AnimProxy {
                 snap_bmp: null_mut(),
                 snap_w: 0,
                 snap_h: 0,
+                tab_bmp: null_mut(),
+                tab_w: 0,
+                tab_h: 0,
                 style: AnimStyle::Pop,
             });
             let state_ptr = Box::into_raw(state);
@@ -174,6 +181,7 @@ impl AnimProxy {
             Some(Self {
                 hwnd,
                 state_ptr,
+                tab_override: None,
                 active: false,
                 shown_once: false,
             })
@@ -211,10 +219,58 @@ impl AnimProxy {
             state.snap_bmp = snap.bmp;
             state.snap_w = snap.w;
             state.snap_h = snap.h;
+            state.tab_bmp = null_mut();
+            state.tab_w = 0;
+            state.tab_h = 0;
         }
+        self.tab_override = None;
         self.active = true;
         self.shown_once = false;
         true
+    }
+
+    pub fn begin_switch(
+        &mut self,
+        body_snap: &SiteSnapshot,
+        tab_override: Option<SiteSnapshot>,
+        geom: &PanelGeometry,
+        mon_top: i32,
+    ) {
+        self.tab_override = tab_override;
+        unsafe {
+            let state = &mut *self.state_ptr;
+            state.snap_bmp = body_snap.bmp;
+            state.snap_w = body_snap.w;
+            state.snap_h = body_snap.h;
+            state.style = AnimStyle::Slide;
+            if let Some(tb) = &self.tab_override {
+                state.tab_bmp = tb.bmp;
+                state.tab_w = tb.w;
+                state.tab_h = tb.h;
+            } else {
+                state.tab_bmp = null_mut();
+                state.tab_w = 0;
+                state.tab_h = 0;
+            }
+            self.active = true;
+            SetLayeredWindowAttributes(self.hwnd, 0, 255, LWA_ALPHA);
+            let mut flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+            if !self.shown_once {
+                flags |= SWP_SHOWWINDOW;
+                self.shown_once = true;
+            }
+            SetWindowPos(
+                self.hwnd,
+                HWND_TOPMOST,
+                geom.vis_x,
+                mon_top,
+                geom.vis_w,
+                geom.vis_h,
+                flags,
+            );
+            InvalidateRect(self.hwnd, null_mut(), 0);
+            UpdateWindow(self.hwnd);
+        }
     }
 
     pub fn render_frame(
@@ -299,11 +355,15 @@ impl AnimProxy {
                 state.snap_bmp = null_mut();
                 state.snap_w = 0;
                 state.snap_h = 0;
+                state.tab_bmp = null_mut();
+                state.tab_w = 0;
+                state.tab_h = 0;
             }
             if !self.hwnd.is_null() {
                 ShowWindow(self.hwnd, SW_HIDE);
             }
         }
+        self.tab_override = None;
         self.active = false;
         self.shown_once = false;
     }
@@ -397,6 +457,24 @@ unsafe extern "system" fn proxy_wnd_proc(
                 }
                 SelectObject(src_dc, old_src);
                 DeleteDC(src_dc);
+            }
+
+            if !state.tab_bmp.is_null() && state.tab_w > 0 && state.tab_h > 0 {
+                let tab_dc = CreateCompatibleDC(hdc);
+                let old_tab = SelectObject(tab_dc, state.tab_bmp);
+                BitBlt(
+                    mem_dc,
+                    0,
+                    0,
+                    w.min(state.tab_w),
+                    h.min(state.tab_h),
+                    tab_dc,
+                    0,
+                    0,
+                    SRCCOPY,
+                );
+                SelectObject(tab_dc, old_tab);
+                DeleteDC(tab_dc);
             }
 
             BitBlt(hdc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY);

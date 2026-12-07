@@ -280,6 +280,12 @@ impl TabBar {
         }
     }
 
+    pub fn paint_now(&self) {
+        unsafe {
+            UpdateWindow(self.hwnd);
+        }
+    }
+
     pub fn hide(&self) {
         unsafe {
             ShowWindow(self.hwnd, SW_HIDE);
