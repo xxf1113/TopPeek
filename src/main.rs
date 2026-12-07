@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod animator;
 mod config;
 mod edge;
 mod focus;
@@ -7,6 +8,7 @@ mod monitor;
 mod tabbar;
 mod tray;
 
+use animator::{capture_screen_rect, wake_threshold, AnimProxy, SiteSnapshot};
 use config::{
     config_path, format_dimension, format_horizontal_pos, load_or_create_config, update_ini_key,
     Config, Dimension, HorizontalPos,
@@ -18,7 +20,7 @@ use edge::{
     resize_edge_no_zorder, show_edge_window, spawn_and_capture_app_window, wait_vsync, FrameInsets,
 };
 use monitor::{
-    compute_geometry, ease_out_cubic, ease_out_quart, is_fullscreen_active, is_in_hot_zone,
+    compute_geometry, ease_out_cubic, ease_out_expo, is_fullscreen_active, is_in_hot_zone,
     is_in_panel_area, primary_monitor, MonitorInfo, PanelGeometry,
 };
 use std::path::PathBuf;
@@ -152,18 +154,23 @@ struct ActiveDrag {
     last_w: i32,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq)]
 enum PanelState {
     Hidden,
     Showing {
         start: Instant,
+        from_progress: f32,
         from_y: i32,
         activate_on_finish: bool,
+        use_proxy: bool,
+        edge_woken: bool,
     },
     Shown,
     Hiding {
         start: Instant,
+        from_progress: f32,
         from_y: i32,
+        use_proxy: bool,
     },
 }
 
@@ -173,6 +180,7 @@ struct AppState {
     cfg: Config,
     edge_exe: Option<PathBuf>,
     site_hwnds: Vec<Option<HWND>>,
+    site_snapshots: Vec<Option<SiteSnapshot>>,
     site_urls: Vec<String>,
     insets: Option<FrameInsets>,
     active_site: usize,
@@ -180,6 +188,7 @@ struct AppState {
     paused: bool,
     panel_state: PanelState,
     current_top_y: i32,
+    anim_progress: f32,
     hot_since: Option<Instant>,
     away_since: Option<Instant>,
     shown_at: Option<Instant>,
@@ -187,6 +196,7 @@ struct AppState {
     mon: MonitorInfo,
     geom: PanelGeometry,
     tab_bar: Option<TabBar>,
+    anim_proxy: Option<AnimProxy>,
     tray: Option<TrayIcon>,
     fg_hook: HWINEVENTHOOK,
     kb_hook: HHOOK,
@@ -204,6 +214,7 @@ impl AppState {
         let edge_exe = find_edge_exe(&cfg.edge_path);
         let site_urls: Vec<String> = cfg.sites.iter().map(|s| s.url.clone()).collect();
         let site_hwnds = vec![None; site_urls.len()];
+        let site_snapshots = (0..site_urls.len()).map(|_| None).collect();
 
         Self {
             controller_hwnd,
@@ -211,6 +222,7 @@ impl AppState {
             cfg,
             edge_exe,
             site_hwnds,
+            site_snapshots,
             site_urls,
             insets: None,
             active_site: 0,
@@ -218,6 +230,7 @@ impl AppState {
             paused: false,
             panel_state: PanelState::Hidden,
             current_top_y: mon.top - geom.vis_h,
+            anim_progress: 0.0,
             hot_since: None,
             away_since: None,
             shown_at: None,
@@ -225,6 +238,7 @@ impl AppState {
             mon,
             geom,
             tab_bar: None,
+            anim_proxy: None,
             tray: None,
             fg_hook: null_mut(),
             kb_hook: null_mut(),
@@ -297,6 +311,9 @@ impl AppState {
         if let Some(tb) = &self.tab_bar {
             list.push(tb.hwnd());
         }
+        if let Some(proxy) = &self.anim_proxy {
+            list.push(proxy.hwnd());
+        }
         list
     }
 
@@ -365,10 +382,83 @@ impl AppState {
         self.geom = compute_geometry(&self.mon, &self.cfg);
     }
 
+    fn capture_active_snapshot(&mut self) {
+        if !matches!(self.panel_state, PanelState::Shown)
+            || self.active_site >= self.site_snapshots.len()
+        {
+            return;
+        }
+        if let Some(snap) = capture_screen_rect(
+            self.geom.vis_x,
+            self.mon.top,
+            self.geom.vis_w,
+            self.geom.vis_h,
+        ) {
+            self.site_snapshots[self.active_site] = Some(snap);
+        }
+    }
+
+    fn wake_real_panel_behind_proxy(&mut self, hwnd: HWND) {
+        let proxy_hwnd = self.anim_proxy.as_ref().map(|p| p.hwnd());
+        if let Some(proxy_h) = proxy_hwnd {
+            if let Some(tb) = &mut self.tab_bar {
+                tb.update_data(&self.cfg.sites, self.active_site, self.pinned, self.mon.dpi);
+                tb.position_behind(proxy_h, &self.geom, self.mon.top);
+            }
+        }
+        let insert_after = self.visible_tabbar_hwnd().or(proxy_hwnd);
+        let mut insets = self.current_insets();
+        position_edge_window(
+            hwnd,
+            &self.geom,
+            self.mon.top,
+            insets,
+            false,
+            true,
+            insert_after,
+        );
+        if self.insets.is_none() {
+            if let Some(measured) = measure_frame_insets(hwnd) {
+                self.insets = Some(measured);
+                insets = measured;
+                position_edge_window(
+                    hwnd,
+                    &self.geom,
+                    self.mon.top,
+                    insets,
+                    false,
+                    false,
+                    insert_after,
+                );
+            }
+        }
+    }
+
     fn start_slide_in(&mut self, activate_on_finish: bool) {
         if self.cfg.sites.is_empty() {
             return;
         }
+        let reversing_proxy = matches!(
+            self.panel_state,
+            PanelState::Hiding {
+                use_proxy: true,
+                ..
+            }
+        );
+        if reversing_proxy && self.anim_proxy.as_ref().is_some_and(|p| p.is_active()) {
+            self.hot_since = None;
+            self.away_since = None;
+            self.panel_state = PanelState::Showing {
+                start: Instant::now(),
+                from_progress: self.anim_progress,
+                from_y: self.current_top_y,
+                activate_on_finish,
+                use_proxy: true,
+                edge_woken: false,
+            };
+            return;
+        }
+
         let reversing = matches!(self.panel_state, PanelState::Hiding { .. });
         if !reversing {
             self.refresh_monitor_geometry();
@@ -380,15 +470,17 @@ impl AppState {
             return;
         };
 
-        if !reversing {
-            let offscreen_y = self.mon.top - self.geom.vis_h;
+        self.hot_since = None;
+        self.away_since = None;
+
+        if self.cfg.anim_duration_ms == 0 {
             if let Some(tb) = &mut self.tab_bar {
                 tb.update_data(&self.cfg.sites, idx, self.pinned, self.mon.dpi);
-                tb.position(&self.geom, offscreen_y, true);
+                tb.position(&self.geom, self.mon.top, true);
             }
             let tb_hwnd = self.visible_tabbar_hwnd();
             let mut insets = self.current_insets();
-            position_edge_window(hwnd, &self.geom, offscreen_y, insets, false, true, tb_hwnd);
+            position_edge_window(hwnd, &self.geom, self.mon.top, insets, false, true, tb_hwnd);
             if self.insets.is_none() {
                 if let Some(measured) = measure_frame_insets(hwnd) {
                     self.insets = Some(measured);
@@ -396,7 +488,7 @@ impl AppState {
                     position_edge_window(
                         hwnd,
                         &self.geom,
-                        offscreen_y,
+                        self.mon.top,
                         insets,
                         false,
                         false,
@@ -404,34 +496,83 @@ impl AppState {
                     );
                 }
             }
-            self.current_top_y = offscreen_y;
-            if self.cfg.anim_duration_ms > 0 {
-                // Let Chromium/DWM commit the off-screen DirectComposition surface before frame 1.
-                wait_vsync();
-            }
-        }
-
-        self.hot_since = None;
-        self.away_since = None;
-
-        if self.cfg.anim_duration_ms == 0 {
-            let insets = self.current_insets();
-            let tb_hwnd = self.visible_tabbar_hwnd();
-            move_panel_pair_fast(hwnd, tb_hwnd, &self.geom, self.mon.top, insets);
             if activate_on_finish {
                 self.activate_and_focus(hwnd);
             }
             self.current_top_y = self.mon.top;
+            self.anim_progress = 1.0;
             self.mark_shown_cursor_state();
             self.panel_state = PanelState::Shown;
             self.sync_keyboard_hook();
             return;
         }
 
+        let has_valid_snap = !reversing
+            && self
+                .site_snapshots
+                .get(idx)
+                .and_then(|s| s.as_ref())
+                .is_some_and(|s| {
+                    (s.w - self.geom.vis_w).abs() <= 8 && (s.h - self.geom.vis_h).abs() <= 8
+                });
+
+        if has_valid_snap {
+            if let (Some(snap), Some(proxy)) = (
+                self.site_snapshots.get(idx).and_then(|s| s.as_ref()),
+                &mut self.anim_proxy,
+            ) {
+                if proxy.begin(snap) {
+                    proxy.render_frame(self.cfg.anim_style, &self.geom, self.mon.top, 0.0, false);
+                    self.anim_progress = 0.0;
+                    self.current_top_y = self.mon.top;
+                    self.panel_state = PanelState::Showing {
+                        start: Instant::now(),
+                        from_progress: 0.0,
+                        from_y: self.mon.top,
+                        activate_on_finish,
+                        use_proxy: true,
+                        edge_woken: false,
+                    };
+                    return;
+                }
+            }
+        }
+
+        // First reveal (no cached snapshot yet) or window resized while hidden:
+        // start partially on-screen so Chromium stays unoccluded and paints immediately.
+        let drop_px = ((140.0 * self.mon.dpi as f64) / 96.0).round() as i32;
+        let start_y = if reversing {
+            self.current_top_y
+        } else {
+            self.mon.top - drop_px
+        };
+
+        if !reversing {
+            if let Some(tb) = &mut self.tab_bar {
+                tb.update_data(&self.cfg.sites, idx, self.pinned, self.mon.dpi);
+                tb.position(&self.geom, start_y, true);
+            }
+            let tb_hwnd = self.visible_tabbar_hwnd();
+            let mut insets = self.current_insets();
+            position_edge_window(hwnd, &self.geom, start_y, insets, false, true, tb_hwnd);
+            if self.insets.is_none() {
+                if let Some(measured) = measure_frame_insets(hwnd) {
+                    self.insets = Some(measured);
+                    insets = measured;
+                    position_edge_window(hwnd, &self.geom, start_y, insets, false, false, tb_hwnd);
+                }
+            }
+            self.current_top_y = start_y;
+            wait_vsync();
+        }
+
         self.panel_state = PanelState::Showing {
             start: Instant::now(),
-            from_y: self.current_top_y,
+            from_progress: 0.0,
+            from_y: start_y,
             activate_on_finish,
+            use_proxy: false,
+            edge_woken: true,
         };
     }
 
@@ -447,6 +588,9 @@ impl AppState {
         self.uninstall_keyboard_hook();
 
         if self.cfg.anim_duration_ms == 0 {
+            if let Some(proxy) = &mut self.anim_proxy {
+                proxy.stop();
+            }
             if let Some(hwnd) = self
                 .site_hwnds
                 .get(self.active_site)
@@ -459,9 +603,76 @@ impl AppState {
             return;
         }
 
+        if let PanelState::Showing {
+            use_proxy: true,
+            edge_woken,
+            ..
+        } = self.panel_state
+        {
+            if self.anim_proxy.as_ref().is_some_and(|p| p.is_active()) {
+                if edge_woken {
+                    if let Some(tb) = &self.tab_bar {
+                        tb.hide();
+                    }
+                    if let Some(hwnd) = self
+                        .site_hwnds
+                        .get(self.active_site)
+                        .and_then(|&h| h)
+                        .filter(|&h| is_valid_window(h))
+                    {
+                        hide_edge_window(hwnd);
+                    }
+                }
+                self.panel_state = PanelState::Hiding {
+                    start: Instant::now(),
+                    from_progress: self.anim_progress,
+                    from_y: self.current_top_y,
+                    use_proxy: true,
+                };
+                return;
+            }
+        }
+
+        let use_proxy = if matches!(self.panel_state, PanelState::Shown) {
+            self.capture_active_snapshot();
+            let active_hwnd = self
+                .site_hwnds
+                .get(self.active_site)
+                .and_then(|&h| h)
+                .filter(|&h| is_valid_window(h));
+            let snap_opt = self
+                .site_snapshots
+                .get(self.active_site)
+                .and_then(|s| s.as_ref());
+            if let (Some(hwnd), Some(snap), Some(proxy)) =
+                (active_hwnd, snap_opt, &mut self.anim_proxy)
+            {
+                if proxy.begin(snap) {
+                    proxy.render_frame(self.cfg.anim_style, &self.geom, self.mon.top, 1.0, true);
+                    wait_vsync();
+                    if let Some(tb) = &self.tab_bar {
+                        tb.hide();
+                    }
+                    hide_edge_window(hwnd);
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+
+        if use_proxy {
+            self.anim_progress = 1.0;
+        }
         self.panel_state = PanelState::Hiding {
             start: Instant::now(),
+            from_progress: if use_proxy { 1.0 } else { self.anim_progress },
             from_y: self.current_top_y,
+            use_proxy,
         };
     }
 
@@ -475,63 +686,132 @@ impl AppState {
     fn step_animation(&mut self) {
         let insets = self.current_insets();
         let active_hwnd = self.site_hwnds.get(self.active_site).and_then(|&h| h);
-        let tb_hwnd = self
-            .tab_bar
-            .as_ref()
-            .filter(|_| self.geom.tab_bar_h > 0)
-            .map(|tb| tb.hwnd());
+        let tb_hwnd = self.visible_tabbar_hwnd();
 
         match self.panel_state {
             PanelState::Showing {
                 start,
+                from_progress,
                 from_y,
                 activate_on_finish,
+                use_proxy,
+                edge_woken,
             } => {
                 let Some(hwnd) = active_hwnd.filter(|&h| is_valid_window(h)) else {
                     self.finish_hide_cleanup();
                     return;
                 };
-                let duration = (self.cfg.anim_duration_ms as f32).max(1.0);
-                let elapsed = start.elapsed().as_secs_f32() * 1000.0;
-                let t = (elapsed / duration).clamp(0.0, 1.0);
-                let eased = ease_out_quart(t);
-                let top_y = from_y + (((self.mon.top - from_y) as f32) * eased).round() as i32;
-
-                let is_done = t >= 1.0;
-                let target_y = if is_done { self.mon.top } else { top_y };
-                move_panel_pair_fast(hwnd, tb_hwnd, &self.geom, target_y, insets);
-                self.current_top_y = target_y;
-
-                if is_done {
-                    if activate_on_finish {
-                        self.activate_and_focus(hwnd);
+                if use_proxy {
+                    let dur = ((self.cfg.anim_duration_ms as f32) * (1.0 - from_progress).max(0.25))
+                        .max(60.0);
+                    let raw_t = (start.elapsed().as_secs_f32() * 1000.0 / dur).clamp(0.0, 1.0);
+                    let p = (from_progress + (1.0 - from_progress) * raw_t).clamp(0.0, 1.0);
+                    self.anim_progress = p;
+                    let style = self.cfg.anim_style;
+                    if let Some(proxy) = &mut self.anim_proxy {
+                        proxy.render_frame(style, &self.geom, self.mon.top, p, false);
                     }
-                    self.mark_shown_cursor_state();
-                    self.panel_state = PanelState::Shown;
-                    self.away_since = None;
-                    self.sync_keyboard_hook();
+                    if !edge_woken && (p >= wake_threshold(style) || raw_t >= 1.0) {
+                        self.wake_real_panel_behind_proxy(hwnd);
+                        if let PanelState::Showing {
+                            edge_woken: ref mut ew,
+                            ..
+                        } = self.panel_state
+                        {
+                            *ew = true;
+                        }
+                    }
+                    if raw_t >= 1.0 {
+                        wait_vsync();
+                        if let Some(proxy) = &mut self.anim_proxy {
+                            proxy.stop();
+                        }
+                        if activate_on_finish {
+                            self.activate_and_focus(hwnd);
+                        } else if let Some(tb) = &self.tab_bar {
+                            tb.bring_to_top();
+                        }
+                        self.current_top_y = self.mon.top;
+                        self.anim_progress = 1.0;
+                        self.mark_shown_cursor_state();
+                        self.panel_state = PanelState::Shown;
+                        self.away_since = None;
+                        self.sync_keyboard_hook();
+                    }
+                } else {
+                    let duration = (self.cfg.anim_duration_ms as f32).max(1.0);
+                    let elapsed = start.elapsed().as_secs_f32() * 1000.0;
+                    let t = (elapsed / duration).clamp(0.0, 1.0);
+                    let eased = ease_out_expo(t);
+                    let top_y =
+                        from_y + (((self.mon.top - from_y) as f32) * eased).round() as i32;
+
+                    let is_done = t >= 1.0;
+                    let target_y = if is_done { self.mon.top } else { top_y };
+                    move_panel_pair_fast(hwnd, tb_hwnd, &self.geom, target_y, insets);
+                    self.current_top_y = target_y;
+                    self.anim_progress = t;
+
+                    if is_done {
+                        if activate_on_finish {
+                            self.activate_and_focus(hwnd);
+                        }
+                        self.mark_shown_cursor_state();
+                        self.panel_state = PanelState::Shown;
+                        self.away_since = None;
+                        self.sync_keyboard_hook();
+                    }
                 }
             }
-            PanelState::Hiding { start, from_y } => {
-                let duration = ((self.cfg.anim_duration_ms as f32) * 0.85).max(80.0);
-                let elapsed = start.elapsed().as_secs_f32() * 1000.0;
-                let t = (elapsed / duration).clamp(0.0, 1.0);
-                let eased = ease_out_cubic(t);
-                let offscreen_y = self.mon.top - self.geom.vis_h;
-                let top_y = from_y + (((offscreen_y - from_y) as f32) * eased).round() as i32;
-
-                let is_done = t >= 1.0;
-                let target_y = if is_done { offscreen_y } else { top_y };
-                if let Some(hwnd) = active_hwnd.filter(|&h| is_valid_window(h)) {
-                    move_panel_pair_fast(hwnd, tb_hwnd, &self.geom, target_y, insets);
-                    if is_done {
-                        hide_edge_window(hwnd);
+            PanelState::Hiding {
+                start,
+                from_progress,
+                from_y,
+                use_proxy,
+            } => {
+                if use_proxy {
+                    let dur =
+                        ((self.cfg.anim_duration_ms as f32) * 0.78 * from_progress.max(0.25))
+                            .max(60.0);
+                    let raw_t = (start.elapsed().as_secs_f32() * 1000.0 / dur).clamp(0.0, 1.0);
+                    let p = (from_progress * (1.0 - raw_t)).clamp(0.0, 1.0);
+                    self.anim_progress = p;
+                    let style = self.cfg.anim_style;
+                    if let Some(proxy) = &mut self.anim_proxy {
+                        proxy.render_frame(style, &self.geom, self.mon.top, p, true);
                     }
-                }
-                self.current_top_y = target_y;
+                    if raw_t >= 1.0 {
+                        if let Some(proxy) = &mut self.anim_proxy {
+                            proxy.stop();
+                        }
+                        if let Some(hwnd) = active_hwnd.filter(|&h| is_valid_window(h)) {
+                            hide_edge_window(hwnd);
+                        }
+                        self.finish_hide_cleanup();
+                    }
+                } else {
+                    let duration = ((self.cfg.anim_duration_ms as f32) * 0.85).max(80.0);
+                    let elapsed = start.elapsed().as_secs_f32() * 1000.0;
+                    let t = (elapsed / duration).clamp(0.0, 1.0);
+                    let eased = ease_out_cubic(t);
+                    let offscreen_y = self.mon.top - self.geom.vis_h - 80;
+                    let top_y =
+                        from_y + (((offscreen_y - from_y) as f32) * eased).round() as i32;
 
-                if is_done {
-                    self.finish_hide_cleanup();
+                    let is_done = t >= 1.0;
+                    let target_y = if is_done { offscreen_y } else { top_y };
+                    if let Some(hwnd) = active_hwnd.filter(|&h| is_valid_window(h)) {
+                        move_panel_pair_fast(hwnd, tb_hwnd, &self.geom, target_y, insets);
+                        if is_done {
+                            hide_edge_window(hwnd);
+                        }
+                    }
+                    self.current_top_y = target_y;
+                    self.anim_progress = 1.0 - t;
+
+                    if is_done {
+                        self.finish_hide_cleanup();
+                    }
                 }
             }
             PanelState::Hidden | PanelState::Shown => {}
@@ -762,10 +1042,14 @@ impl AppState {
 
     fn finish_hide_cleanup(&mut self) {
         self.uninstall_keyboard_hook();
+        if let Some(proxy) = &mut self.anim_proxy {
+            proxy.stop();
+        }
         if let Some(tb) = &self.tab_bar {
             tb.hide();
         }
         self.current_top_y = self.mon.top - self.geom.vis_h;
+        self.anim_progress = 0.0;
         self.panel_state = PanelState::Hidden;
         self.hot_since = None;
         self.away_since = None;
@@ -814,6 +1098,9 @@ impl AppState {
             return;
         }
 
+        if matches!(self.panel_state, PanelState::Shown) {
+            self.capture_active_snapshot();
+        }
         let old_hwnd = self.site_hwnds.get(self.active_site).and_then(|&h| h);
         self.active_site = idx;
 
@@ -821,6 +1108,9 @@ impl AppState {
             self.panel_state,
             PanelState::Shown | PanelState::Showing { .. }
         ) {
+            if let Some(proxy) = &mut self.anim_proxy {
+                proxy.stop();
+            }
             if let Some(h) = old_hwnd.filter(|&h| is_valid_window(h)) {
                 hide_edge_window(h);
             }
@@ -893,6 +1183,8 @@ impl AppState {
         let new_cfg = load_or_create_config(&self.cfg_path);
         let new_urls: Vec<String> = new_cfg.sites.iter().map(|s| s.url.clone()).collect();
         let mut new_hwnds: Vec<Option<HWND>> = vec![None; new_urls.len()];
+        let mut new_snapshots: Vec<Option<SiteSnapshot>> =
+            (0..new_urls.len()).map(|_| None).collect();
 
         // Preserve still-valid Edge windows whose URL remained in config; close removed/changed ones.
         for (old_idx, old_url) in self.site_urls.iter().enumerate() {
@@ -904,6 +1196,7 @@ impl AppState {
                     .map(|(ni, _)| ni)
                 {
                     new_hwnds[new_idx] = Some(hwnd);
+                    new_snapshots[new_idx] = self.site_snapshots.get_mut(old_idx).and_then(|s| s.take());
                 } else {
                     close_edge_window(hwnd);
                 }
@@ -914,6 +1207,7 @@ impl AppState {
         self.edge_exe = find_edge_exe(&self.cfg.edge_path);
         self.site_urls = new_urls;
         self.site_hwnds = new_hwnds;
+        self.site_snapshots = new_snapshots;
         if self.active_site >= self.site_hwnds.len() {
             self.active_site = 0;
         }
@@ -1136,6 +1430,8 @@ impl AppState {
             }
         }
         self.tray.take();
+        self.anim_proxy.take();
+        self.site_snapshots.clear();
         self.tab_bar.take();
         for slot in &mut self.site_hwnds {
             if let Some(hwnd) = slot.take() {
@@ -1352,6 +1648,7 @@ fn main() {
             CONTROLLER_HWND.store(hwnd as isize, Ordering::Relaxed);
             let state_ref = &mut *state_ptr;
             state_ref.tray = TrayIcon::create(hwnd);
+            state_ref.anim_proxy = AnimProxy::create();
             state_ref.tab_bar = TabBar::create(hwnd, &state_ref.cfg.sites, state_ref.mon.dpi);
             if let Some(tb) = &mut state_ref.tab_bar {
                 TABBAR_HWND.store(tb.hwnd() as isize, Ordering::Relaxed);

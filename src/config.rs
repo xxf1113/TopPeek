@@ -27,6 +27,13 @@ pub struct SiteEntry {
     pub url: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnimStyle {
+    Pop,
+    Slide,
+    Reveal,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HotkeySpec {
     pub modifiers: u32,
@@ -49,6 +56,7 @@ pub struct Config {
     pub show_delay_ms: u32,
     pub hide_delay_ms: u32,
     pub anim_duration_ms: u32,
+    pub anim_style: AnimStyle,
     pub bottom_tolerance_px: i32,
     pub pause_on_fullscreen: bool,
     pub toggle_hotkey: Option<HotkeySpec>,
@@ -92,6 +100,8 @@ ShowDelayMs=200
 HideDelayMs=300
 ; 滑出/收起动画时长（ms，采用 DWM 垂直同步渲染，0 表示无动画瞬间切换）
 AnimDurationMs=220
+; 弹出动画风格：Pop（微缩放+短滑+淡入，默认）/ Slide（中短程下拉+淡入）/ Reveal（顶部卷帘展开）
+AnimStyle=Pop
 ; 面板底部防误收容差带（物理像素）
 BottomTolerancePx=8
 
@@ -141,6 +151,7 @@ impl Default for Config {
             show_delay_ms: 200,
             hide_delay_ms: 300,
             anim_duration_ms: 220,
+            anim_style: AnimStyle::Pop,
             bottom_tolerance_px: 8,
             pause_on_fullscreen: true,
             toggle_hotkey: parse_hotkey("Ctrl+Alt+Space"),
@@ -278,6 +289,12 @@ pub fn parse_ini(content: &str) -> Config {
                         cfg.anim_duration_ms = n.clamp(0, 1000);
                     }
                 }
+                "animstyle" => match val.trim().to_ascii_lowercase().as_str() {
+                    "pop" | "c2" => cfg.anim_style = AnimStyle::Pop,
+                    "slide" | "c1" => cfg.anim_style = AnimStyle::Slide,
+                    "reveal" | "c3" => cfg.anim_style = AnimStyle::Reveal,
+                    _ => {}
+                },
                 "bottomtolerancepx" => {
                     if let Ok(n) = val.parse::<i32>() {
                         cfg.bottom_tolerance_px = n.clamp(0, 80);
@@ -670,6 +687,7 @@ mod tests {
         assert_eq!(cfg.show_delay_ms, 200);
         assert_eq!(cfg.hide_delay_ms, 300);
         assert_eq!(cfg.anim_duration_ms, 220);
+        assert_eq!(cfg.anim_style, AnimStyle::Pop);
         assert!(cfg.pause_on_fullscreen);
         assert!(!cfg.keep_open_when_focused);
         assert!(cfg.preload_default_site);
@@ -733,5 +751,16 @@ mod tests {
         assert_eq!(legacy.pos_x, HorizontalPos::Center);
         let explicit = parse_ini("[Panel]\nAlign=Center\nPosX=68%\n");
         assert_eq!(explicit.pos_x, HorizontalPos::Percent(68.0));
+    }
+
+    #[test]
+    fn parses_anim_styles() {
+        assert_eq!(parse_ini("[Trigger]\nAnimStyle=Pop\n").anim_style, AnimStyle::Pop);
+        assert_eq!(parse_ini("[Trigger]\nAnimStyle=c2\n").anim_style, AnimStyle::Pop);
+        assert_eq!(parse_ini("[Trigger]\nAnimStyle=Slide\n").anim_style, AnimStyle::Slide);
+        assert_eq!(parse_ini("[Trigger]\nAnimStyle=C1\n").anim_style, AnimStyle::Slide);
+        assert_eq!(parse_ini("[Trigger]\nAnimStyle=Reveal\n").anim_style, AnimStyle::Reveal);
+        assert_eq!(parse_ini("[Trigger]\nAnimStyle=c3\n").anim_style, AnimStyle::Reveal);
+        assert_eq!(parse_ini("[Trigger]\nAnimStyle=unknown\n").anim_style, AnimStyle::Pop);
     }
 }

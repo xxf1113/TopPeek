@@ -36,6 +36,7 @@
 | `Trigger` | `ShowDelayMs` | `200` | 触发滑出前的悬停延时（毫秒） |
 | `Trigger` | `HideDelayMs` | `300` | 鼠标离开面板后的收起延时（毫秒） |
 | `Trigger` | `AnimDurationMs` | `220` | 滑出/收起动画时长（毫秒，DWM 垂直同步，`0` 为瞬间切换） |
+| `Trigger` | `AnimStyle` | `Pop` | 弹出动画风格：`Pop`（微缩放+短滑+淡入，默认）/ `Slide`（中短程下拉+淡入）/ `Reveal`（顶部卷帘展开） |
 | `Trigger` | `BottomTolerancePx` | `8` | 面板底部容差带（物理像素），防擦边误收 |
 | `Behavior` | `PauseOnFullscreen` | `1` | 检测到全屏游戏/视频时暂停顶部触发（`1`/`0`） |
 | `Behavior` | `ToggleHotkey` | `Ctrl+Alt+Space` | 全局显隐热键，支持 `Ctrl+Alt+Space` 或 `^!Space` |

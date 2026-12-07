@@ -5,10 +5,10 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM}
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
     CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, InvalidateRect,
-    LineTo, MoveToEx, RoundRect, SelectObject, SetBkMode, SetTextColor, CLEARTYPE_QUALITY,
-    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_SINGLELINE, DT_VCENTER,
-    FF_SWISS, FW_MEDIUM, FW_NORMAL, FW_SEMIBOLD, HFONT, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID,
-    SRCCOPY, TRANSPARENT,
+    LineTo, MoveToEx, RoundRect, SelectObject, SetBkMode, SetTextColor, UpdateWindow,
+    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER,
+    DT_SINGLELINE, DT_VCENTER, FF_SWISS, FW_MEDIUM, FW_NORMAL, FW_SEMIBOLD, HFONT,
+    OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
@@ -189,6 +189,47 @@ impl TabBar {
             );
             if resized {
                 InvalidateRect(self.hwnd, null_mut(), 0);
+            }
+            if make_visible {
+                UpdateWindow(self.hwnd);
+            }
+        }
+    }
+
+    pub fn position_behind(
+        &mut self,
+        insert_after: HWND,
+        geom: &PanelGeometry,
+        visible_top_y: i32,
+    ) {
+        if geom.tab_bar_h <= 0 {
+            self.hide();
+            return;
+        }
+        unsafe {
+            let state = &mut *self.state_ptr;
+            let resized = state.width != geom.vis_w
+                || state.height != geom.tab_bar_h
+                || state.dpi != geom.dpi;
+            state.width = geom.vis_w;
+            state.height = geom.tab_bar_h;
+            state.dpi = geom.dpi;
+            if resized {
+                recompute_layout(state);
+            }
+
+            SetWindowPos(
+                self.hwnd,
+                insert_after,
+                geom.vis_x,
+                visible_top_y,
+                geom.vis_w,
+                geom.tab_bar_h,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+            if resized {
+                InvalidateRect(self.hwnd, null_mut(), 0);
+                UpdateWindow(self.hwnd);
             }
         }
     }
