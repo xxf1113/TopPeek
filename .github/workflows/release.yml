@@ -1,0 +1,131 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to create/update (e.g. v0.1.0; defaults to v<Cargo.toml version>)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Publish Windows x64 Release
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Determine release tag
+        shell: pwsh
+        run: |
+          $tag = ""
+          if ("${{ github.ref_type }}" -eq "tag") {
+            $tag = "${{ github.ref_name }}"
+          } elseif (-not [string]::IsNullOrWhiteSpace("${{ inputs.tag }}")) {
+            $tag = "${{ inputs.tag }}".Trim()
+          } else {
+            $cargo = Get-Content -Path "Cargo.toml" -Raw -Encoding UTF8
+            $m = [regex]::Match($cargo, '(?m)^version\s*=\s*"([^"]+)"')
+            if (-not $m.Success) {
+              throw "Failed to parse version from Cargo.toml"
+            }
+            $tag = "v$($m.Groups[1].Value)"
+          }
+          Write-Host "Using RELEASE_TAG=$tag"
+          "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Encoding UTF8 -Append
+
+      - name: Run unit tests
+        shell: pwsh
+        run: cargo test --locked
+
+      - name: Build standalone release binary
+        shell: pwsh
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc
+
+      - name: Package release artifacts
+        shell: pwsh
+        run: |
+          $tag = $env:RELEASE_TAG
+          New-Item -ItemType Directory -Path "dist" -Force | Out-Null
+
+          $exePath = "target\x86_64-pc-windows-msvc\release\TopHoverPanel.exe"
+          if (-not (Test-Path $exePath)) {
+            throw "Release binary not found at $exePath"
+          }
+
+          $distExe = "dist\TopHoverPanel.exe"
+          $zipName = "TopPeek-$tag-windows-x64.zip"
+          $distZip = "dist\$zipName"
+
+          Copy-Item -Path $exePath -Destination $distExe -Force
+          Compress-Archive -Path $distExe, "README.md" -DestinationPath $distZip -Force
+
+          $sums = foreach ($file in @($distExe, $distZip)) {
+            $hash = (Get-FileHash -Path $file -Algorithm SHA256).Hash.ToLowerInvariant()
+            $leaf = Split-Path -Path $file -Leaf
+            "$hash  $leaf"
+          }
+          $sums | Set-Content -Path "dist\SHA256SUMS.txt" -Encoding UTF8
+
+          $notes = @"
+          ## TopPeek $tag
+
+          轻量级 Windows 11 顶部悬停网页面板（Rust 原生 Win32 单文件 `< 1 MB`，静态链接 CRT，开箱即用）。
+
+          ### 主要特性
+          - **真实复用 Edge 登录态**：直接托管本机 Microsoft Edge `--app` 窗口，共享登录态、Cookie 与扩展，无需重新登录。
+          - **顶部右侧 1/4 悬停触发 + DWM VSync 丝滑动画**：移到屏幕顶边最右侧 1/4 区域自动下拉展开，移开自动收回，支持全屏游戏/视频自动避让。
+          - **弹出即聚焦输入栏**：展开或切换站点时自动前置并聚焦到网页主输入栏（Muse / ChatGPT / Gemini）。
+          - **极简顶部切换条**：与卡片同宽覆盖 Edge 原生标题栏，支持图标化图钉固定、无闪烁拖拽移动位置与左右边缘自由调节宽窄（自动保存至 ``config.ini``）。
+          - **快捷键与托盘控制**：面板展开并聚焦或鼠标在顶部栏时支持 ``Tab`` / ``Shift+Tab`` 循环切换标签页，支持 ``Ctrl+Alt+Space`` 全局显隐与系统托盘菜单。
+
+          > **提示**：首次双击运行 ``TopHoverPanel.exe`` 时会自动在同目录生成默认 ``config.ini``，可直接按需修改或通过托盘菜单「重新加载配置」热更新。
+
+          ### 下载说明
+          - ``$zipName``：包含 ``TopHoverPanel.exe`` 与 ``README.md`` 的压缩包
+          - ``TopHoverPanel.exe``：单文件便携版（Windows x64）
+          - ``SHA256SUMS.txt``：文件 SHA-256 校验值
+          "@
+          $notes | Set-Content -Path "dist\RELEASE_NOTES.md" -Encoding UTF8
+
+      - name: Create or update GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = $env:RELEASE_TAG
+          $zipPath = "dist\TopPeek-$tag-windows-x64.zip"
+          $exePath = "dist\TopHoverPanel.exe"
+          $sumsPath = "dist\SHA256SUMS.txt"
+          $notesPath = "dist\RELEASE_NOTES.md"
+
+          $prevPref = $ErrorActionPreference
+          $ErrorActionPreference = 'Continue'
+          gh release view $tag *> $null
+          $exists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = $prevPref
+
+          if ($exists) {
+            gh release upload $tag $exePath $zipPath $sumsPath --clobber
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            gh release edit $tag --title "TopPeek $tag" --notes-file $notesPath
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            gh release create $tag $exePath $zipPath $sumsPath --title "TopPeek $tag" --notes-file $notesPath
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
