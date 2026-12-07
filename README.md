@@ -1,4 +1,4 @@
-# TopHoverPanel
+# TopPeek
 
 轻量级 Windows 11 顶部悬停网页面板（Rust 原生 Win32 实现，单文件 `< 1 MB`），复用本机 Microsoft Edge 的真实登录状态、Cookie 与自动填充，无需重复登录。
 
