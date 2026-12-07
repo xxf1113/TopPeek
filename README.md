@@ -1,61 +1,65 @@
 # TopPeek
 
-轻量级 Windows 11 顶部悬停网页面板（Rust 原生 Win32 实现，单文件 `< 1 MB`），复用本机 Microsoft Edge 的真实登录状态、Cookie 与自动填充，无需重复登录。
+English | [简体中文](README.zh-CN.md)
 
-## 特性
+A lightweight Windows 11 top-hover web panel written in pure Rust + native Win32 (`< 1 MB` single executable) that natively reuses your local Microsoft Edge login state, cookies, extensions, and autofill — no re-login required.
 
-- **原生复用 Edge 登录态**：通过 Edge `--app` 模式托管网页窗口，与日常使用的 Edge 共享登录状态。
-- **纯无边框卡片**：采用偏窄、偏高的竖屏卡片比例（默认 `24%` 宽 × `72%` 高，默认停靠右上角），顶部不透明控制条等宽覆盖 Edge 自带标题栏。
-- **低资源占用**：Rust 原生 Win32 消息循环 + 50ms 轻量轮询，后台常驻内存约数 MB，空闲 CPU 接近 0%。
-- **顶部极简控制条**：与卡片等宽的深色控制条置顶显示，支持 **Muse / ChatGPT / Gemini** 秒切（面板展开且聚焦时也可按 `Tab` / `Shift+Tab` 快速循环切换标签页）、拖动空白处水平移动卡片位置、拖拽左右边缘调节宽窄（自动保存至 `config.ini`），以及 `−` / `+` / 刷新 / 固定 / 收起。
-- **防误触与全屏避让**：默认仅在顶部最右侧 1/4 区域（2px 高）+ 200ms 悬停触发，配合 DWM 垂直同步丝滑动画；弹出后自动聚焦网页输入栏，全屏游戏/视频时自动暂停触发。
-- **托盘与热键兜底**：支持 `Ctrl+Alt+Space` 手动显隐面板、托盘右键切换站点、固定面板、暂停触发、编辑并热重载 `config.ini`。
+## Features
 
-## 快速开始
+- **Native Edge Login State Reuse**: Hosts real Microsoft Edge `--app` windows directly so all sessions, cookies, and extensions are shared seamlessly with your everyday Edge browser.
+- **Borderless Portrait Card**: Defaults to a tall, compact vertical card (`24%` width × `72%` height, anchored top-right) with an opaque top control bar seamlessly covering Edge's native titlebar.
+- **Ultra-Lightweight Footprint**: Pure Rust Win32 message loop + 50ms lightweight polling — no Electron, Tauri, or extra WebView2 host overhead (~0% idle CPU).
+- **Minimalist Top Switcher Bar**:
+  - Instant switching across **Muse / ChatGPT / Gemini** (plus `Tab` / `Shift+Tab` cycling when the panel is open and focused, or while hovering the top bar).
+  - Drag the empty bar space to reposition horizontally, and drag the left/right grips or window borders to resize freely (persisted automatically to `config.ini`).
+  - Compact action buttons for narrow (`−`), widen (`+`), refresh (`↻`), pin, and hide (`×`).
+- **Anti-Misclick & Fullscreen Avoidance**: Triggers only on the rightmost quarter (`75%`–`100%`) of the top screen edge after a 200ms hover, slides smoothly at monitor refresh rate via DWM VSync, automatically focuses the webpage's main input box on reveal/switch, and pauses when a fullscreen game or video is active.
+- **System Tray & Global Hotkey**: Toggle visibility anytime with `Ctrl+Alt+Space`, switch sites, pin, pause triggers, choose width/position presets, or edit and hot-reload `config.ini` from the tray menu.
 
-1. 打开同目录下的 `config.ini`，确认 `[Sites]` 中的网址（特别是 **Muse** 的实际访问地址）。
-2. 双击运行 `TopHoverPanel.exe`（程序无主窗口，启动后图标会出现在系统托盘，并后台预加载第一个站点）。
-3. 将鼠标移动到主屏幕**顶部最右侧 1/4 边缘**停留约 200ms，面板即随显示器刷新率丝滑滑出；移开鼠标约 300ms 后自动滑回收起。
+## Quick Start
 
-## 常用配置说明（`config.ini`）
+1. Download `TopHoverPanel.exe` (or the `.zip` archive) from [Releases](https://github.com/xxf1113/TopPeek/releases) and place it in any folder.
+2. Double-click `TopHoverPanel.exe` (it runs quietly in the system tray, auto-creates a default `config.ini` on first launch, and preloads the first site in the background).
+3. Move your cursor to the **top-right quarter of your primary monitor's top edge** and hold for ~200ms to slide the panel down smoothly; move away for ~300ms to slide it back out of view.
+4. Edit `[Sites]` in `config.ini` to customize your sites (e.g., **Muse**, **ChatGPT**, **Gemini**), then right-click the tray icon → **Reload Config**.
 
-| 节 | 键 | 默认值 | 说明 |
+## Configuration (`config.ini`)
+
+| Section | Key | Default | Description |
 |---|---|---|---|
-| `Panel` | `Height` | `72%` | 面板总高度，支持百分比（如 `72%`）或像素值（如 `900`） |
-| `Panel` | `Width` | `24%` | 面板宽度（最小 `16%` / `360px`），支持 `Full`、百分比或像素值；可在顶部栏 `− / +` 或拖拽左右边缘实时调整并保存 |
-| `Panel` | `PosX` | `Right` | 面板水平位置：`Right`（右上角，默认）/ `Center` / `Left` / 百分比（如 `68%`），也可拖动顶部栏水平移动 |
-| `Panel` | `TitleBarCropDip` | `36` | Edge App 自带标题栏的覆盖偏移高度（逻辑像素，自动适配 DPI；`0` 表示保留） |
-| `Panel` | `TabBarHeightDip` | `36` | 顶部站点切换条高度（逻辑像素，默认与 Edge 标题栏同高实现无缝遮盖；`0` 表示隐藏） |
-| `Sites` | `1`, `2`, ... | Muse / ChatGPT / Gemini | 格式为 `名称\|网址`，可自由增删顺序 |
-| `Trigger` | `HotZonePx` | `2` | 顶部热区高度（物理像素） |
-| `Trigger` | `HotZoneStartPct` | `75` | 顶部热区水平起始位置百分比（`75`~`100` 即最右侧 1/4） |
-| `Trigger` | `HotZoneEndPct` | `100` | 顶部热区水平结束位置百分比 |
-| `Trigger` | `ShowDelayMs` | `200` | 触发滑出前的悬停延时（毫秒） |
-| `Trigger` | `HideDelayMs` | `300` | 鼠标离开面板后的收起延时（毫秒） |
-| `Trigger` | `AnimDurationMs` | `220` | 滑出/收起动画时长（毫秒，DWM 垂直同步，`0` 为瞬间切换） |
-| `Trigger` | `BottomTolerancePx` | `8` | 面板底部容差带（物理像素），防擦边误收 |
-| `Behavior` | `PauseOnFullscreen` | `1` | 检测到全屏游戏/视频时暂停顶部触发（`1`/`0`） |
-| `Behavior` | `ToggleHotkey` | `Ctrl+Alt+Space` | 全局显隐热键，支持 `Ctrl+Alt+Space` 或 `^!Space` |
-| `Behavior` | `KeepOpenWhenFocused` | `0` | `0` 移开鼠标即收起；`1` 面板有焦点时不自动收起 |
-| `Behavior` | `PreloadDefaultSite` | `1` | 启动时自动在后台预加载第一个站点（`1`/`0`） |
-| `Behavior` | `AutoFocusOnShow` | `1` | 面板滑出或切换站点时自动前置并聚焦到网页主输入栏（`1`/`0`） |
-| `Behavior` | `EdgePath` | 空 | 自定义 `msedge.exe` 路径，留空自动探测 |
-| `Behavior` | `EdgeProfile` | 空 | Edge 配置文件名（如 `Default` 或 `Profile 1`），留空使用默认 |
+| `Panel` | `Height` | `72%` | Total panel height (`72%`, `Full`, or pixels like `900`) |
+| `Panel` | `Width` | `24%` | Panel width (`Full`, percentage like `24%`, or pixels; min `16%` / `360px`; saved automatically on resize) |
+| `Panel` | `PosX` | `Right` | Horizontal position when width < `Full`: `Right`, `Center`, `Left`, or percentage (e.g., `70%`); updated on drag |
+| `Panel` | `TitleBarCropDip` | `36` | Edge App titlebar vertical crop offset in DIPs (DPI-scaled; `0` keeps the native titlebar) |
+| `Panel` | `TabBarHeightDip` | `36` | Top switcher bar height in DIPs (matches `TitleBarCropDip` by default; `0` hides the bar) |
+| `Sites` | `1`, `2`, ... | Muse / ChatGPT / Gemini | Site list in `Name\|URL` format; each site preserves its own live page state |
+| `Trigger` | `HotZonePx` | `2` | Top edge trigger band height in physical pixels |
+| `Trigger` | `HotZoneStartPct` | `75` | Horizontal start percentage of top trigger zone (`75`–`100` = rightmost quarter) |
+| `Trigger` | `HotZoneEndPct` | `100` | Horizontal end percentage of top trigger zone |
+| `Trigger` | `ShowDelayMs` | `200` | Hover dwell delay before sliding in (ms) |
+| `Trigger` | `HideDelayMs` | `300` | Leave delay before sliding out (ms) |
+| `Trigger` | `AnimDurationMs` | `220` | Slide animation duration via DWM VSync (ms; `0` disables animation) |
+| `Trigger` | `BottomTolerancePx` | `8` | Bottom tolerance margin (physical pixels) to prevent accidental hide on edge graze |
+| `Behavior` | `PauseOnFullscreen` | `1` | Pause hot-zone trigger when a fullscreen app/game is active (`1`/`0`) |
+| `Behavior` | `ToggleHotkey` | `Ctrl+Alt+Space` | Global toggle hotkey (`Ctrl+Alt+Space` or `^!Space`) |
+| `Behavior` | `KeepOpenWhenFocused` | `0` | `0`: auto-hide when cursor leaves (pair with Pin); `1`: stay open while focused |
+| `Behavior` | `PreloadDefaultSite` | `1` | Preload the first site in the background on startup (`1`/`0`) |
+| `Behavior` | `AutoFocusOnShow` | `1` | Bring panel to foreground and focus the webpage input composer on show/switch (`1`/`0`) |
+| `Behavior` | `EdgePath` | empty | Custom path to `msedge.exe` (auto-detected when empty) |
+| `Behavior` | `EdgeProfile` | empty | Edge profile directory name (e.g., `Default` or `Profile 1`; empty uses default) |
 
-修改 `config.ini` 后，右键托盘图标选择 **「重新加载配置」** 即可立即生效。
+## Launch at Startup
 
-## 开机自启
+1. Press `Win + R`, type `shell:startup`, and press Enter to open the Windows Startup folder.
+2. Create a shortcut to `TopHoverPanel.exe` and move it into that folder.
 
-1. 按 `Win + R` 打开运行框，输入 `shell:startup` 并回车打开「启动」文件夹。
-2. 右键 `D:\APP\TopHoverPanel\TopHoverPanel.exe` 创建快捷方式，将快捷方式拖入该启动文件夹即可。
+## Known Limitations
 
-## 已知限制
+- **Coupled to Edge Lifecycle**: Managed `--app` windows run under Microsoft Edge; if you close all Edge processes or close a managed panel window manually, TopPeek will relaunch it cleanly on the next trigger.
+- **In-Page Custom Popovers**: Web-rendered popovers positioned near the card boundary are clipped by the panel bounds (native `<select>` OS menus are unaffected).
+- **Stacked Multi-Monitor Layouts**: Top-edge hover detection applies only to the primary monitor's top edge.
 
-- **与 Edge 生命周期联动**：托管窗口依托本机 Edge 进程；如果你手动关闭了所有 Edge 进程或点掉了受管面板窗口，面板会在下次触发滑出时自动重新拉起。
-- **页面内自定义浮层**：网页自定义的绝对定位浮层会在面板边界处被裁剪（原生 `<select>` 下拉框等不受影响）。
-- **双屏上下拼接**：热区检测仅作用于主显示器顶部边缘。
-
-## 从源码编译
+## Build from Source
 
 ```powershell
 cargo test
