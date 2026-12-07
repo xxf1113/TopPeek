@@ -1,0 +1,1412 @@
+#![windows_subsystem = "windows"]
+
+mod config;
+mod edge;
+mod focus;
+mod monitor;
+mod tabbar;
+mod tray;
+
+use config::{
+    config_path, format_dimension, format_horizontal_pos, load_or_create_config, update_ini_key,
+    Config, Dimension, HorizontalPos,
+};
+use edge::{
+    activate_edge_window, close_edge_window, find_edge_exe, hide_edge_window, is_owned_by_edge,
+    is_valid_window, is_window_above, is_window_showing, measure_frame_insets,
+    move_panel_pair_fast, position_edge_window, read_edge_visible_rect, refresh_edge_window,
+    resize_edge_no_zorder, show_edge_window, spawn_and_capture_app_window, wait_vsync, FrameInsets,
+};
+use monitor::{
+    compute_geometry, ease_out_cubic, ease_out_quart, is_fullscreen_active, is_in_hot_zone,
+    is_in_panel_area, primary_monitor, MonitorInfo, PanelGeometry,
+};
+use std::path::PathBuf;
+use std::ptr::null_mut;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::time::Instant;
+use tabbar::{
+    to_wide, TabBar, WM_TAB_BEGIN_DRAG, WM_TAB_HIDE_NOW, WM_TAB_NARROW, WM_TAB_REFRESH,
+    WM_TAB_SWITCH_SITE, WM_TAB_TOGGLE_PIN, WM_TAB_WIDEN,
+};
+use tray::{
+    TrayIcon, ID_EXIT, ID_OPEN_CONFIG, ID_PAUSE, ID_PIN, ID_POS_CENTER, ID_POS_LEFT,
+    ID_POS_RIGHT, ID_REFRESH, ID_RELOAD_CONFIG, ID_SITE_BASE, ID_TOGGLE, ID_WIDTH_100,
+    ID_WIDTH_24, ID_WIDTH_35, ID_WIDTH_50, ID_WIDTH_75, WM_APP_TRAY,
+};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM,
+};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Threading::CreateMutexW;
+use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+use windows_sys::Win32::UI::HiDpi::{
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, VK_LBUTTON, VK_LWIN, VK_MENU, VK_RWIN,
+    VK_SHIFT, VK_TAB,
+};
+use windows_sys::Win32::UI::Shell::ShellExecuteW;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+    GetCursorPos, GetForegroundWindow, GetMessageW, GetWindowLongPtrW, KillTimer, PeekMessageW,
+    PostMessageW, PostQuitMessage, RegisterClassExW, SetWindowLongPtrW, SetTimer,
+    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WindowFromPoint, CREATESTRUCTW,
+    EVENT_SYSTEM_FOREGROUND, GWLP_USERDATA, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, PM_REMOVE,
+    SW_SHOWNORMAL, WH_KEYBOARD_LL, WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLOSE, WM_COMMAND, WM_CREATE,
+    WM_DESTROY, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONUP, WM_QUIT, WM_RBUTTONUP, WM_TIMER,
+    WNDCLASSEXW,
+};
+
+const TIMER_POLL: usize = 1;
+const TIMER_PRELOAD: usize = 3;
+
+const POLL_INTERVAL_MS: u32 = 50;
+const HOTKEY_ID: i32 = 1;
+const WM_APP_FOREGROUND_CHANGED: u32 = WM_APP + 30;
+const WM_APP_CYCLE_SITE: u32 = WM_APP + 31;
+
+static CONTROLLER_HWND: AtomicIsize = AtomicIsize::new(0);
+static ACTIVE_EDGE_HWND: AtomicIsize = AtomicIsize::new(0);
+static TABBAR_HWND: AtomicIsize = AtomicIsize::new(0);
+static SWALLOWED_TAB_DOWN: AtomicBool = AtomicBool::new(false);
+
+fn is_left_mouse_down() -> bool {
+    unsafe { (GetAsyncKeyState(VK_LBUTTON as i32) as u16 & 0x8000) != 0 }
+}
+
+unsafe extern "system" fn win_event_proc(
+    _hook: HWINEVENTHOOK,
+    event: u32,
+    hwnd: HWND,
+    id_object: i32,
+    _id_child: i32,
+    _id_event_thread: u32,
+    _dwms_event_time: u32,
+) {
+    if event == EVENT_SYSTEM_FOREGROUND && id_object == 0 && !hwnd.is_null() {
+        let ctrl = CONTROLLER_HWND.load(Ordering::Relaxed);
+        if ctrl != 0 {
+            PostMessageW(ctrl as HWND, WM_APP_FOREGROUND_CHANGED, hwnd as usize, 0);
+        }
+    }
+}
+
+unsafe extern "system" fn keyboard_hook_proc(
+    n_code: i32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if n_code >= 0 && lparam != 0 {
+        let kb = &*(lparam as *const KBDLLHOOKSTRUCT);
+        if kb.vkCode == VK_TAB as u32 && (kb.flags & LLKHF_INJECTED) == 0 {
+            let msg = wparam as u32;
+            if msg == WM_KEYDOWN {
+                let active_edge = ACTIVE_EDGE_HWND.load(Ordering::Relaxed) as HWND;
+                if !active_edge.is_null() {
+                    let alt_down = (GetAsyncKeyState(VK_MENU as i32) as u16 & 0x8000) != 0;
+                    let win_down = (GetAsyncKeyState(VK_LWIN as i32) as u16 & 0x8000) != 0
+                        || (GetAsyncKeyState(VK_RWIN as i32) as u16 & 0x8000) != 0;
+                    if !alt_down && !win_down {
+                        let fg = GetForegroundWindow();
+                        let fg_on_panel = !fg.is_null() && is_owned_by_edge(fg, active_edge);
+                        let tb_hwnd = TABBAR_HWND.load(Ordering::Relaxed);
+                        let mut pt: POINT = std::mem::zeroed();
+                        let over_tabbar = tb_hwnd != 0
+                            && GetCursorPos(&mut pt) != 0
+                            && WindowFromPoint(pt) == (tb_hwnd as HWND);
+
+                        if fg_on_panel || over_tabbar {
+                            let ctrl = CONTROLLER_HWND.load(Ordering::Relaxed);
+                            if ctrl != 0 {
+                                let shift_down =
+                                    (GetAsyncKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0;
+                                SWALLOWED_TAB_DOWN.store(true, Ordering::Relaxed);
+                                PostMessageW(
+                                    ctrl as HWND,
+                                    WM_APP_CYCLE_SITE,
+                                    if shift_down { 0 } else { 1 },
+                                    0,
+                                );
+                                return 1;
+                            }
+                        }
+                    }
+                }
+            } else if msg == WM_KEYUP && SWALLOWED_TAB_DOWN.swap(false, Ordering::Relaxed) {
+                return 1;
+            }
+        }
+    }
+    CallNextHookEx(null_mut(), n_code, wparam, lparam)
+}
+
+#[derive(Clone, Copy)]
+struct ActiveDrag {
+    mode: u8,
+    start_cursor_x: i32,
+    start_x: i32,
+    start_w: i32,
+    last_x: i32,
+    last_w: i32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PanelState {
+    Hidden,
+    Showing {
+        start: Instant,
+        from_y: i32,
+        activate_on_finish: bool,
+    },
+    Shown,
+    Hiding {
+        start: Instant,
+        from_y: i32,
+    },
+}
+
+struct AppState {
+    controller_hwnd: HWND,
+    cfg_path: PathBuf,
+    cfg: Config,
+    edge_exe: Option<PathBuf>,
+    site_hwnds: Vec<Option<HWND>>,
+    site_urls: Vec<String>,
+    insets: Option<FrameInsets>,
+    active_site: usize,
+    pinned: bool,
+    paused: bool,
+    panel_state: PanelState,
+    current_top_y: i32,
+    hot_since: Option<Instant>,
+    away_since: Option<Instant>,
+    shown_at: Option<Instant>,
+    cursor_entered_panel: bool,
+    mon: MonitorInfo,
+    geom: PanelGeometry,
+    tab_bar: Option<TabBar>,
+    tray: Option<TrayIcon>,
+    fg_hook: HWINEVENTHOOK,
+    kb_hook: HHOOK,
+    active_drag: Option<ActiveDrag>,
+    external_resize_dirty: bool,
+    last_tab_switch: Option<Instant>,
+    hotkey_registered: bool,
+    spawning: bool,
+}
+
+impl AppState {
+    fn new(controller_hwnd: HWND, cfg_path: PathBuf, cfg: Config) -> Self {
+        let mon = primary_monitor();
+        let geom = compute_geometry(&mon, &cfg);
+        let edge_exe = find_edge_exe(&cfg.edge_path);
+        let site_urls: Vec<String> = cfg.sites.iter().map(|s| s.url.clone()).collect();
+        let site_hwnds = vec![None; site_urls.len()];
+
+        Self {
+            controller_hwnd,
+            cfg_path,
+            cfg,
+            edge_exe,
+            site_hwnds,
+            site_urls,
+            insets: None,
+            active_site: 0,
+            pinned: false,
+            paused: false,
+            panel_state: PanelState::Hidden,
+            current_top_y: mon.top - geom.vis_h,
+            hot_since: None,
+            away_since: None,
+            shown_at: None,
+            cursor_entered_panel: false,
+            mon,
+            geom,
+            tab_bar: None,
+            tray: None,
+            fg_hook: null_mut(),
+            kb_hook: null_mut(),
+            active_drag: None,
+            external_resize_dirty: false,
+            last_tab_switch: None,
+            hotkey_registered: false,
+            spawning: false,
+        }
+    }
+
+    fn visible_tabbar_hwnd(&self) -> Option<HWND> {
+        self.tab_bar
+            .as_ref()
+            .filter(|_| self.geom.tab_bar_h > 0)
+            .map(|tb| tb.hwnd())
+    }
+
+    fn install_keyboard_hook(&mut self, edge_hwnd: HWND) {
+        ACTIVE_EDGE_HWND.store(edge_hwnd as isize, Ordering::Relaxed);
+        if self.kb_hook.is_null() {
+            unsafe {
+                self.kb_hook =
+                    SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook_proc), null_mut(), 0);
+            }
+        }
+    }
+
+    fn uninstall_keyboard_hook(&mut self) {
+        ACTIVE_EDGE_HWND.store(0, Ordering::Relaxed);
+        SWALLOWED_TAB_DOWN.store(false, Ordering::Relaxed);
+        if !self.kb_hook.is_null() {
+            unsafe {
+                UnhookWindowsHookEx(self.kb_hook);
+            }
+            self.kb_hook = null_mut();
+        }
+    }
+
+    fn sync_keyboard_hook(&mut self) {
+        if matches!(self.panel_state, PanelState::Shown) && self.cfg.sites.len() > 1 {
+            if let Some(edge_hwnd) = self
+                .site_hwnds
+                .get(self.active_site)
+                .and_then(|&h| h)
+                .filter(|&h| is_valid_window(h))
+            {
+                self.install_keyboard_hook(edge_hwnd);
+                return;
+            }
+        }
+        self.uninstall_keyboard_hook();
+    }
+
+    fn is_animating(&self) -> bool {
+        matches!(
+            self.panel_state,
+            PanelState::Showing { .. } | PanelState::Hiding { .. }
+        )
+    }
+
+    fn current_insets(&self) -> FrameInsets {
+        self.insets
+            .unwrap_or_else(|| FrameInsets::default_for_dpi(self.mon.dpi))
+    }
+
+    fn managed_hwnds(&self) -> Vec<HWND> {
+        let mut list: Vec<HWND> = self.site_hwnds.iter().flatten().copied().collect();
+        list.push(self.controller_hwnd);
+        if let Some(tb) = &self.tab_bar {
+            list.push(tb.hwnd());
+        }
+        list
+    }
+
+    fn managed_edge_hwnds(&self) -> Vec<HWND> {
+        self.site_hwnds.iter().flatten().copied().collect()
+    }
+
+    fn register_configured_hotkey(&mut self) {
+        unsafe {
+            if self.hotkey_registered {
+                UnregisterHotKey(self.controller_hwnd, HOTKEY_ID);
+                self.hotkey_registered = false;
+            }
+            if let Some(hk) = &self.cfg.toggle_hotkey {
+                if RegisterHotKey(self.controller_hwnd, HOTKEY_ID, hk.modifiers, hk.vk) != 0 {
+                    self.hotkey_registered = true;
+                }
+            }
+        }
+    }
+
+    fn ensure_site_window(&mut self, index: usize) -> Option<HWND> {
+        if index >= self.site_hwnds.len() {
+            return None;
+        }
+        if let Some(hwnd) = self.site_hwnds[index] {
+            if is_valid_window(hwnd) {
+                return Some(hwnd);
+            }
+            self.site_hwnds[index] = None;
+        }
+
+        if self.spawning {
+            return None;
+        }
+        let exe = self.edge_exe.as_ref()?.clone();
+        let url = self.cfg.sites.get(index)?.url.clone();
+        let profile = self.cfg.edge_profile.clone();
+        let already = self.managed_edge_hwnds();
+
+        self.spawning = true;
+        let insets = self.current_insets();
+        let init_w = self.geom.vis_w + insets.left + insets.right;
+        let init_h = self.geom.web_h + insets.top + self.geom.titlebar_crop_px + insets.bottom;
+        let captured = spawn_and_capture_app_window(&exe, &url, &profile, init_w, init_h, &already);
+        self.spawning = false;
+
+        if let Some(hwnd) = captured {
+            // Pre-size while hidden so Chromium lays out at the exact panel dimensions.
+            position_edge_window(
+                hwnd,
+                &self.geom,
+                self.mon.top - self.geom.vis_h,
+                insets,
+                false,
+                false,
+                None,
+            );
+            self.site_hwnds[index] = Some(hwnd);
+        }
+        captured
+    }
+
+    fn refresh_monitor_geometry(&mut self) {
+        self.mon = primary_monitor();
+        self.geom = compute_geometry(&self.mon, &self.cfg);
+    }
+
+    fn start_slide_in(&mut self, activate_on_finish: bool) {
+        if self.cfg.sites.is_empty() {
+            return;
+        }
+        let reversing = matches!(self.panel_state, PanelState::Hiding { .. });
+        if !reversing {
+            self.refresh_monitor_geometry();
+        }
+        let idx = self.active_site.min(self.cfg.sites.len() - 1);
+        self.active_site = idx;
+
+        let Some(hwnd) = self.ensure_site_window(idx) else {
+            return;
+        };
+
+        if !reversing {
+            let offscreen_y = self.mon.top - self.geom.vis_h;
+            if let Some(tb) = &mut self.tab_bar {
+                tb.update_data(&self.cfg.sites, idx, self.pinned, self.mon.dpi);
+                tb.position(&self.geom, offscreen_y, true);
+            }
+            let tb_hwnd = self.visible_tabbar_hwnd();
+            let mut insets = self.current_insets();
+            position_edge_window(hwnd, &self.geom, offscreen_y, insets, false, true, tb_hwnd);
+            if self.insets.is_none() {
+                if let Some(measured) = measure_frame_insets(hwnd) {
+                    self.insets = Some(measured);
+                    insets = measured;
+                    position_edge_window(
+                        hwnd,
+                        &self.geom,
+                        offscreen_y,
+                        insets,
+                        false,
+                        false,
+                        tb_hwnd,
+                    );
+                }
+            }
+            self.current_top_y = offscreen_y;
+            if self.cfg.anim_duration_ms > 0 {
+                // Let Chromium/DWM commit the off-screen DirectComposition surface before frame 1.
+                wait_vsync();
+            }
+        }
+
+        self.hot_since = None;
+        self.away_since = None;
+
+        if self.cfg.anim_duration_ms == 0 {
+            let insets = self.current_insets();
+            let tb_hwnd = self.visible_tabbar_hwnd();
+            move_panel_pair_fast(hwnd, tb_hwnd, &self.geom, self.mon.top, insets);
+            if activate_on_finish {
+                self.activate_and_focus(hwnd);
+            }
+            self.current_top_y = self.mon.top;
+            self.mark_shown_cursor_state();
+            self.panel_state = PanelState::Shown;
+            self.sync_keyboard_hook();
+            return;
+        }
+
+        self.panel_state = PanelState::Showing {
+            start: Instant::now(),
+            from_y: self.current_top_y,
+            activate_on_finish,
+        };
+    }
+
+    fn start_slide_out(&mut self) {
+        if matches!(
+            self.panel_state,
+            PanelState::Hidden | PanelState::Hiding { .. }
+        ) {
+            return;
+        }
+        self.hot_since = None;
+        self.away_since = None;
+        self.uninstall_keyboard_hook();
+
+        if self.cfg.anim_duration_ms == 0 {
+            if let Some(hwnd) = self
+                .site_hwnds
+                .get(self.active_site)
+                .and_then(|&h| h)
+                .filter(|&h| is_valid_window(h))
+            {
+                hide_edge_window(hwnd);
+            }
+            self.finish_hide_cleanup();
+            return;
+        }
+
+        self.panel_state = PanelState::Hiding {
+            start: Instant::now(),
+            from_y: self.current_top_y,
+        };
+    }
+
+    fn toggle_panel(&mut self) {
+        match self.panel_state {
+            PanelState::Hidden | PanelState::Hiding { .. } => self.start_slide_in(true),
+            PanelState::Shown | PanelState::Showing { .. } => self.start_slide_out(),
+        }
+    }
+
+    fn step_animation(&mut self) {
+        let insets = self.current_insets();
+        let active_hwnd = self.site_hwnds.get(self.active_site).and_then(|&h| h);
+        let tb_hwnd = self
+            .tab_bar
+            .as_ref()
+            .filter(|_| self.geom.tab_bar_h > 0)
+            .map(|tb| tb.hwnd());
+
+        match self.panel_state {
+            PanelState::Showing {
+                start,
+                from_y,
+                activate_on_finish,
+            } => {
+                let Some(hwnd) = active_hwnd.filter(|&h| is_valid_window(h)) else {
+                    self.finish_hide_cleanup();
+                    return;
+                };
+                let duration = (self.cfg.anim_duration_ms as f32).max(1.0);
+                let elapsed = start.elapsed().as_secs_f32() * 1000.0;
+                let t = (elapsed / duration).clamp(0.0, 1.0);
+                let eased = ease_out_quart(t);
+                let top_y = from_y + (((self.mon.top - from_y) as f32) * eased).round() as i32;
+
+                let is_done = t >= 1.0;
+                let target_y = if is_done { self.mon.top } else { top_y };
+                move_panel_pair_fast(hwnd, tb_hwnd, &self.geom, target_y, insets);
+                self.current_top_y = target_y;
+
+                if is_done {
+                    if activate_on_finish {
+                        self.activate_and_focus(hwnd);
+                    }
+                    self.mark_shown_cursor_state();
+                    self.panel_state = PanelState::Shown;
+                    self.away_since = None;
+                    self.sync_keyboard_hook();
+                }
+            }
+            PanelState::Hiding { start, from_y } => {
+                let duration = ((self.cfg.anim_duration_ms as f32) * 0.85).max(80.0);
+                let elapsed = start.elapsed().as_secs_f32() * 1000.0;
+                let t = (elapsed / duration).clamp(0.0, 1.0);
+                let eased = ease_out_cubic(t);
+                let offscreen_y = self.mon.top - self.geom.vis_h;
+                let top_y = from_y + (((offscreen_y - from_y) as f32) * eased).round() as i32;
+
+                let is_done = t >= 1.0;
+                let target_y = if is_done { offscreen_y } else { top_y };
+                if let Some(hwnd) = active_hwnd.filter(|&h| is_valid_window(h)) {
+                    move_panel_pair_fast(hwnd, tb_hwnd, &self.geom, target_y, insets);
+                    if is_done {
+                        hide_edge_window(hwnd);
+                    }
+                }
+                self.current_top_y = target_y;
+
+                if is_done {
+                    self.finish_hide_cleanup();
+                }
+            }
+            PanelState::Hidden | PanelState::Shown => {}
+        }
+    }
+
+    fn mark_shown_cursor_state(&mut self) {
+        self.shown_at = Some(Instant::now());
+        let mut pt: POINT = unsafe { std::mem::zeroed() };
+        self.cursor_entered_panel = unsafe { GetCursorPos(&mut pt) != 0 }
+            && is_in_panel_area(pt, &self.geom, self.cfg.bottom_tolerance_px);
+    }
+
+    fn activate_and_focus(&self, hwnd: HWND) {
+        if self.cfg.auto_focus_on_show {
+            focus::force_foreground_window(hwnd);
+            focus::focus_webpage_input_async(hwnd, self.mon.top + self.geom.tab_bar_h);
+        } else {
+            activate_edge_window(hwnd);
+        }
+        if let Some(tb) = &self.tab_bar {
+            tb.bring_to_top();
+        }
+    }
+
+    fn apply_layout_live(&mut self) {
+        self.refresh_monitor_geometry();
+        if let Some(tb) = &mut self.tab_bar {
+            tb.update_data(&self.cfg.sites, self.active_site, self.pinned, self.mon.dpi);
+        }
+        if matches!(self.panel_state, PanelState::Shown) {
+            if let Some(tb) = &mut self.tab_bar {
+                tb.position(&self.geom, self.mon.top, false);
+            }
+            let tb_hwnd = self.visible_tabbar_hwnd();
+            if let Some(hwnd) = self
+                .site_hwnds
+                .get(self.active_site)
+                .and_then(|&h| h)
+                .filter(|&h| is_valid_window(h))
+            {
+                let insets = self.current_insets();
+                position_edge_window(hwnd, &self.geom, self.mon.top, insets, false, false, tb_hwnd);
+                if let Some(tb) = &self.tab_bar {
+                    tb.bring_to_top();
+                }
+            }
+        }
+    }
+
+    fn set_width_pct(&mut self, pct: i32, persist: bool) {
+        let clamped = pct.clamp(16, 100);
+        self.cfg.width = if clamped >= 100 {
+            Dimension::Full
+        } else {
+            Dimension::Percent(clamped as f32)
+        };
+        self.apply_layout_live();
+        if persist {
+            let val = format_dimension(self.cfg.width);
+            update_ini_key(&self.cfg_path, "Panel", "Width", &val);
+        }
+    }
+
+    fn adjust_width_by_pct(&mut self, delta: i32) {
+        let cur = self.geom.width_pct;
+        let next = (cur + delta).clamp(16, 100);
+        self.set_width_pct(next, true);
+    }
+
+    fn apply_drag_x_w(&mut self, new_x: i32, new_w: i32, commit: bool) {
+        let mon_w = self.mon.width().max(400);
+        let min_w = ((mon_w as f32) * 0.16).round().max(360.0) as i32;
+        let w = new_w.clamp(min_w.min(mon_w), mon_w);
+        let x = new_x.clamp(self.mon.left, (self.mon.right - w).max(self.mon.left));
+
+        if commit {
+            self.cfg.width = if w >= mon_w - 8 {
+                Dimension::Full
+            } else {
+                let pct = ((w as f32 / mon_w as f32) * 100.0)
+                    .round()
+                    .clamp(16.0, 100.0);
+                Dimension::Percent(pct)
+            };
+
+            let snap_px = 14;
+            let right_x = self.mon.right - w;
+            let center_x = self.mon.left + (mon_w - w) / 2;
+            self.cfg.pos_x = if (x - right_x).abs() <= snap_px {
+                HorizontalPos::Right
+            } else if (x - self.mon.left).abs() <= snap_px {
+                HorizontalPos::Left
+            } else if (x - center_x).abs() <= snap_px {
+                HorizontalPos::Center
+            } else {
+                let pct = ((x - self.mon.left) as f32 / mon_w as f32) * 100.0;
+                HorizontalPos::Percent(pct.clamp(0.0, 100.0))
+            };
+
+            self.apply_layout_live();
+            let w_val = format_dimension(self.cfg.width);
+            let p_val = format_horizontal_pos(self.cfg.pos_x);
+            update_ini_key(&self.cfg_path, "Panel", "Width", &w_val);
+            update_ini_key(&self.cfg_path, "Panel", "PosX", &p_val);
+        } else {
+            self.cfg.width = if w >= mon_w - 6 {
+                Dimension::Full
+            } else {
+                Dimension::Pixels(w)
+            };
+            self.cfg.pos_x = HorizontalPos::Pixels(x - self.mon.left);
+
+            let width_changed = w != self.geom.vis_w;
+            self.geom.vis_x = x;
+            self.geom.vis_w = w;
+            self.geom.width_pct = ((w as f32 / mon_w as f32) * 100.0).round().clamp(1.0, 100.0) as i32;
+
+            if matches!(self.panel_state, PanelState::Shown) {
+                if let Some(edge_hwnd) = self
+                    .site_hwnds
+                    .get(self.active_site)
+                    .and_then(|&h| h)
+                    .filter(|&h| is_valid_window(h))
+                {
+                    let insets = self.current_insets();
+                    if !width_changed {
+                        move_panel_pair_fast(
+                            edge_hwnd,
+                            self.visible_tabbar_hwnd(),
+                            &self.geom,
+                            self.mon.top,
+                            insets,
+                        );
+                    } else {
+                        resize_edge_no_zorder(edge_hwnd, &self.geom, self.mon.top, insets);
+                        if self.geom.tab_bar_h > 0 {
+                            if let Some(tb) = &mut self.tab_bar {
+                                tb.position_no_zorder(&self.geom, self.mon.top);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn begin_tab_drag(&mut self, mode: u8) {
+        if !matches!(self.panel_state, PanelState::Shown) || !is_left_mouse_down() {
+            return;
+        }
+        let mut pt: POINT = unsafe { std::mem::zeroed() };
+        if unsafe { GetCursorPos(&mut pt) } == 0 {
+            return;
+        }
+        if let Some(tb) = &self.tab_bar {
+            tb.bring_to_top();
+        }
+        self.active_drag = Some(ActiveDrag {
+            mode,
+            start_cursor_x: pt.x,
+            start_x: self.geom.vis_x,
+            start_w: self.geom.vis_w,
+            last_x: self.geom.vis_x,
+            last_w: self.geom.vis_w,
+        });
+        self.away_since = None;
+    }
+
+    fn step_drag(&mut self) {
+        let Some(mut drag) = self.active_drag else {
+            return;
+        };
+        if !is_left_mouse_down() {
+            self.active_drag = None;
+            self.apply_drag_x_w(drag.last_x, drag.last_w, true);
+            if let Some(tb) = &self.tab_bar {
+                tb.bring_to_top();
+            }
+            return;
+        }
+
+        let mut pt: POINT = unsafe { std::mem::zeroed() };
+        if unsafe { GetCursorPos(&mut pt) } == 0 {
+            return;
+        }
+
+        let mon_w = self.mon.width().max(400);
+        let min_w = ((mon_w as f32) * 0.16).round().max(360.0) as i32;
+        let min_w = min_w.min(mon_w);
+
+        let (nx, nw) = match drag.mode {
+            // Move horizontally while keeping width fixed
+            0 => {
+                let raw_x = drag.start_x + (pt.x - drag.start_cursor_x);
+                let clamped_x = raw_x.clamp(self.mon.left, (self.mon.right - drag.start_w).max(self.mon.left));
+                (clamped_x, drag.start_w)
+            }
+            // Resize left edge (right edge fixed)
+            1 => {
+                let right = drag.start_x + drag.start_w;
+                let max_w = (right - self.mon.left).max(min_w);
+                let new_w = (drag.start_w - (pt.x - drag.start_cursor_x)).clamp(min_w, max_w);
+                (right - new_w, new_w)
+            }
+            // Resize right edge (left edge fixed)
+            _ => {
+                let max_w = (self.mon.right - drag.start_x).max(min_w);
+                let new_w = (drag.start_w + (pt.x - drag.start_cursor_x)).clamp(min_w, max_w);
+                (drag.start_x, new_w)
+            }
+        };
+
+        if nx != drag.last_x || nw != drag.last_w {
+            drag.last_x = nx;
+            drag.last_w = nw;
+            self.active_drag = Some(drag);
+            self.apply_drag_x_w(nx, nw, false);
+        }
+    }
+
+    fn set_pos_x(&mut self, pos: HorizontalPos) {
+        self.cfg.pos_x = pos;
+        self.apply_layout_live();
+        let val = format_horizontal_pos(pos);
+        update_ini_key(&self.cfg_path, "Panel", "PosX", &val);
+    }
+
+    fn finish_hide_cleanup(&mut self) {
+        self.uninstall_keyboard_hook();
+        if let Some(tb) = &self.tab_bar {
+            tb.hide();
+        }
+        self.current_top_y = self.mon.top - self.geom.vis_h;
+        self.panel_state = PanelState::Hidden;
+        self.hot_since = None;
+        self.away_since = None;
+        self.shown_at = None;
+        self.cursor_entered_panel = false;
+        self.active_drag = None;
+        self.external_resize_dirty = false;
+    }
+
+    fn cycle_site(&mut self, forward: bool) {
+        if !matches!(self.panel_state, PanelState::Shown)
+            || self.spawning
+            || self.cfg.sites.len() <= 1
+        {
+            return;
+        }
+        if self
+            .last_tab_switch
+            .is_some_and(|t| t.elapsed().as_millis() < 160)
+        {
+            return;
+        }
+        self.last_tab_switch = Some(Instant::now());
+        let len = self.cfg.sites.len();
+        let next = if forward {
+            (self.active_site + 1) % len
+        } else {
+            (self.active_site + len - 1) % len
+        };
+        self.switch_site(next, false);
+    }
+
+    fn switch_site(&mut self, idx: usize, show_if_hidden: bool) {
+        if idx >= self.cfg.sites.len() {
+            return;
+        }
+        if idx == self.active_site {
+            if show_if_hidden
+                && matches!(
+                    self.panel_state,
+                    PanelState::Hidden | PanelState::Hiding { .. }
+                )
+            {
+                self.start_slide_in(true);
+            }
+            return;
+        }
+
+        let old_hwnd = self.site_hwnds.get(self.active_site).and_then(|&h| h);
+        self.active_site = idx;
+
+        if matches!(
+            self.panel_state,
+            PanelState::Shown | PanelState::Showing { .. }
+        ) {
+            if let Some(h) = old_hwnd.filter(|&h| is_valid_window(h)) {
+                hide_edge_window(h);
+            }
+            self.refresh_monitor_geometry();
+            let needs_spawn = self
+                .site_hwnds
+                .get(idx)
+                .and_then(|&h| h)
+                .is_none_or(|h| !is_valid_window(h));
+            if needs_spawn {
+                self.uninstall_keyboard_hook();
+            }
+            if let Some(new_hwnd) = self.ensure_site_window(idx) {
+                let insets = self.current_insets();
+                if let Some(tb) = &mut self.tab_bar {
+                    tb.update_data(&self.cfg.sites, idx, self.pinned, self.mon.dpi);
+                    tb.position(&self.geom, self.mon.top, true);
+                    tb.bring_to_top();
+                }
+                let tb_hwnd = self.visible_tabbar_hwnd();
+                position_edge_window(
+                    new_hwnd,
+                    &self.geom,
+                    self.mon.top,
+                    insets,
+                    true,
+                    true,
+                    tb_hwnd,
+                );
+                show_edge_window(new_hwnd, true);
+                self.activate_and_focus(new_hwnd);
+                self.current_top_y = self.mon.top;
+                self.mark_shown_cursor_state();
+                self.panel_state = PanelState::Shown;
+                self.away_since = None;
+                self.sync_keyboard_hook();
+            } else {
+                self.finish_hide_cleanup();
+            }
+        } else {
+            if let Some(tb) = &mut self.tab_bar {
+                tb.update_data(&self.cfg.sites, idx, self.pinned, self.mon.dpi);
+            }
+            if show_if_hidden {
+                self.start_slide_in(true);
+            }
+        }
+    }
+
+    fn refresh_current_site(&mut self) {
+        if let Some(Some(hwnd)) = self.site_hwnds.get(self.active_site).copied() {
+            if is_valid_window(hwnd) {
+                refresh_edge_window(hwnd);
+                return;
+            }
+            self.site_hwnds[self.active_site] = None;
+        }
+        self.ensure_site_window(self.active_site);
+    }
+
+    fn toggle_pin(&mut self) {
+        self.pinned = !self.pinned;
+        self.away_since = None;
+        if let Some(tb) = &mut self.tab_bar {
+            tb.update_data(&self.cfg.sites, self.active_site, self.pinned, self.mon.dpi);
+        }
+    }
+
+    fn reload_config(&mut self) {
+        let new_cfg = load_or_create_config(&self.cfg_path);
+        let new_urls: Vec<String> = new_cfg.sites.iter().map(|s| s.url.clone()).collect();
+        let mut new_hwnds: Vec<Option<HWND>> = vec![None; new_urls.len()];
+
+        // Preserve still-valid Edge windows whose URL remained in config; close removed/changed ones.
+        for (old_idx, old_url) in self.site_urls.iter().enumerate() {
+            if let Some(hwnd) = self.site_hwnds.get(old_idx).and_then(|&h| h) {
+                if let Some(new_idx) = new_urls
+                    .iter()
+                    .enumerate()
+                    .find(|(ni, nu)| *nu == old_url && new_hwnds[*ni].is_none())
+                    .map(|(ni, _)| ni)
+                {
+                    new_hwnds[new_idx] = Some(hwnd);
+                } else {
+                    close_edge_window(hwnd);
+                }
+            }
+        }
+
+        self.cfg = new_cfg;
+        self.edge_exe = find_edge_exe(&self.cfg.edge_path);
+        self.site_urls = new_urls;
+        self.site_hwnds = new_hwnds;
+        if self.active_site >= self.site_hwnds.len() {
+            self.active_site = 0;
+        }
+
+        self.refresh_monitor_geometry();
+        self.register_configured_hotkey();
+
+        if let Some(tb) = &mut self.tab_bar {
+            tb.update_data(&self.cfg.sites, self.active_site, self.pinned, self.mon.dpi);
+        }
+
+        if matches!(self.panel_state, PanelState::Shown) {
+            let needs_spawn = self
+                .site_hwnds
+                .get(self.active_site)
+                .and_then(|&h| h)
+                .is_none_or(|h| !is_valid_window(h));
+            if needs_spawn {
+                self.uninstall_keyboard_hook();
+            }
+            if let Some(hwnd) = self.ensure_site_window(self.active_site) {
+                let insets = self.current_insets();
+                if let Some(tb) = &mut self.tab_bar {
+                    tb.position(&self.geom, self.mon.top, true);
+                    tb.bring_to_top();
+                }
+                let tb_hwnd = self.visible_tabbar_hwnd();
+                position_edge_window(hwnd, &self.geom, self.mon.top, insets, false, true, tb_hwnd);
+                self.sync_keyboard_hook();
+            } else {
+                self.finish_hide_cleanup();
+            }
+        } else if self.cfg.preload_default_site && !self.site_hwnds.is_empty() {
+            let _ = self.ensure_site_window(self.active_site);
+        }
+    }
+
+    fn poll(&mut self) {
+        let mut pt: POINT = unsafe { std::mem::zeroed() };
+        if unsafe { GetCursorPos(&mut pt) } == 0 {
+            return;
+        }
+
+        match self.panel_state {
+            PanelState::Hidden => {
+                if self.paused || self.spawning {
+                    self.hot_since = None;
+                    return;
+                }
+                if is_in_hot_zone(
+                    pt,
+                    &self.mon,
+                    self.cfg.hot_zone_px,
+                    self.cfg.hot_zone_start_pct,
+                    self.cfg.hot_zone_end_pct,
+                ) {
+                    if self.cfg.pause_on_fullscreen {
+                        let ignored = self.managed_hwnds();
+                        if is_fullscreen_active(&self.mon, &ignored) {
+                            self.hot_since = None;
+                            return;
+                        }
+                    }
+                    let now = Instant::now();
+                    let since = *self.hot_since.get_or_insert(now);
+                    if now.duration_since(since).as_millis() >= self.cfg.show_delay_ms as u128 {
+                        self.start_slide_in(self.cfg.auto_focus_on_show);
+                    }
+                } else {
+                    self.hot_since = None;
+                }
+            }
+            PanelState::Shown => {
+                let active_hwnd = self.site_hwnds.get(self.active_site).and_then(|&h| h);
+                let Some(hwnd) = active_hwnd.filter(|&h| is_window_showing(h)) else {
+                    if self.active_site < self.site_hwnds.len() {
+                        if let Some(old) = self.site_hwnds[self.active_site] {
+                            if !is_valid_window(old) {
+                                self.site_hwnds[self.active_site] = None;
+                            }
+                        }
+                    }
+                    self.finish_hide_cleanup();
+                    return;
+                };
+
+                if self.geom.tab_bar_h > 0 {
+                    if let Some(tb) = &self.tab_bar {
+                        if !is_window_above(tb.hwnd(), hwnd) {
+                            tb.bring_to_top();
+                        }
+                    }
+                }
+
+                // Live-sync TopBar & persist if user directly drags Edge's own window borders.
+                if self.active_drag.is_none() {
+                    if let Some((rx, _web_top, rw, rh)) = read_edge_visible_rect(
+                        hwnd,
+                        self.current_insets(),
+                        self.geom.titlebar_crop_px,
+                    ) {
+                        let size_or_pos_changed = (rx - self.geom.vis_x).abs() > 2
+                            || (rw - self.geom.vis_w).abs() > 2
+                            || (rh - self.geom.web_h).abs() > 2;
+                        if size_or_pos_changed && rw >= 300 && rh >= 160 {
+                            let mon_w = self.mon.width().max(1);
+                            self.geom.vis_x = rx;
+                            self.geom.vis_w = rw;
+                            self.geom.web_h = rh;
+                            self.geom.vis_h = rh + self.geom.tab_bar_h;
+                            self.geom.width_pct =
+                                ((rw as f32 / mon_w as f32) * 100.0).round().clamp(1.0, 100.0)
+                                    as i32;
+                            if let Some(tb) = &mut self.tab_bar {
+                                tb.position(&self.geom, self.mon.top, false);
+                                tb.bring_to_top();
+                            }
+                            self.external_resize_dirty = true;
+                        } else if self.external_resize_dirty && !is_left_mouse_down() {
+                            self.external_resize_dirty = false;
+                            let mon_h = self.mon.height().max(400);
+                            let h_pct = (((self.geom.vis_h as f32) / (mon_h as f32)) * 100.0)
+                                .round()
+                                .clamp(20.0, 100.0);
+                            self.cfg.height = if h_pct >= 99.0 {
+                                Dimension::Full
+                            } else {
+                                Dimension::Percent(h_pct)
+                            };
+                            let h_val = format_dimension(self.cfg.height);
+                            update_ini_key(&self.cfg_path, "Panel", "Height", &h_val);
+                            self.apply_drag_x_w(self.geom.vis_x, self.geom.vis_w, true);
+                        }
+                    }
+                }
+
+                if self.pinned || self.active_drag.is_some() || is_left_mouse_down() {
+                    self.away_since = None;
+                    return;
+                }
+
+                if is_in_panel_area(pt, &self.geom, self.cfg.bottom_tolerance_px) {
+                    self.cursor_entered_panel = true;
+                    self.away_since = None;
+                    return;
+                }
+
+                // When centered & narrower than screen, give grace if cursor stays in the
+                // top-right trigger zone or is moving horizontally toward the centered panel.
+                if !self.cursor_entered_panel {
+                    let in_top_trigger_band = is_in_hot_zone(
+                        pt,
+                        &self.mon,
+                        (self.cfg.hot_zone_px + 14).max(16),
+                        self.cfg.hot_zone_start_pct,
+                        self.cfg.hot_zone_end_pct,
+                    );
+                    let in_horizontal_transit = pt.y
+                        < self.geom.vis_y + self.geom.vis_h + self.cfg.bottom_tolerance_px
+                        && self
+                            .shown_at
+                            .is_some_and(|t| t.elapsed().as_millis() < 1200);
+                    if in_top_trigger_band || in_horizontal_transit {
+                        self.away_since = None;
+                        return;
+                    }
+                }
+
+                let fg = unsafe { GetForegroundWindow() };
+                if !fg.is_null() {
+                    let is_owned_popup =
+                        fg != hwnd && is_owned_by_edge(fg, hwnd);
+                    let keep_focused =
+                        self.cfg.keep_open_when_focused && is_owned_by_edge(fg, hwnd);
+                    if is_owned_popup || keep_focused {
+                        self.away_since = None;
+                        return;
+                    }
+                }
+
+                let now = Instant::now();
+                let since = *self.away_since.get_or_insert(now);
+                if now.duration_since(since).as_millis() >= self.cfg.hide_delay_ms as u128 {
+                    self.start_slide_out();
+                }
+            }
+            PanelState::Showing { .. } | PanelState::Hiding { .. } => {}
+        }
+    }
+
+    fn open_config_in_editor(&self) {
+        let wide_open = to_wide("open");
+        let wide_path = to_wide(&self.cfg_path.to_string_lossy());
+        unsafe {
+            ShellExecuteW(
+                self.controller_hwnd,
+                wide_open.as_ptr(),
+                wide_path.as_ptr(),
+                null_mut(),
+                null_mut(),
+                SW_SHOWNORMAL,
+            );
+        }
+    }
+
+    fn shutdown_cleanup(&mut self) {
+        CONTROLLER_HWND.store(0, Ordering::Relaxed);
+        TABBAR_HWND.store(0, Ordering::Relaxed);
+        self.uninstall_keyboard_hook();
+        unsafe {
+            if !self.fg_hook.is_null() {
+                UnhookWinEvent(self.fg_hook);
+                self.fg_hook = null_mut();
+            }
+            KillTimer(self.controller_hwnd, TIMER_POLL);
+            KillTimer(self.controller_hwnd, TIMER_PRELOAD);
+            if self.hotkey_registered {
+                UnregisterHotKey(self.controller_hwnd, HOTKEY_ID);
+                self.hotkey_registered = false;
+            }
+        }
+        self.tray.take();
+        self.tab_bar.take();
+        for slot in &mut self.site_hwnds {
+            if let Some(hwnd) = slot.take() {
+                close_edge_window(hwnd);
+            }
+        }
+    }
+}
+
+unsafe extern "system" fn controller_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_CREATE {
+        let cs = &*(lparam as *const CREATESTRUCTW);
+        let state_ptr = cs.lpCreateParams as *mut AppState;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize);
+        (*state_ptr).controller_hwnd = hwnd;
+        return 0;
+    }
+
+    let state_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut AppState;
+    if state_ptr.is_null() {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+    let state = &mut *state_ptr;
+
+    match msg {
+        WM_TIMER => {
+            match wparam {
+                TIMER_POLL => state.poll(),
+                TIMER_PRELOAD => {
+                    KillTimer(hwnd, TIMER_PRELOAD);
+                    if state.cfg.preload_default_site && !state.cfg.sites.is_empty() {
+                        let _ = state.ensure_site_window(state.active_site);
+                    }
+                }
+                _ => {}
+            }
+            0
+        }
+        WM_HOTKEY => {
+            if wparam as i32 == HOTKEY_ID {
+                state.toggle_panel();
+            }
+            0
+        }
+        WM_APP_TRAY => {
+            let mouse_msg = (lparam & 0xFFFF) as u32;
+            if mouse_msg == WM_LBUTTONUP {
+                state.toggle_panel();
+            } else if mouse_msg == WM_RBUTTONUP {
+                if let Some(tray) = &state.tray {
+                    tray.show_context_menu(
+                        &state.cfg,
+                        state.active_site,
+                        state.pinned,
+                        state.paused,
+                        state.geom.width_pct,
+                    );
+                }
+            }
+            0
+        }
+        WM_COMMAND => {
+            let cmd_id = wparam & 0xFFFF;
+            match cmd_id {
+                ID_TOGGLE => state.toggle_panel(),
+                ID_REFRESH => state.refresh_current_site(),
+                ID_PIN => state.toggle_pin(),
+                ID_PAUSE => {
+                    state.paused = !state.paused;
+                    state.hot_since = None;
+                }
+                ID_OPEN_CONFIG => state.open_config_in_editor(),
+                ID_RELOAD_CONFIG => state.reload_config(),
+                ID_WIDTH_24 => state.set_width_pct(24, true),
+                ID_WIDTH_35 => state.set_width_pct(35, true),
+                ID_WIDTH_50 => state.set_width_pct(50, true),
+                ID_WIDTH_75 => state.set_width_pct(75, true),
+                ID_WIDTH_100 => state.set_width_pct(100, true),
+                ID_POS_RIGHT => state.set_pos_x(HorizontalPos::Right),
+                ID_POS_CENTER => state.set_pos_x(HorizontalPos::Center),
+                ID_POS_LEFT => state.set_pos_x(HorizontalPos::Left),
+                ID_EXIT => {
+                    DestroyWindow(hwnd);
+                }
+                id if id >= ID_SITE_BASE => {
+                    let idx = id - ID_SITE_BASE;
+                    state.switch_site(idx, true);
+                }
+                _ => {}
+            }
+            0
+        }
+        WM_TAB_SWITCH_SITE => {
+            state.switch_site(wparam, false);
+            0
+        }
+        WM_TAB_REFRESH => {
+            state.refresh_current_site();
+            0
+        }
+        WM_TAB_TOGGLE_PIN => {
+            state.toggle_pin();
+            0
+        }
+        WM_TAB_HIDE_NOW => {
+            state.pinned = false;
+            if let Some(tb) = &mut state.tab_bar {
+                tb.update_data(&state.cfg.sites, state.active_site, false, state.mon.dpi);
+            }
+            state.start_slide_out();
+            0
+        }
+        WM_TAB_NARROW => {
+            state.adjust_width_by_pct(-6);
+            0
+        }
+        WM_TAB_WIDEN => {
+            state.adjust_width_by_pct(6);
+            0
+        }
+        WM_TAB_BEGIN_DRAG => {
+            state.begin_tab_drag(wparam as u8);
+            0
+        }
+        WM_APP_CYCLE_SITE => {
+            state.cycle_site(wparam != 0);
+            0
+        }
+        WM_APP_FOREGROUND_CHANGED => {
+            if matches!(
+                state.panel_state,
+                PanelState::Shown | PanelState::Showing { .. }
+            ) {
+                let fg_hwnd = wparam as HWND;
+                if let Some(edge_hwnd) = state.site_hwnds.get(state.active_site).and_then(|&h| h) {
+                    if is_owned_by_edge(fg_hwnd, edge_hwnd) {
+                        if let Some(tb) = &state.tab_bar {
+                            tb.bring_to_top();
+                        }
+                    }
+                }
+            }
+            0
+        }
+        WM_CLOSE => {
+            DestroyWindow(hwnd);
+            0
+        }
+        WM_DESTROY => {
+            state.shutdown_cleanup();
+            PostQuitMessage(0);
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+fn main() {
+    unsafe {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+
+        let mutex_name = to_wide("Local\\TopHoverPanel_SingleInstance_v1");
+        let mutex = CreateMutexW(null_mut(), 0, mutex_name.as_ptr());
+        if !mutex.is_null() && GetLastError() == ERROR_ALREADY_EXISTS {
+            CloseHandle(mutex);
+            return;
+        }
+
+        let cfg_path = config_path();
+        let cfg = load_or_create_config(&cfg_path);
+
+        let hinst = GetModuleHandleW(null_mut());
+        let class_name = to_wide("TopHoverPanelController");
+
+        let mut wc: WNDCLASSEXW = std::mem::zeroed();
+        wc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
+        wc.lpfnWndProc = Some(controller_wnd_proc);
+        wc.hInstance = hinst;
+        wc.lpszClassName = class_name.as_ptr();
+        RegisterClassExW(&wc);
+
+        let state = Box::new(AppState::new(null_mut(), cfg_path, cfg));
+        let state_ptr = Box::into_raw(state);
+
+        let hwnd = CreateWindowExW(
+            0,
+            class_name.as_ptr(),
+            to_wide("TopHoverPanel").as_ptr(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            null_mut(),
+            null_mut(),
+            hinst,
+            state_ptr as *mut _,
+        );
+
+        if hwnd.is_null() {
+            drop(Box::from_raw(state_ptr));
+            if !mutex.is_null() {
+                CloseHandle(mutex);
+            }
+            return;
+        }
+
+        {
+            CONTROLLER_HWND.store(hwnd as isize, Ordering::Relaxed);
+            let state_ref = &mut *state_ptr;
+            state_ref.tray = TrayIcon::create(hwnd);
+            state_ref.tab_bar = TabBar::create(hwnd, &state_ref.cfg.sites, state_ref.mon.dpi);
+            if let Some(tb) = &mut state_ref.tab_bar {
+                TABBAR_HWND.store(tb.hwnd() as isize, Ordering::Relaxed);
+                tb.update_data(&state_ref.cfg.sites, 0, false, state_ref.mon.dpi);
+            }
+            state_ref.register_configured_hotkey();
+            state_ref.fg_hook = SetWinEventHook(
+                EVENT_SYSTEM_FOREGROUND,
+                EVENT_SYSTEM_FOREGROUND,
+                null_mut(),
+                Some(win_event_proc),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT,
+            );
+
+            SetTimer(hwnd, TIMER_POLL, POLL_INTERVAL_MS, None);
+            if state_ref.cfg.preload_default_site && !state_ref.cfg.sites.is_empty() {
+                SetTimer(hwnd, TIMER_PRELOAD, 150, None);
+            }
+        }
+
+        let mut msg: MSG = std::mem::zeroed();
+        'main_loop: loop {
+            let state_ref = &mut *state_ptr;
+            if state_ref.is_animating() || state_ref.active_drag.is_some() {
+                while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    if msg.message == WM_QUIT {
+                        break 'main_loop;
+                    }
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                if state_ref.is_animating() {
+                    state_ref.step_animation();
+                }
+                if state_ref.active_drag.is_some() {
+                    state_ref.step_drag();
+                }
+                if state_ref.is_animating() || state_ref.active_drag.is_some() {
+                    wait_vsync();
+                }
+            } else {
+                let ret = GetMessageW(&mut msg, null_mut(), 0, 0);
+                if ret <= 0 {
+                    break 'main_loop;
+                }
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+
+        drop(Box::from_raw(state_ptr));
+        if !mutex.is_null() {
+            CloseHandle(mutex);
+        }
+    }
+}

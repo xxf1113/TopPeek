@@ -1,0 +1,474 @@
+use crate::monitor::PanelGeometry;
+use std::collections::HashSet;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::thread;
+use std::time::Duration;
+use windows_sys::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, MAX_PATH, RECT};
+use windows_sys::Win32::Graphics::Dwm::{
+    DwmFlush, DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_CLOAKED,
+    DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_TRANSITIONS_FORCEDISABLED,
+};
+use windows_sys::Win32::System::Threading::{
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_CONTROL,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowRect,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW,
+    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE,
+    GW_HWNDPREV, GW_OWNER, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, SW_SHOW,
+    SW_SHOWNOACTIVATE, WM_CLOSE, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_THICKFRAME,
+};
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[derive(Debug, Clone, Copy)]
+pub struct FrameInsets {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+impl FrameInsets {
+    pub fn default_for_dpi(dpi: u32) -> Self {
+        let side = ((7.0 * dpi as f64 / 96.0).round() as i32).max(4);
+        Self {
+            left: side,
+            top: 0,
+            right: side,
+            bottom: side,
+        }
+    }
+}
+
+pub fn find_edge_exe(custom_path: &str) -> Option<PathBuf> {
+    let trimmed = custom_path.trim();
+    if !trimmed.is_empty() {
+        let p = PathBuf::from(trimmed);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+
+    let mut candidates = Vec::new();
+    if let Ok(pf86) = std::env::var("ProgramFiles(x86)") {
+        candidates.push(PathBuf::from(pf86).join(r"Microsoft\Edge\Application\msedge.exe"));
+    }
+    if let Ok(pf) = std::env::var("ProgramFiles") {
+        candidates.push(PathBuf::from(pf).join(r"Microsoft\Edge\Application\msedge.exe"));
+    }
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        candidates.push(PathBuf::from(local).join(r"Microsoft\Edge\Application\msedge.exe"));
+    }
+
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+pub fn is_valid_window(hwnd: HWND) -> bool {
+    !hwnd.is_null() && unsafe { IsWindow(hwnd) != 0 }
+}
+
+pub fn is_window_showing(hwnd: HWND) -> bool {
+    is_valid_window(hwnd) && unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 }
+}
+
+pub fn is_owned_by_edge(hwnd: HWND, root_edge: HWND) -> bool {
+    if hwnd.is_null() || root_edge.is_null() {
+        return false;
+    }
+    if hwnd == root_edge {
+        return true;
+    }
+    unsafe { GetWindow(hwnd, GW_OWNER) == root_edge }
+}
+
+unsafe extern "system" fn collect_edge_window_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let set = &mut *(lparam as *mut HashSet<isize>);
+    if is_edge_top_window(hwnd) {
+        set.insert(hwnd as isize);
+    }
+    1
+}
+
+unsafe fn is_edge_top_window(hwnd: HWND) -> bool {
+    let mut class_buf = [0u16; 64];
+    let len = GetClassNameW(hwnd, class_buf.as_mut_ptr(), class_buf.len() as i32);
+    if len <= 0 {
+        return false;
+    }
+    let class_name = String::from_utf16_lossy(&class_buf[..len as usize]);
+    if class_name != "Chrome_WidgetWin_1" {
+        return false;
+    }
+
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(hwnd, &mut pid);
+    if pid == 0 {
+        return false;
+    }
+
+    let proc_handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+    if proc_handle.is_null() {
+        return false;
+    }
+
+    let mut path_buf = [0u16; MAX_PATH as usize];
+    let mut size = path_buf.len() as u32;
+    let ok = QueryFullProcessImageNameW(proc_handle, 0, path_buf.as_mut_ptr(), &mut size);
+    CloseHandle(proc_handle);
+    if ok == 0 || size == 0 {
+        return false;
+    }
+
+    let exe_path = String::from_utf16_lossy(&path_buf[..size as usize]);
+    exe_path
+        .rsplit(['\\', '/'])
+        .next()
+        .is_some_and(|name| name.eq_ignore_ascii_case("msedge.exe"))
+}
+
+pub fn snapshot_edge_windows() -> HashSet<isize> {
+    let mut set = HashSet::new();
+    unsafe {
+        EnumWindows(
+            Some(collect_edge_window_proc),
+            &mut set as *mut HashSet<isize> as LPARAM,
+        );
+    }
+    set
+}
+
+pub fn spawn_and_capture_app_window(
+    edge_exe: &Path,
+    url: &str,
+    profile: &str,
+    initial_w: i32,
+    initial_h: i32,
+    already_managed: &[HWND],
+) -> Option<HWND> {
+    let before = snapshot_edge_windows();
+    let managed_ids: HashSet<isize> = already_managed.iter().map(|&h| h as isize).collect();
+
+    let mut cmd = Command::new(edge_exe);
+    cmd.creation_flags(CREATE_NO_WINDOW)
+        .arg(format!("--app={url}"))
+        .arg("--new-window")
+        .arg(format!(
+            "--window-size={},{}",
+            initial_w.max(320),
+            initial_h.max(240)
+        ));
+
+    let prof = profile.trim();
+    if !prof.is_empty() {
+        cmd.arg(format!("--profile-directory={prof}"));
+    }
+
+    if cmd.spawn().is_err() {
+        return None;
+    }
+
+    for _ in 0..400 {
+        thread::sleep(Duration::from_millis(20));
+        let now = snapshot_edge_windows();
+        for raw_hwnd in now {
+            if before.contains(&raw_hwnd) || managed_ids.contains(&raw_hwnd) {
+                continue;
+            }
+            let hwnd = raw_hwnd as HWND;
+            unsafe {
+                if IsWindowVisible(hwnd) == 0 {
+                    continue;
+                }
+                if !GetWindow(hwnd, GW_OWNER).is_null() {
+                    continue;
+                }
+                let mut cloaked: u32 = 0;
+                if DwmGetWindowAttribute(
+                    hwnd,
+                    DWMWA_CLOAKED as u32,
+                    &mut cloaked as *mut u32 as *mut _,
+                    std::mem::size_of::<u32>() as u32,
+                ) == 0
+                    && cloaked != 0
+                {
+                    continue;
+                }
+                let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+                if (style & WS_CAPTION) != WS_CAPTION || (style & WS_THICKFRAME) != WS_THICKFRAME {
+                    continue;
+                }
+                let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+                if (ex_style & WS_EX_TOOLWINDOW) != 0 {
+                    continue;
+                }
+                let mut rc: RECT = std::mem::zeroed();
+                if GetWindowRect(hwnd, &mut rc) == 0 {
+                    continue;
+                }
+                if (rc.right - rc.left) < 200 || (rc.bottom - rc.top) < 150 {
+                    continue;
+                }
+            }
+            prepare_panel_window(hwnd);
+            return Some(hwnd);
+        }
+    }
+
+    None
+}
+
+pub fn prepare_panel_window(hwnd: HWND) {
+    unsafe {
+        if IsIconic(hwnd) != 0 || IsZoomed(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        }
+
+        let disable: u32 = 1;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_TRANSITIONS_FORCEDISABLED as u32,
+            &disable as *const u32 as *const _,
+            std::mem::size_of::<u32>() as u32,
+        );
+
+        ShowWindow(hwnd, SW_HIDE);
+
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let new_ex =
+            (ex & !(WS_EX_APPWINDOW as isize)) | (WS_EX_TOOLWINDOW as isize) | (WS_EX_TOPMOST as isize);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new_ex);
+
+        SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+    }
+}
+
+pub fn measure_frame_insets(hwnd: HWND) -> Option<FrameInsets> {
+    unsafe {
+        if IsWindowVisible(hwnd) == 0 {
+            return None;
+        }
+        let mut wr: RECT = std::mem::zeroed();
+        if GetWindowRect(hwnd, &mut wr) == 0 {
+            return None;
+        }
+        let mut dr: RECT = std::mem::zeroed();
+        let hr = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+            &mut dr as *mut RECT as *mut _,
+            std::mem::size_of::<RECT>() as u32,
+        );
+        if hr != 0 || wr.right <= wr.left || dr.right <= dr.left {
+            return None;
+        }
+
+        Some(FrameInsets {
+            left: (dr.left - wr.left).clamp(0, 32),
+            top: (dr.top - wr.top).clamp(0, 32),
+            right: (wr.right - dr.right).clamp(0, 32),
+            bottom: (wr.bottom - dr.bottom).clamp(0, 32),
+        })
+    }
+}
+
+pub fn is_window_above(top_hwnd: HWND, bottom_hwnd: HWND) -> bool {
+    if top_hwnd.is_null() || bottom_hwnd.is_null() {
+        return false;
+    }
+    unsafe {
+        let mut cur = GetWindow(bottom_hwnd, GW_HWNDPREV);
+        for _ in 0..16 {
+            if cur.is_null() {
+                break;
+            }
+            if cur == top_hwnd {
+                return true;
+            }
+            cur = GetWindow(cur, GW_HWNDPREV);
+        }
+    }
+    false
+}
+
+pub fn read_edge_visible_rect(
+    hwnd: HWND,
+    insets: FrameInsets,
+    titlebar_crop_px: i32,
+) -> Option<(i32, i32, i32, i32)> {
+    unsafe {
+        let mut wr: RECT = std::mem::zeroed();
+        if GetWindowRect(hwnd, &mut wr) == 0 {
+            return None;
+        }
+        let vis_x = wr.left + insets.left;
+        let web_top_y = wr.top + insets.top + titlebar_crop_px;
+        let vis_w = (wr.right - wr.left) - insets.left - insets.right;
+        let web_h = (wr.bottom - wr.top) - insets.top - titlebar_crop_px - insets.bottom;
+        Some((vis_x, web_top_y, vis_w, web_h))
+    }
+}
+
+pub fn position_edge_window(
+    hwnd: HWND,
+    geom: &PanelGeometry,
+    visible_top_y: i32,
+    insets: FrameInsets,
+    activate: bool,
+    make_visible: bool,
+    below_hwnd: Option<HWND>,
+) {
+    let web_top_y = visible_top_y + geom.tab_bar_h;
+    let win_x = geom.vis_x - insets.left;
+    let win_y = web_top_y - insets.top - geom.titlebar_crop_px;
+    let win_w = geom.vis_w + insets.left + insets.right;
+    let win_h = geom.web_h + insets.top + geom.titlebar_crop_px + insets.bottom;
+
+    let mut flags = 0u32;
+    if !activate {
+        flags |= SWP_NOACTIVATE;
+    }
+    if make_visible {
+        flags |= SWP_SHOWWINDOW;
+    }
+
+    let insert_after = match below_hwnd {
+        Some(tb) if is_window_showing(tb) => tb,
+        _ => HWND_TOPMOST,
+    };
+
+    unsafe {
+        if make_visible {
+            if IsIconic(hwnd) != 0 {
+                ShowWindow(hwnd, SW_RESTORE);
+            }
+            ShowWindow(hwnd, if activate { SW_SHOW } else { SW_SHOWNOACTIVATE });
+        }
+        SetWindowPos(hwnd, insert_after, win_x, win_y, win_w, win_h, flags);
+    }
+}
+
+pub fn resize_edge_no_zorder(
+    edge_hwnd: HWND,
+    geom: &PanelGeometry,
+    visible_top_y: i32,
+    insets: FrameInsets,
+) {
+    let web_top_y = visible_top_y + geom.tab_bar_h;
+    let win_x = geom.vis_x - insets.left;
+    let win_y = web_top_y - insets.top - geom.titlebar_crop_px;
+    let win_w = geom.vis_w + insets.left + insets.right;
+    let win_h = geom.web_h + insets.top + geom.titlebar_crop_px + insets.bottom;
+    let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+
+    unsafe {
+        SetWindowPos(edge_hwnd, std::ptr::null_mut(), win_x, win_y, win_w, win_h, flags);
+    }
+}
+
+pub fn move_panel_pair_fast(
+    edge_hwnd: HWND,
+    tabbar_hwnd: Option<HWND>,
+    geom: &PanelGeometry,
+    visible_top_y: i32,
+    insets: FrameInsets,
+) {
+    let web_top_y = visible_top_y + geom.tab_bar_h;
+    let win_x = geom.vis_x - insets.left;
+    let win_y = web_top_y - insets.top - geom.titlebar_crop_px;
+    let tab_y = visible_top_y;
+    let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+
+    unsafe {
+        SetWindowPos(edge_hwnd, std::ptr::null_mut(), win_x, win_y, 0, 0, flags);
+        if let Some(tb) = tabbar_hwnd {
+            SetWindowPos(tb, std::ptr::null_mut(), geom.vis_x, tab_y, 0, 0, flags);
+        }
+    }
+}
+
+pub fn wait_vsync() {
+    unsafe {
+        if DwmFlush() != 0 {
+            thread::sleep(Duration::from_millis(8));
+        }
+    }
+}
+
+pub fn activate_edge_window(hwnd: HWND) {
+    if is_valid_window(hwnd) {
+        unsafe {
+            SetForegroundWindow(hwnd);
+        }
+    }
+}
+
+pub fn show_edge_window(hwnd: HWND, activate: bool) {
+    unsafe {
+        ShowWindow(hwnd, if activate { SW_SHOW } else { SW_SHOWNOACTIVATE });
+    }
+}
+
+pub fn hide_edge_window(hwnd: HWND) {
+    unsafe {
+        ShowWindow(hwnd, SW_HIDE);
+    }
+}
+
+pub fn refresh_edge_window(hwnd: HWND) {
+    if !is_valid_window(hwnd) {
+        return;
+    }
+    unsafe {
+        SetForegroundWindow(hwnd);
+        let inputs = [
+            key_input(VK_CONTROL, 0),
+            key_input(b'R' as u16, 0),
+            key_input(b'R' as u16, KEYEVENTF_KEYUP),
+            key_input(VK_CONTROL, KEYEVENTF_KEYUP),
+        ];
+        SendInput(
+            inputs.len() as u32,
+            inputs.as_ptr(),
+            std::mem::size_of::<INPUT>() as i32,
+        );
+    }
+}
+
+fn key_input(vk: u16, flags: u32) -> INPUT {
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                wScan: 0,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
+}
+
+pub fn close_edge_window(hwnd: HWND) {
+    if is_valid_window(hwnd) {
+        unsafe {
+            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        }
+    }
+}

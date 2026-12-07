@@ -1,0 +1,7 @@
+/target/
+*.exe
+*.exe.*
+*.old
+*.prev
+*.bak
+*.pdb

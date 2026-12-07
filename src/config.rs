@@ -1,0 +1,737 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, VK_ESCAPE, VK_F1, VK_OEM_3, VK_RETURN,
+    VK_SPACE, VK_TAB,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Dimension {
+    Full,
+    Percent(f32),
+    Pixels(i32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum HorizontalPos {
+    Left,
+    Center,
+    Right,
+    Percent(f32),
+    Pixels(i32),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SiteEntry {
+    pub name: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HotkeySpec {
+    pub modifiers: u32,
+    pub vk: u32,
+    pub display: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub fallback_url: String,
+    pub height: Dimension,
+    pub width: Dimension,
+    pub pos_x: HorizontalPos,
+    pub titlebar_crop_dip: i32,
+    pub tab_bar_height_dip: i32,
+    pub sites: Vec<SiteEntry>,
+    pub hot_zone_px: i32,
+    pub hot_zone_start_pct: f32,
+    pub hot_zone_end_pct: f32,
+    pub show_delay_ms: u32,
+    pub hide_delay_ms: u32,
+    pub anim_duration_ms: u32,
+    pub bottom_tolerance_px: i32,
+    pub pause_on_fullscreen: bool,
+    pub toggle_hotkey: Option<HotkeySpec>,
+    pub keep_open_when_focused: bool,
+    pub preload_default_site: bool,
+    pub auto_focus_on_show: bool,
+    pub edge_path: String,
+    pub edge_profile: String,
+}
+
+pub const DEFAULT_CONFIG_INI: &str = r#"[Panel]
+; 单站点兜底 URL（仅在 [Sites] 为空时生效）
+Url=https://chatgpt.com
+; 面板总高度：支持百分比（如 72%）或物理像素（如 640）
+Height=72%
+; 面板宽度：Full（全屏宽）或百分比（如 24%）或像素值；也可通过顶部控制条按钮或边缘拖拽实时调节
+Width=24%
+; 面板水平位置（当宽度小于 Full 时生效）：Right（右上角，默认）/ Center / Left / 百分比（如 70%）
+PosX=Right
+; Edge App 顶部标题栏裁剪高度（逻辑像素 DIP，自动按显示器 DPI 缩放；设为 0 则保留标题栏）
+TitleBarCropDip=36
+; 顶部极简站点切换条高度（逻辑像素 DIP；设为 0 隐藏切换条）
+TabBarHeightDip=36
+
+[Sites]
+; 站点列表，格式：序号=显示名称|网址（切换时保持各自页面状态，复用 Edge 登录态）
+; 注意：Muse 请按你实际使用的网址修改（例如 https://muse.chat 或其他地址）
+1=Muse|https://muse.ai
+2=ChatGPT|https://chatgpt.com
+3=Gemini|https://gemini.google.com
+
+[Trigger]
+; 顶部热区高度（物理像素）
+HotZonePx=2
+; 顶部热区水平起始与结束百分比（默认 75~100 表示顶部最右侧 1/4 区域）
+HotZoneStartPct=75
+HotZoneEndPct=100
+; 鼠标停留在顶部热区多久后滑出（ms）
+ShowDelayMs=200
+; 鼠标移出面板多久后自动收起（ms）
+HideDelayMs=300
+; 滑出/收起动画时长（ms，采用 DWM 垂直同步渲染，0 表示无动画瞬间切换）
+AnimDurationMs=220
+; 面板底部防误收容差带（物理像素）
+BottomTolerancePx=8
+
+[Behavior]
+; 全屏应用（游戏/全屏视频）时暂停热区触发：1=暂停，0=不暂停
+PauseOnFullscreen=1
+; 全局手动切换面板显隐热键：支持 Ctrl+Alt+Space 或 ^!Space 格式
+ToggleHotkey=Ctrl+Alt+Space
+; 面板获得焦点时是否阻止自动收起：0=移开鼠标即自动收起（推荐，配合固定按钮使用），1=保持展开直到点击外部
+KeepOpenWhenFocused=0
+; 启动时自动预加载第一个站点：1=是，0=首次滑出时再打开
+PreloadDefaultSite=1
+; 面板滑出或切换站点时自动聚焦到网页输入框：1=是，0=否
+AutoFocusOnShow=1
+; Edge 可执行文件路径（留空则自动探测系统安装的 Edge）
+EdgePath=
+; Edge 配置文件目录名（留空使用 Edge 默认配置，如 Default 或 Profile 1）
+EdgeProfile=
+"#;
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            fallback_url: "https://chatgpt.com".to_string(),
+            height: Dimension::Percent(72.0),
+            width: Dimension::Percent(24.0),
+            pos_x: HorizontalPos::Right,
+            titlebar_crop_dip: 36,
+            tab_bar_height_dip: 36,
+            sites: vec![
+                SiteEntry {
+                    name: "Muse".to_string(),
+                    url: "https://muse.ai".to_string(),
+                },
+                SiteEntry {
+                    name: "ChatGPT".to_string(),
+                    url: "https://chatgpt.com".to_string(),
+                },
+                SiteEntry {
+                    name: "Gemini".to_string(),
+                    url: "https://gemini.google.com".to_string(),
+                },
+            ],
+            hot_zone_px: 2,
+            hot_zone_start_pct: 75.0,
+            hot_zone_end_pct: 100.0,
+            show_delay_ms: 200,
+            hide_delay_ms: 300,
+            anim_duration_ms: 220,
+            bottom_tolerance_px: 8,
+            pause_on_fullscreen: true,
+            toggle_hotkey: parse_hotkey("Ctrl+Alt+Space"),
+            keep_open_when_focused: false,
+            preload_default_site: true,
+            auto_focus_on_show: true,
+            edge_path: String::new(),
+            edge_profile: String::new(),
+        }
+    }
+}
+
+pub fn config_path() -> PathBuf {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            return dir.join("config.ini");
+        }
+    }
+    PathBuf::from("config.ini")
+}
+
+pub fn load_or_create_config(path: &Path) -> Config {
+    match fs::read_to_string(path) {
+        Ok(content) => parse_ini(&content),
+        Err(_) => {
+            let _ = fs::write(path, DEFAULT_CONFIG_INI);
+            parse_ini(DEFAULT_CONFIG_INI)
+        }
+    }
+}
+
+pub fn parse_ini(content: &str) -> Config {
+    let mut cfg = Config::default();
+    let mut section = String::new();
+    let mut raw_sites: Vec<(Option<i32>, usize, SiteEntry)> = Vec::new();
+    let mut saw_sites_section = false;
+    let mut saw_pos_x = false;
+
+    let clean = content.strip_prefix('\u{feff}').unwrap_or(content);
+
+    for (idx, raw_line) in clean.lines().enumerate() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with(';') || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            section = line[1..line.len() - 1].trim().to_ascii_lowercase();
+            if section == "sites" {
+                saw_sites_section = true;
+            }
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        let key = k.trim();
+        let val = v.trim();
+
+        match section.as_str() {
+            "panel" => match key.to_ascii_lowercase().as_str() {
+                "url" => {
+                    if !val.is_empty() {
+                        cfg.fallback_url = val.to_string();
+                    }
+                }
+                "height" => {
+                    if let Some(d) = parse_dimension(val) {
+                        cfg.height = d;
+                    }
+                }
+                "width" => {
+                    if let Some(d) = parse_dimension(val) {
+                        cfg.width = d;
+                    }
+                }
+                "posx" => {
+                    if let Some(p) = parse_horizontal_pos(val) {
+                        cfg.pos_x = p;
+                        saw_pos_x = true;
+                    }
+                }
+                "align" => {
+                    if !saw_pos_x {
+                        if let Some(p) = parse_horizontal_pos(val) {
+                            cfg.pos_x = p;
+                        }
+                    }
+                }
+                "titlebarcropdip" => {
+                    if let Ok(n) = val.parse::<i32>() {
+                        cfg.titlebar_crop_dip = n.clamp(0, 120);
+                    }
+                }
+                "tabbarheightdip" => {
+                    if let Ok(n) = val.parse::<i32>() {
+                        cfg.tab_bar_height_dip = n.clamp(0, 64);
+                    }
+                }
+                _ => {}
+            },
+            "sites" => {
+                if let Some(entry) = parse_site_entry(val) {
+                    let order = key.parse::<i32>().ok();
+                    raw_sites.push((order, idx, entry));
+                }
+            }
+            "trigger" => match key.to_ascii_lowercase().as_str() {
+                "hotzonepx" => {
+                    if let Ok(n) = val.parse::<i32>() {
+                        cfg.hot_zone_px = n.clamp(1, 50);
+                    }
+                }
+                "hotzonestartpct" => {
+                    if let Ok(n) = val.trim_end_matches('%').trim().parse::<f32>() {
+                        cfg.hot_zone_start_pct = n.clamp(0.0, 99.0);
+                    }
+                }
+                "hotzoneendpct" => {
+                    if let Ok(n) = val.trim_end_matches('%').trim().parse::<f32>() {
+                        cfg.hot_zone_end_pct = n.clamp(1.0, 100.0);
+                    }
+                }
+                "showdelayms" => {
+                    if let Ok(n) = val.parse::<u32>() {
+                        cfg.show_delay_ms = n.clamp(0, 5000);
+                    }
+                }
+                "hidedelayms" => {
+                    if let Ok(n) = val.parse::<u32>() {
+                        cfg.hide_delay_ms = n.clamp(0, 5000);
+                    }
+                }
+                "animdurationms" => {
+                    if let Ok(n) = val.parse::<u32>() {
+                        cfg.anim_duration_ms = n.clamp(0, 1000);
+                    }
+                }
+                "bottomtolerancepx" => {
+                    if let Ok(n) = val.parse::<i32>() {
+                        cfg.bottom_tolerance_px = n.clamp(0, 80);
+                    }
+                }
+                _ => {}
+            },
+            "behavior" => match key.to_ascii_lowercase().as_str() {
+                "pauseonfullscreen" => cfg.pause_on_fullscreen = parse_bool(val, cfg.pause_on_fullscreen),
+                "togglehotkey" => {
+                    if val.is_empty() || val.eq_ignore_ascii_case("none") {
+                        cfg.toggle_hotkey = None;
+                    } else if let Some(hk) = parse_hotkey(val) {
+                        cfg.toggle_hotkey = Some(hk);
+                    }
+                }
+                "keepopenwhenfocused" => {
+                    cfg.keep_open_when_focused = parse_bool(val, cfg.keep_open_when_focused);
+                }
+                "preloaddefaultsite" => {
+                    cfg.preload_default_site = parse_bool(val, cfg.preload_default_site);
+                }
+                "autofocusonshow" => {
+                    cfg.auto_focus_on_show = parse_bool(val, cfg.auto_focus_on_show);
+                }
+                "edgepath" => cfg.edge_path = val.to_string(),
+                "edgeprofile" => cfg.edge_profile = val.to_string(),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
+    if cfg.hot_zone_end_pct <= cfg.hot_zone_start_pct {
+        cfg.hot_zone_end_pct = (cfg.hot_zone_start_pct + 1.0).min(100.0);
+    }
+
+    if saw_sites_section {
+        if raw_sites.is_empty() {
+            cfg.sites = vec![SiteEntry {
+                name: infer_site_name(&cfg.fallback_url),
+                url: cfg.fallback_url.clone(),
+            }];
+        } else {
+            raw_sites.sort_by_key(|(num, line_idx, _)| (num.unwrap_or(i32::MAX), *line_idx));
+            cfg.sites = raw_sites.into_iter().map(|(_, _, entry)| entry).collect();
+        }
+    }
+
+    cfg
+}
+
+fn parse_horizontal_pos(val: &str) -> Option<HorizontalPos> {
+    let s = val.trim();
+    if s.is_empty() {
+        return None;
+    }
+    match s.to_ascii_lowercase().as_str() {
+        "left" => return Some(HorizontalPos::Left),
+        "center" | "centre" => return Some(HorizontalPos::Center),
+        "right" => return Some(HorizontalPos::Right),
+        _ => {}
+    }
+    if let Some(pct_str) = s.strip_suffix('%') {
+        let pct = pct_str.trim().parse::<f32>().ok()?;
+        return Some(HorizontalPos::Percent(pct.clamp(0.0, 100.0)));
+    }
+    let px = s.strip_suffix("px").unwrap_or(s).trim().parse::<i32>().ok()?;
+    Some(HorizontalPos::Pixels(px))
+}
+
+pub fn format_horizontal_pos(pos: HorizontalPos) -> String {
+    match pos {
+        HorizontalPos::Left => "Left".to_string(),
+        HorizontalPos::Center => "Center".to_string(),
+        HorizontalPos::Right => "Right".to_string(),
+        HorizontalPos::Percent(p) => {
+            let rounded = (p * 10.0).round() / 10.0;
+            if (rounded - rounded.round()).abs() < 0.05 {
+                format!("{}%", rounded.round() as i32)
+            } else {
+                format!("{rounded:.1}%")
+            }
+        }
+        HorizontalPos::Pixels(px) => format!("{px}px"),
+    }
+}
+
+pub fn format_dimension(dim: Dimension) -> String {
+    match dim {
+        Dimension::Full => "Full".to_string(),
+        Dimension::Percent(p) => {
+            if p >= 99.5 {
+                "Full".to_string()
+            } else {
+                format!("{}%", p.round() as i32)
+            }
+        }
+        Dimension::Pixels(px) => px.to_string(),
+    }
+}
+
+pub fn update_ini_key(path: &Path, target_section: &str, target_key: &str, new_value: &str) -> bool {
+    let raw = fs::read_to_string(path).unwrap_or_else(|_| DEFAULT_CONFIG_INI.to_string());
+    let eol = if raw.contains("\r\n") { "\r\n" } else { "\n" };
+    let clean = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+    let has_bom = raw.starts_with('\u{feff}');
+    let had_trailing_newline = clean.ends_with('\n');
+
+    let mut lines: Vec<String> = clean.lines().map(|l| l.to_string()).collect();
+    let mut current_section = String::new();
+    let mut section_header_idx: Option<usize> = None;
+    let mut section_last_item_idx: Option<usize> = None;
+    let mut replaced = false;
+
+    for (idx, line) in lines.iter_mut().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with(';') || trimmed.starts_with('#') {
+            continue;
+        }
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            current_section = trimmed[1..trimmed.len() - 1].trim().to_ascii_lowercase();
+            if current_section.eq_ignore_ascii_case(target_section) {
+                section_header_idx = Some(idx);
+            }
+            continue;
+        }
+        if current_section.eq_ignore_ascii_case(target_section) {
+            section_last_item_idx = Some(idx);
+            if let Some((k, _)) = trimmed.split_once('=') {
+                if k.trim().eq_ignore_ascii_case(target_key) {
+                    *line = format!("{}={}", k.trim(), new_value);
+                    replaced = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    if !replaced {
+        let new_line = format!("{target_key}={new_value}");
+        if let Some(insert_after) = section_last_item_idx.or(section_header_idx) {
+            lines.insert(insert_after + 1, new_line);
+        } else {
+            lines.push(format!("[{target_section}]"));
+            lines.push(new_line);
+        }
+    }
+
+    let mut out = String::new();
+    if has_bom {
+        out.push('\u{feff}');
+    }
+    out.push_str(&lines.join(eol));
+    if had_trailing_newline {
+        out.push_str(eol);
+    }
+    fs::write(path, out).is_ok()
+}
+
+fn parse_bool(val: &str, default: bool) -> bool {
+    match val.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => true,
+        "0" | "false" | "no" | "off" => false,
+        _ => default,
+    }
+}
+
+pub fn parse_dimension(val: &str) -> Option<Dimension> {
+    let s = val.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if s.eq_ignore_ascii_case("full") {
+        return Some(Dimension::Full);
+    }
+    if let Some(pct_str) = s.strip_suffix('%') {
+        let pct = pct_str.trim().parse::<f32>().ok()?;
+        if pct > 0.0 && pct <= 100.0 {
+            return Some(Dimension::Percent(pct));
+        }
+        return None;
+    }
+    let px = s.strip_suffix("px").unwrap_or(s).trim().parse::<i32>().ok()?;
+    if px > 0 {
+        Some(Dimension::Pixels(px))
+    } else {
+        None
+    }
+}
+
+pub fn resolve_dimension(dim: Dimension, total_px: i32, default_pct: f32) -> i32 {
+    let px = match dim {
+        Dimension::Full => total_px,
+        Dimension::Percent(p) => ((total_px as f32) * (p / 100.0)).round() as i32,
+        Dimension::Pixels(px) => px,
+    };
+    let fallback = ((total_px as f32) * (default_pct / 100.0)).round() as i32;
+    if px <= 0 {
+        fallback.clamp(240, total_px)
+    } else {
+        px.clamp(240, total_px)
+    }
+}
+
+fn parse_site_entry(val: &str) -> Option<SiteEntry> {
+    let s = val.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Some((name, url)) = s.split_once('|') {
+        let url = url.trim();
+        if url.is_empty() {
+            return None;
+        }
+        let name = name.trim();
+        let display = if name.is_empty() {
+            infer_site_name(url)
+        } else {
+            name.to_string()
+        };
+        Some(SiteEntry {
+            name: display,
+            url: url.to_string(),
+        })
+    } else {
+        Some(SiteEntry {
+            name: infer_site_name(s),
+            url: s.to_string(),
+        })
+    }
+}
+
+fn infer_site_name(url: &str) -> String {
+    let no_scheme = url
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(url);
+    let host = no_scheme.split('/').next().unwrap_or(no_scheme);
+    let clean_host = host.strip_prefix("www.").unwrap_or(host);
+    clean_host
+        .split('.')
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Web")
+        .to_string()
+}
+
+pub fn parse_hotkey(spec: &str) -> Option<HotkeySpec> {
+    let raw = spec.trim();
+    if raw.is_empty() {
+        return None;
+    }
+
+    let mut modifiers = MOD_NOREPEAT;
+    let mut mod_labels: Vec<&'static str> = Vec::new();
+    let key_part: String;
+
+    if raw.contains('+') && !raw.starts_with('+') {
+        let parts: Vec<&str> = raw.split('+').map(|p| p.trim()).filter(|p| !p.is_empty()).collect();
+        if parts.is_empty() {
+            return None;
+        }
+        key_part = parts.last()?.to_string();
+        for &m in &parts[..parts.len() - 1] {
+            match m.to_ascii_lowercase().as_str() {
+                "ctrl" | "control" => {
+                    if modifiers & MOD_CONTROL == 0 {
+                        modifiers |= MOD_CONTROL;
+                        mod_labels.push("Ctrl");
+                    }
+                }
+                "alt" => {
+                    if modifiers & MOD_ALT == 0 {
+                        modifiers |= MOD_ALT;
+                        mod_labels.push("Alt");
+                    }
+                }
+                "shift" => {
+                    if modifiers & MOD_SHIFT == 0 {
+                        modifiers |= MOD_SHIFT;
+                        mod_labels.push("Shift");
+                    }
+                }
+                "win" | "super" | "lwin" | "rwin" => {
+                    if modifiers & MOD_WIN == 0 {
+                        modifiers |= MOD_WIN;
+                        mod_labels.push("Win");
+                    }
+                }
+                _ => return None,
+            }
+        }
+    } else {
+        let mut rest = raw;
+        while let Some(first) = rest.chars().next() {
+            match first {
+                '^' => {
+                    if modifiers & MOD_CONTROL == 0 {
+                        modifiers |= MOD_CONTROL;
+                        mod_labels.push("Ctrl");
+                    }
+                    rest = &rest[1..];
+                }
+                '!' => {
+                    if modifiers & MOD_ALT == 0 {
+                        modifiers |= MOD_ALT;
+                        mod_labels.push("Alt");
+                    }
+                    rest = &rest[1..];
+                }
+                '+' => {
+                    if modifiers & MOD_SHIFT == 0 {
+                        modifiers |= MOD_SHIFT;
+                        mod_labels.push("Shift");
+                    }
+                    rest = &rest[1..];
+                }
+                '#' => {
+                    if modifiers & MOD_WIN == 0 {
+                        modifiers |= MOD_WIN;
+                        mod_labels.push("Win");
+                    }
+                    rest = &rest[1..];
+                }
+                _ => break,
+            }
+        }
+        key_part = rest.trim().to_string();
+    }
+
+    let (vk, key_label) = parse_vk(&key_part)?;
+    let display = if mod_labels.is_empty() {
+        key_label
+    } else {
+        format!("{}+{}", mod_labels.join("+"), key_label)
+    };
+
+    Some(HotkeySpec {
+        modifiers,
+        vk,
+        display,
+    })
+}
+
+fn parse_vk(key: &str) -> Option<(u32, String)> {
+    let upper = key.trim().to_ascii_uppercase();
+    match upper.as_str() {
+        "SPACE" => Some((VK_SPACE as u32, "Space".to_string())),
+        "TAB" => Some((VK_TAB as u32, "Tab".to_string())),
+        "ENTER" | "RETURN" => Some((VK_RETURN as u32, "Enter".to_string())),
+        "ESC" | "ESCAPE" => Some((VK_ESCAPE as u32, "Esc".to_string())),
+        "`" | "BACKQUOTE" | "GRAVE" | "OEM3" => Some((VK_OEM_3 as u32, "`".to_string())),
+        _ => {
+            if let Some(num_str) = upper.strip_prefix('F') {
+                if let Ok(n) = num_str.parse::<u32>() {
+                    if (1..=12).contains(&n) {
+                        return Some((VK_F1 as u32 + (n - 1), format!("F{n}")));
+                    }
+                }
+            }
+            let bytes = upper.as_bytes();
+            if bytes.len() == 1 && (bytes[0].is_ascii_uppercase() || bytes[0].is_ascii_digit()) {
+                return Some((bytes[0] as u32, upper));
+            }
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_default_ini_cleanly() {
+        let cfg = parse_ini(DEFAULT_CONFIG_INI);
+        assert_eq!(cfg.sites.len(), 3);
+        assert_eq!(cfg.sites[0].name, "Muse");
+        assert_eq!(cfg.sites[1].name, "ChatGPT");
+        assert_eq!(cfg.sites[2].name, "Gemini");
+        assert_eq!(cfg.height, Dimension::Percent(72.0));
+        assert_eq!(cfg.width, Dimension::Percent(24.0));
+        assert_eq!(cfg.pos_x, HorizontalPos::Right);
+        assert_eq!(cfg.titlebar_crop_dip, 36);
+        assert_eq!(cfg.tab_bar_height_dip, 36);
+        assert_eq!(cfg.hot_zone_px, 2);
+        assert_eq!(cfg.hot_zone_start_pct, 75.0);
+        assert_eq!(cfg.hot_zone_end_pct, 100.0);
+        assert_eq!(cfg.show_delay_ms, 200);
+        assert_eq!(cfg.hide_delay_ms, 300);
+        assert_eq!(cfg.anim_duration_ms, 220);
+        assert!(cfg.pause_on_fullscreen);
+        assert!(!cfg.keep_open_when_focused);
+        assert!(cfg.preload_default_site);
+        assert!(cfg.auto_focus_on_show);
+    }
+
+    #[test]
+    fn parses_ahk_and_standard_hotkeys() {
+        let hk1 = parse_hotkey("^!Space").expect("AHK hotkey");
+        let hk2 = parse_hotkey("Ctrl+Alt+Space").expect("Standard hotkey");
+        assert_eq!(hk1.modifiers, hk2.modifiers);
+        assert_eq!(hk1.vk, hk2.vk);
+        assert_eq!(hk1.display, "Ctrl+Alt+Space");
+
+        let hk3 = parse_hotkey("Win+Shift+F2").expect("F2 hotkey");
+        assert_eq!(hk3.vk, VK_F1 as u32 + 1);
+        assert_eq!(hk3.display, "Win+Shift+F2");
+    }
+
+    #[test]
+    fn falls_back_to_panel_url_when_sites_empty() {
+        let ini = "\u{feff}[Panel]\nUrl=https://claude.ai\nHeight=700\nWidth=80%\n[Sites]\n; empty\n";
+        let cfg = parse_ini(ini);
+        assert_eq!(cfg.height, Dimension::Pixels(700));
+        assert_eq!(cfg.width, Dimension::Percent(80.0));
+        assert_eq!(cfg.sites.len(), 1);
+        assert_eq!(cfg.sites[0].url, "https://claude.ai");
+        assert_eq!(cfg.sites[0].name, "claude");
+    }
+
+    #[test]
+    fn clamps_out_of_range_values() {
+        let ini = "[Trigger]\nHotZonePx=0\nHotZoneStartPct=80%\nHotZoneEndPct=50%\nShowDelayMs=99999\nHideDelayMs=50000\nAnimDurationMs=9999\n";
+        let cfg = parse_ini(ini);
+        assert_eq!(cfg.hot_zone_px, 1);
+        assert_eq!(cfg.hot_zone_start_pct, 80.0);
+        assert_eq!(cfg.hot_zone_end_pct, 81.0);
+        assert_eq!(cfg.show_delay_ms, 5000);
+        assert_eq!(cfg.hide_delay_ms, 5000);
+        assert_eq!(cfg.anim_duration_ms, 1000);
+    }
+
+    #[test]
+    fn updates_ini_key_in_place_preserving_comments() {
+        let dir = std::env::temp_dir().join("tophover_cfg_test.ini");
+        let sample = "; header comment\r\n[Panel]\r\nWidth=Full\r\n; keep me\r\nHeight=55%\r\n\r\n[Sites]\r\n1=Muse|https://muse.ai\r\n";
+        fs::write(&dir, sample).unwrap();
+
+        assert!(update_ini_key(&dir, "Panel", "Width", "70%"));
+        assert!(update_ini_key(&dir, "Panel", "PosX", "68%"));
+
+        let updated = fs::read_to_string(&dir).unwrap();
+        let _ = fs::remove_file(&dir);
+        assert!(updated.contains("; header comment"));
+        assert!(updated.contains("; keep me"));
+        assert!(updated.contains("Width=70%"));
+        assert!(updated.contains("PosX=68%"));
+        assert!(updated.contains("1=Muse|https://muse.ai"));
+
+        let legacy = parse_ini("[Panel]\nAlign=Center\n");
+        assert_eq!(legacy.pos_x, HorizontalPos::Center);
+        let explicit = parse_ini("[Panel]\nAlign=Center\nPosX=68%\n");
+        assert_eq!(explicit.pos_x, HorizontalPos::Percent(68.0));
+    }
+}
