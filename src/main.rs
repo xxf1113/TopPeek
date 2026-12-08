@@ -5,14 +5,16 @@ mod config;
 mod dialog;
 mod edge;
 mod focus;
+mod hotzone_editor;
 mod monitor;
 mod tabbar;
 mod tray;
 
 use animator::{capture_screen_rect, wake_threshold, AnimProxy, SiteSnapshot};
 use config::{
-    config_path, format_dimension, format_horizontal_pos, load_or_create_config, save_ini_sites,
-    update_ini_key, Config, Dimension, HorizontalPos, SiteEntry,
+    config_path, format_dimension, format_horizontal_pos, format_pct_value, load_or_create_config,
+    normalize_hot_zone, save_ini_sites, update_ini_key, Config, Dimension, HorizontalPos,
+    SiteEntry,
 };
 use edge::{
     activate_edge_window, close_edge_window, find_edge_exe, hide_edge_window, is_owned_by_edge,
@@ -34,9 +36,9 @@ use tabbar::{
     WM_TAB_NARROW, WM_TAB_REFRESH, WM_TAB_SWITCH_SITE, WM_TAB_TOGGLE_PIN, WM_TAB_WIDEN,
 };
 use tray::{
-    TrayIcon, ID_EXIT, ID_OPEN_CONFIG, ID_PAUSE, ID_PIN, ID_POS_CENTER, ID_POS_LEFT,
-    ID_POS_RIGHT, ID_REFRESH, ID_RELOAD_CONFIG, ID_SITE_BASE, ID_TOGGLE, ID_WIDTH_100,
-    ID_WIDTH_24, ID_WIDTH_35, ID_WIDTH_50, ID_WIDTH_75, WM_APP_TRAY,
+    TrayIcon, ID_EDIT_HOTZONE, ID_EXIT, ID_OPEN_CONFIG, ID_PAUSE, ID_PIN, ID_POS_CENTER,
+    ID_POS_LEFT, ID_POS_RIGHT, ID_REFRESH, ID_RELOAD_CONFIG, ID_SITE_BASE, ID_TOGGLE,
+    ID_WIDTH_100, ID_WIDTH_24, ID_WIDTH_35, ID_WIDTH_50, ID_WIDTH_75, WM_APP_TRAY,
 };
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM,
@@ -1396,6 +1398,8 @@ impl AppState {
                     to_wide(&format!("删除「{}」", site.name)).as_ptr(),
                 );
             }
+            AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
+            AppendMenuW(menu, MF_STRING, 4, to_wide("调节触发区域...").as_ptr());
 
             SetForegroundWindow(self.controller_hwnd);
             let selected = TrackPopupMenu(
@@ -1522,6 +1526,9 @@ impl AppState {
                     }
                 }
             }
+            4 => {
+                self.apply_hotzone_editor_inner();
+            }
             _ => {}
         }
 
@@ -1529,6 +1536,47 @@ impl AppState {
         self.away_since = None;
         if let Some(tb) = &self.tab_bar {
             tb.bring_to_top();
+        }
+        self.sync_keyboard_hook();
+    }
+
+    fn apply_hotzone_editor_inner(&mut self) {
+        self.refresh_monitor_geometry();
+        if let Some(res) = hotzone_editor::show_hotzone_editor(
+            &self.mon,
+            &self.geom,
+            self.cfg.hot_zone_start_pct,
+            self.cfg.hot_zone_end_pct,
+            self.cfg.hot_zone_px,
+        ) {
+            let (s, e, px) = normalize_hot_zone(res.start_pct, res.end_pct, res.hot_zone_px);
+            self.cfg.hot_zone_start_pct = s;
+            self.cfg.hot_zone_end_pct = e;
+            self.cfg.hot_zone_px = px;
+            update_ini_key(&self.cfg_path, "Trigger", "HotZoneStartPct", &format_pct_value(s));
+            update_ini_key(&self.cfg_path, "Trigger", "HotZoneEndPct", &format_pct_value(e));
+            update_ini_key(&self.cfg_path, "Trigger", "HotZonePx", &px.to_string());
+        }
+    }
+
+    fn open_hotzone_editor(&mut self) {
+        if self.modal_open || self.spawning {
+            return;
+        }
+        self.modal_open = true;
+        self.hot_since = None;
+        self.away_since = None;
+        self.uninstall_keyboard_hook();
+
+        self.apply_hotzone_editor_inner();
+
+        self.modal_open = false;
+        self.hot_since = None;
+        self.away_since = None;
+        if matches!(self.panel_state, PanelState::Shown) {
+            if let Some(tb) = &self.tab_bar {
+                tb.bring_to_top();
+            }
         }
         self.sync_keyboard_hook();
     }
@@ -1822,7 +1870,7 @@ impl AppState {
 
         match self.panel_state {
             PanelState::Hidden => {
-                if self.paused || self.spawning {
+                if self.paused || self.spawning || self.modal_open {
                     self.hot_since = None;
                     return;
                 }
@@ -1863,7 +1911,7 @@ impl AppState {
                     return;
                 };
 
-                if self.geom.tab_bar_h > 0 {
+                if !self.modal_open && self.geom.tab_bar_h > 0 {
                     if let Some(tb) = &self.tab_bar {
                         if !is_window_above(tb.hwnd(), hwnd) {
                             tb.bring_to_top();
@@ -2082,6 +2130,7 @@ unsafe extern "system" fn controller_wnd_proc(
                     state.paused = !state.paused;
                     state.hot_since = None;
                 }
+                ID_EDIT_HOTZONE => state.open_hotzone_editor(),
                 ID_OPEN_CONFIG => state.open_config_in_editor(),
                 ID_RELOAD_CONFIG => state.reload_config(),
                 ID_WIDTH_24 => state.set_width_pct(24, true),
@@ -2149,10 +2198,12 @@ unsafe extern "system" fn controller_wnd_proc(
             0
         }
         WM_APP_FOREGROUND_CHANGED => {
-            if matches!(
-                state.panel_state,
-                PanelState::Shown | PanelState::Showing { .. } | PanelState::Switching { .. }
-            ) {
+            if !state.modal_open
+                && matches!(
+                    state.panel_state,
+                    PanelState::Shown | PanelState::Showing { .. } | PanelState::Switching { .. }
+                )
+            {
                 let fg_hwnd = wparam as HWND;
                 if let Some(edge_hwnd) = state.site_hwnds.get(state.active_site).and_then(|&h| h) {
                     if !fg_hwnd.is_null() && is_owned_by_edge(fg_hwnd, edge_hwnd) {

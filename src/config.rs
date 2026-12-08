@@ -397,6 +397,26 @@ pub fn format_dimension(dim: Dimension) -> String {
     }
 }
 
+pub fn format_pct_value(pct: f32) -> String {
+    let rounded = (pct * 10.0).round() / 10.0;
+    if (rounded - rounded.round()).abs() < 0.05 {
+        format!("{}", rounded.round() as i32)
+    } else {
+        format!("{rounded:.1}")
+    }
+}
+
+pub fn normalize_hot_zone(start_pct: f32, end_pct: f32, hot_zone_px: i32) -> (f32, f32, i32) {
+    let px = hot_zone_px.clamp(1, 50);
+    let mut start = ((start_pct * 2.0).round() / 2.0).clamp(0.0, 98.0);
+    let mut end = ((end_pct * 2.0).round() / 2.0).clamp(2.0, 100.0);
+    if end - start < 2.0 {
+        end = (start + 2.0).min(100.0);
+        start = (end - 2.0).max(0.0);
+    }
+    (start, end, px)
+}
+
 pub fn update_ini_key(path: &Path, target_section: &str, target_key: &str, new_value: &str) -> bool {
     let raw = fs::read_to_string(path).unwrap_or_else(|_| DEFAULT_CONFIG_INI.to_string());
     let eol = if raw.contains("\r\n") { "\r\n" } else { "\n" };
@@ -893,5 +913,34 @@ mod tests {
 
         let reparsed = parse_ini(&saved);
         assert_eq!(reparsed.sites, reordered);
+    }
+
+    #[test]
+    fn normalizes_and_formats_hot_zone_values() {
+        assert_eq!(normalize_hot_zone(74.8, 100.2, 80), (75.0, 100.0, 50));
+        assert_eq!(normalize_hot_zone(-5.0, 1.0, 0), (0.0, 2.0, 1));
+        assert_eq!(normalize_hot_zone(99.5, 100.0, 10), (98.0, 100.0, 10));
+        assert_eq!(normalize_hot_zone(50.3, 50.4, 6), (50.5, 52.5, 6));
+
+        assert_eq!(format_pct_value(75.0), "75");
+        assert_eq!(format_pct_value(75.5), "75.5");
+        assert_eq!(format_pct_value(99.96), "100");
+
+        let dir = std::env::temp_dir().join("tophover_hotzone_test.ini");
+        let sample = "; top\r\n[Trigger]\r\n; keep\r\nHotZonePx=2\r\nHotZoneStartPct=75\r\nHotZoneEndPct=100\r\nShowDelayMs=200\r\n";
+        fs::write(&dir, sample).unwrap();
+        assert!(update_ini_key(&dir, "Trigger", "HotZoneStartPct", "62.5"));
+        assert!(update_ini_key(&dir, "Trigger", "HotZoneEndPct", "90"));
+        assert!(update_ini_key(&dir, "Trigger", "HotZonePx", "8"));
+        let saved = fs::read_to_string(&dir).unwrap();
+        let _ = fs::remove_file(&dir);
+        assert!(saved.contains("; keep"));
+        assert!(saved.contains("HotZoneStartPct=62.5"));
+        assert!(saved.contains("HotZoneEndPct=90"));
+        assert!(saved.contains("HotZonePx=8"));
+        let cfg = parse_ini(&saved);
+        assert_eq!(cfg.hot_zone_start_pct, 62.5);
+        assert_eq!(cfg.hot_zone_end_pct, 90.0);
+        assert_eq!(cfg.hot_zone_px, 8);
     }
 }

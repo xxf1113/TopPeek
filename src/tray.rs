@@ -1,4 +1,4 @@
-use crate::config::{Config, HorizontalPos};
+use crate::config::{format_pct_value, Config, HorizontalPos};
 use crate::tabbar::to_wide;
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{HWND, POINT};
@@ -24,6 +24,7 @@ pub const ID_PAUSE: usize = 1004;
 pub const ID_OPEN_CONFIG: usize = 1005;
 pub const ID_RELOAD_CONFIG: usize = 1006;
 pub const ID_EXIT: usize = 1007;
+pub const ID_EDIT_HOTZONE: usize = 1008;
 pub const ID_WIDTH_24: usize = 1010;
 pub const ID_WIDTH_35: usize = 1011;
 pub const ID_WIDTH_50: usize = 1012;
@@ -128,6 +129,13 @@ impl TrayIcon {
                 ID_PAUSE,
                 to_wide("暂停顶部热区触发").as_ptr(),
             );
+            let hz_label = format!(
+                "调节触发区域... ({}%~{}%, {}px)",
+                format_pct_value(cfg.hot_zone_start_pct),
+                format_pct_value(cfg.hot_zone_end_pct),
+                cfg.hot_zone_px
+            );
+            AppendMenuW(menu, MF_STRING, ID_EDIT_HOTZONE, to_wide(&hz_label).as_ptr());
 
             let sub = CreatePopupMenu();
             if !sub.is_null() {

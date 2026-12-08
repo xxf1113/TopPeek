@@ -15,6 +15,7 @@ A lightweight Windows 11 top-hover web panel written in pure Rust + native Win32
   - Drag the empty bar space to reposition horizontally, and drag the left/right grips or window borders to resize freely (persisted automatically to `config.ini`).
   - Compact action buttons for narrow (`−`), widen (`+`), refresh (`↻`), pin, and hide (`×`).
 - **Anti-Misclick & Fullscreen Avoidance**: Triggers only on the rightmost quarter (`75%`–`100%`) of the top screen edge after a 200ms hover, slides smoothly at monitor refresh rate via DWM VSync, automatically focuses the webpage's main input box on reveal/switch, and pauses when a fullscreen game or video is active.
+- **Visual Trigger Zone Editor**: Right-click the top switcher bar or the tray icon and choose **Adjust Trigger Zone...** (`调节触发区域...`) to interactively drag the horizontal trigger range (`HotZoneStartPct`–`HotZoneEndPct`), adjust trigger thickness (`HotZonePx` via mouse wheel or `−`/`+`), or pick presets (`右上 1/4`, `右上 1/2`, `顶部居中`, `整条顶部`, `跟随面板`) directly on the top screen edge (persisted automatically to `config.ini`).
 - **System Tray & Global Hotkey**: Toggle visibility anytime with `Ctrl+Alt+Space`, switch sites, pin, pause triggers, choose width/position presets, or edit and hot-reload `config.ini` from the tray menu.
 
 ## Quick Start
@@ -34,9 +35,9 @@ A lightweight Windows 11 top-hover web panel written in pure Rust + native Win32
 | `Panel` | `TitleBarCropDip` | `36` | Edge App titlebar vertical crop offset in DIPs (DPI-scaled; `0` keeps the native titlebar) |
 | `Panel` | `TabBarHeightDip` | `36` | Top switcher bar height in DIPs (matches `TitleBarCropDip` by default; `0` hides the bar) |
 | `Sites` | `1`, `2`, ... | Muse / ChatGPT / Gemini | Site list in `Name\|URL` format; each site preserves its own live page state |
-| `Trigger` | `HotZonePx` | `2` | Top edge trigger band height in physical pixels |
-| `Trigger` | `HotZoneStartPct` | `75` | Horizontal start percentage of top trigger zone (`75`–`100` = rightmost quarter) |
-| `Trigger` | `HotZoneEndPct` | `100` | Horizontal end percentage of top trigger zone |
+| `Trigger` | `HotZonePx` | `2` | Top edge trigger band height in physical pixels (visual editor or `1`–`50`) |
+| `Trigger` | `HotZoneStartPct` | `75` | Horizontal start percentage of top trigger zone (`75`–`100` = rightmost quarter; adjustable visually) |
+| `Trigger` | `HotZoneEndPct` | `100` | Horizontal end percentage of top trigger zone (adjustable visually) |
 | `Trigger` | `ShowDelayMs` | `200` | Hover dwell delay before sliding in (ms) |
 | `Trigger` | `HideDelayMs` | `300` | Leave delay before sliding out (ms) |
 | `Trigger` | `AnimDurationMs` | `220` | Slide/pop animation duration via DWM VSync (ms; `0` disables animation) |
