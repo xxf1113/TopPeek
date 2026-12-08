@@ -11,8 +11,9 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos,
-    PostMessageW, SetForegroundWindow, TrackPopupMenu, HICON, ICONINFO, MF_CHECKED, MF_POPUP,
-    MF_SEPARATOR, MF_STRING, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON, WM_APP, WM_NULL,
+    PostMessageW, SetForegroundWindow, TrackPopupMenu, HICON, HMENU, ICONINFO, MF_CHECKED,
+    MF_POPUP, MF_SEPARATOR, MF_STRING, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON, WM_APP,
+    WM_NULL,
 };
 
 pub const WM_APP_TRAY: u32 = WM_APP + 1;
@@ -137,42 +138,7 @@ impl TrayIcon {
             );
             AppendMenuW(menu, MF_STRING, ID_EDIT_HOTZONE, to_wide(&hz_label).as_ptr());
 
-            let sub = CreatePopupMenu();
-            if !sub.is_null() {
-                for (id, label, pct) in [
-                    (ID_WIDTH_24, "窄卡片 (24%)", 24),
-                    (ID_WIDTH_35, "较窄 (35%)", 35),
-                    (ID_WIDTH_50, "半屏 (50%)", 50),
-                    (ID_WIDTH_75, "较宽 (75%)", 75),
-                    (ID_WIDTH_100, "全屏宽 (100%)", 100),
-                ] {
-                    let flags = if (width_pct - pct).abs() <= 2 {
-                        MF_STRING | MF_CHECKED
-                    } else {
-                        MF_STRING
-                    };
-                    AppendMenuW(sub, flags, id, to_wide(label).as_ptr());
-                }
-                AppendMenuW(sub, MF_SEPARATOR, 0, null_mut());
-                for (id, label, pos) in [
-                    (ID_POS_RIGHT, "贴靠右上角", HorizontalPos::Right),
-                    (ID_POS_CENTER, "水平居中", HorizontalPos::Center),
-                    (ID_POS_LEFT, "贴靠左上角", HorizontalPos::Left),
-                ] {
-                    let flags = if cfg.pos_x == pos {
-                        MF_STRING | MF_CHECKED
-                    } else {
-                        MF_STRING
-                    };
-                    AppendMenuW(sub, flags, id, to_wide(label).as_ptr());
-                }
-                AppendMenuW(
-                    menu,
-                    MF_POPUP,
-                    sub as usize,
-                    to_wide(&format!("面板宽度与位置 ({}%)", width_pct)).as_ptr(),
-                );
-            }
+            append_width_pos_submenu(menu, cfg, width_pct);
 
             AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
             AppendMenuW(
@@ -207,6 +173,48 @@ impl TrayIcon {
             PostMessageW(self.hwnd, WM_NULL, 0, 0);
             DestroyMenu(menu);
         }
+    }
+}
+
+pub fn append_width_pos_submenu(parent: HMENU, cfg: &Config, width_pct: i32) {
+    unsafe {
+        let sub = CreatePopupMenu();
+        if sub.is_null() {
+            return;
+        }
+        for (id, label, pct) in [
+            (ID_WIDTH_24, "窄卡片 (24%)", 24),
+            (ID_WIDTH_35, "较窄 (35%)", 35),
+            (ID_WIDTH_50, "半屏 (50%)", 50),
+            (ID_WIDTH_75, "较宽 (75%)", 75),
+            (ID_WIDTH_100, "全屏宽 (100%)", 100),
+        ] {
+            let flags = if (width_pct - pct).abs() <= 2 {
+                MF_STRING | MF_CHECKED
+            } else {
+                MF_STRING
+            };
+            AppendMenuW(sub, flags, id, to_wide(label).as_ptr());
+        }
+        AppendMenuW(sub, MF_SEPARATOR, 0, null_mut());
+        for (id, label, pos) in [
+            (ID_POS_RIGHT, "贴靠右上角", HorizontalPos::Right),
+            (ID_POS_CENTER, "水平居中", HorizontalPos::Center),
+            (ID_POS_LEFT, "贴靠左上角", HorizontalPos::Left),
+        ] {
+            let flags = if cfg.pos_x == pos {
+                MF_STRING | MF_CHECKED
+            } else {
+                MF_STRING
+            };
+            AppendMenuW(sub, flags, id, to_wide(label).as_ptr());
+        }
+        AppendMenuW(
+            parent,
+            MF_POPUP,
+            sub as usize,
+            to_wide(&format!("面板宽度与位置 ({}%)", width_pct)).as_ptr(),
+        );
     }
 }
 

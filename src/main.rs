@@ -36,9 +36,9 @@ use tabbar::{
     WM_TAB_NARROW, WM_TAB_REFRESH, WM_TAB_SWITCH_SITE, WM_TAB_TOGGLE_PIN, WM_TAB_WIDEN,
 };
 use tray::{
-    TrayIcon, ID_EDIT_HOTZONE, ID_EXIT, ID_OPEN_CONFIG, ID_PAUSE, ID_PIN, ID_POS_CENTER,
-    ID_POS_LEFT, ID_POS_RIGHT, ID_REFRESH, ID_RELOAD_CONFIG, ID_SITE_BASE, ID_TOGGLE,
-    ID_WIDTH_100, ID_WIDTH_24, ID_WIDTH_35, ID_WIDTH_50, ID_WIDTH_75, WM_APP_TRAY,
+    append_width_pos_submenu, TrayIcon, ID_EDIT_HOTZONE, ID_EXIT, ID_OPEN_CONFIG, ID_PAUSE,
+    ID_PIN, ID_POS_CENTER, ID_POS_LEFT, ID_POS_RIGHT, ID_REFRESH, ID_RELOAD_CONFIG, ID_SITE_BASE,
+    ID_TOGGLE, ID_WIDTH_100, ID_WIDTH_24, ID_WIDTH_35, ID_WIDTH_50, ID_WIDTH_75, WM_APP_TRAY,
 };
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM,
@@ -1400,6 +1400,7 @@ impl AppState {
             }
             AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
             AppendMenuW(menu, MF_STRING, 4, to_wide("调节触发区域...").as_ptr());
+            append_width_pos_submenu(menu, &self.cfg, self.geom.width_pct);
 
             SetForegroundWindow(self.controller_hwnd);
             let selected = TrackPopupMenu(
@@ -1419,7 +1420,7 @@ impl AppState {
         let anchor_x = pt.x - 40;
         let anchor_y = self.mon.top + self.geom.tab_bar_h + 8;
 
-        match cmd {
+        match cmd as usize {
             1 => {
                 if let Some(res) =
                     dialog::show_site_dialog("新增网址", "", "", anchor_x, anchor_y, self.mon.dpi)
@@ -1529,6 +1530,14 @@ impl AppState {
             4 => {
                 self.apply_hotzone_editor_inner();
             }
+            ID_WIDTH_24 => self.set_width_pct(24, true),
+            ID_WIDTH_35 => self.set_width_pct(35, true),
+            ID_WIDTH_50 => self.set_width_pct(50, true),
+            ID_WIDTH_75 => self.set_width_pct(75, true),
+            ID_WIDTH_100 => self.set_width_pct(100, true),
+            ID_POS_RIGHT => self.set_pos_x(HorizontalPos::Right),
+            ID_POS_CENTER => self.set_pos_x(HorizontalPos::Center),
+            ID_POS_LEFT => self.set_pos_x(HorizontalPos::Left),
             _ => {}
         }
 
