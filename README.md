@@ -15,7 +15,7 @@ A lightweight Windows 11 top-hover web panel written in pure Rust + native Win32
   - Anti-aliased GDI+ vector icons grouped cleanly into Page/Pin (`↻`, Pin) and Window controls (`−`, `+`, `×`) with native Win32 tooltips.
 - **Anti-Misclick & Fullscreen Avoidance**: Triggers only on the rightmost quarter (`75%`–`100%`) of the top screen edge after a 200ms hover, slides smoothly at monitor refresh rate via DWM VSync, automatically focuses the webpage's main input box on reveal/switch, and pauses when a fullscreen game or video is active.
 - **Visual Trigger Zone Editor**: Right-click the top switcher bar or the tray icon and choose **Adjust Trigger Zone...** (`调节触发区域...`) to interactively drag the horizontal trigger range (`HotZoneStartPct`–`HotZoneEndPct`), adjust trigger thickness (`HotZonePx` via mouse wheel or `−`/`+`), or pick presets (`右上 1/4`, `右上 1/2`, `顶部居中`, `整条顶部`, `跟随面板`) directly on the top screen edge (persisted automatically to `config.ini`).
-- **System Tray & Global Hotkey**: Toggle visibility anytime with `Ctrl+Alt+Space`, switch sites, pin, pause triggers, choose width/position presets, or edit and hot-reload `config.ini` from the tray menu.
+- **System Tray & Global Hotkey**: Toggle visibility anytime with `Ctrl+Alt+Space`, press `Esc` while the panel is open and focused (or hovering the top bar) to hide it immediately, switch sites, pin, pause triggers, choose width/position presets, or edit and hot-reload `config.ini` from the tray menu.
 
 ## Quick Start
 

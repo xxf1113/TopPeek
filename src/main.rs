@@ -57,8 +57,8 @@ use windows_sys::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, VK_LBUTTON, VK_LWIN, VK_MENU, VK_RWIN,
-    VK_SHIFT, VK_TAB,
+    GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, VK_CONTROL, VK_ESCAPE, VK_LBUTTON,
+    VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_TAB,
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -85,7 +85,9 @@ const WM_APP_CYCLE_SITE: u32 = WM_APP + 31;
 static CONTROLLER_HWND: AtomicIsize = AtomicIsize::new(0);
 static ACTIVE_EDGE_HWND: AtomicIsize = AtomicIsize::new(0);
 static TABBAR_HWND: AtomicIsize = AtomicIsize::new(0);
+static ENABLE_TAB_CYCLE: AtomicBool = AtomicBool::new(false);
 static SWALLOWED_TAB_DOWN: AtomicBool = AtomicBool::new(false);
+static SWALLOWED_ESC_DOWN: AtomicBool = AtomicBool::new(false);
 
 fn is_left_mouse_down() -> bool {
     unsafe { (GetAsyncKeyState(VK_LBUTTON as i32) as u16 & 0x8000) != 0 }
@@ -115,42 +117,75 @@ unsafe extern "system" fn keyboard_hook_proc(
 ) -> LRESULT {
     if n_code >= 0 && lparam != 0 {
         let kb = &*(lparam as *const KBDLLHOOKSTRUCT);
-        if kb.vkCode == VK_TAB as u32 && (kb.flags & LLKHF_INJECTED) == 0 {
-            let msg = wparam as u32;
-            if msg == WM_KEYDOWN {
-                let active_edge = ACTIVE_EDGE_HWND.load(Ordering::Relaxed) as HWND;
-                if !active_edge.is_null() {
-                    let alt_down = (GetAsyncKeyState(VK_MENU as i32) as u16 & 0x8000) != 0;
-                    let win_down = (GetAsyncKeyState(VK_LWIN as i32) as u16 & 0x8000) != 0
-                        || (GetAsyncKeyState(VK_RWIN as i32) as u16 & 0x8000) != 0;
-                    if !alt_down && !win_down {
-                        let fg = GetForegroundWindow();
-                        let fg_on_panel = !fg.is_null() && is_owned_by_edge(fg, active_edge);
-                        let tb_hwnd = TABBAR_HWND.load(Ordering::Relaxed);
-                        let mut pt: POINT = std::mem::zeroed();
-                        let over_tabbar = tb_hwnd != 0
-                            && GetCursorPos(&mut pt) != 0
-                            && WindowFromPoint(pt) == (tb_hwnd as HWND);
+        let msg = wparam as u32;
+        if (kb.flags & LLKHF_INJECTED) == 0 {
+            if kb.vkCode == VK_TAB as u32 && ENABLE_TAB_CYCLE.load(Ordering::Relaxed) {
+                if msg == WM_KEYDOWN {
+                    let active_edge = ACTIVE_EDGE_HWND.load(Ordering::Relaxed) as HWND;
+                    if !active_edge.is_null() {
+                        let alt_down = (GetAsyncKeyState(VK_MENU as i32) as u16 & 0x8000) != 0;
+                        let win_down = (GetAsyncKeyState(VK_LWIN as i32) as u16 & 0x8000) != 0
+                            || (GetAsyncKeyState(VK_RWIN as i32) as u16 & 0x8000) != 0;
+                        if !alt_down && !win_down {
+                            let fg = GetForegroundWindow();
+                            let fg_on_panel = !fg.is_null() && is_owned_by_edge(fg, active_edge);
+                            let tb_hwnd = TABBAR_HWND.load(Ordering::Relaxed);
+                            let mut pt: POINT = std::mem::zeroed();
+                            let over_tabbar = tb_hwnd != 0
+                                && GetCursorPos(&mut pt) != 0
+                                && WindowFromPoint(pt) == (tb_hwnd as HWND);
 
-                        if fg_on_panel || over_tabbar {
-                            let ctrl = CONTROLLER_HWND.load(Ordering::Relaxed);
-                            if ctrl != 0 {
-                                let shift_down =
-                                    (GetAsyncKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0;
-                                SWALLOWED_TAB_DOWN.store(true, Ordering::Relaxed);
-                                PostMessageW(
-                                    ctrl as HWND,
-                                    WM_APP_CYCLE_SITE,
-                                    if shift_down { 0 } else { 1 },
-                                    0,
-                                );
-                                return 1;
+                            if fg_on_panel || over_tabbar {
+                                let ctrl = CONTROLLER_HWND.load(Ordering::Relaxed);
+                                if ctrl != 0 {
+                                    let shift_down =
+                                        (GetAsyncKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0;
+                                    SWALLOWED_TAB_DOWN.store(true, Ordering::Relaxed);
+                                    PostMessageW(
+                                        ctrl as HWND,
+                                        WM_APP_CYCLE_SITE,
+                                        if shift_down { 0 } else { 1 },
+                                        0,
+                                    );
+                                    return 1;
+                                }
                             }
                         }
                     }
+                } else if msg == WM_KEYUP && SWALLOWED_TAB_DOWN.swap(false, Ordering::Relaxed) {
+                    return 1;
                 }
-            } else if msg == WM_KEYUP && SWALLOWED_TAB_DOWN.swap(false, Ordering::Relaxed) {
-                return 1;
+            } else if kb.vkCode == VK_ESCAPE as u32 {
+                if msg == WM_KEYDOWN {
+                    let active_edge = ACTIVE_EDGE_HWND.load(Ordering::Relaxed) as HWND;
+                    if !active_edge.is_null() {
+                        let ctrl_down = (GetAsyncKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0;
+                        let alt_down = (GetAsyncKeyState(VK_MENU as i32) as u16 & 0x8000) != 0;
+                        let shift_down = (GetAsyncKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0;
+                        let win_down = (GetAsyncKeyState(VK_LWIN as i32) as u16 & 0x8000) != 0
+                            || (GetAsyncKeyState(VK_RWIN as i32) as u16 & 0x8000) != 0;
+                        if !ctrl_down && !alt_down && !shift_down && !win_down {
+                            let fg = GetForegroundWindow();
+                            let fg_is_panel = !fg.is_null() && fg == active_edge;
+                            let tb_hwnd = TABBAR_HWND.load(Ordering::Relaxed);
+                            let mut pt: POINT = std::mem::zeroed();
+                            let over_tabbar = tb_hwnd != 0
+                                && GetCursorPos(&mut pt) != 0
+                                && WindowFromPoint(pt) == (tb_hwnd as HWND);
+
+                            if fg_is_panel || over_tabbar {
+                                let ctrl = CONTROLLER_HWND.load(Ordering::Relaxed);
+                                if ctrl != 0 {
+                                    SWALLOWED_ESC_DOWN.store(true, Ordering::Relaxed);
+                                    PostMessageW(ctrl as HWND, WM_TAB_HIDE_NOW, 0, 0);
+                                    return 1;
+                                }
+                            }
+                        }
+                    }
+                } else if msg == WM_KEYUP && SWALLOWED_ESC_DOWN.swap(false, Ordering::Relaxed) {
+                    return 1;
+                }
             }
         }
     }
@@ -286,8 +321,9 @@ impl AppState {
             .map(|tb| tb.hwnd())
     }
 
-    fn install_keyboard_hook(&mut self, edge_hwnd: HWND) {
+    fn install_keyboard_hook(&mut self, edge_hwnd: HWND, enable_tab_cycle: bool) {
         ACTIVE_EDGE_HWND.store(edge_hwnd as isize, Ordering::Relaxed);
+        ENABLE_TAB_CYCLE.store(enable_tab_cycle, Ordering::Relaxed);
         if self.kb_hook.is_null() {
             unsafe {
                 self.kb_hook =
@@ -298,7 +334,9 @@ impl AppState {
 
     fn uninstall_keyboard_hook(&mut self) {
         ACTIVE_EDGE_HWND.store(0, Ordering::Relaxed);
+        ENABLE_TAB_CYCLE.store(false, Ordering::Relaxed);
         SWALLOWED_TAB_DOWN.store(false, Ordering::Relaxed);
+        SWALLOWED_ESC_DOWN.store(false, Ordering::Relaxed);
         if !self.kb_hook.is_null() {
             unsafe {
                 UnhookWindowsHookEx(self.kb_hook);
@@ -308,14 +346,14 @@ impl AppState {
     }
 
     fn sync_keyboard_hook(&mut self) {
-        if matches!(self.panel_state, PanelState::Shown) && self.cfg.sites.len() > 1 {
+        if matches!(self.panel_state, PanelState::Shown) && !self.modal_open {
             if let Some(edge_hwnd) = self
                 .site_hwnds
                 .get(self.active_site)
                 .and_then(|&h| h)
                 .filter(|&h| is_valid_window(h))
             {
-                self.install_keyboard_hook(edge_hwnd);
+                self.install_keyboard_hook(edge_hwnd, self.cfg.sites.len() > 1);
                 return;
             }
         }
