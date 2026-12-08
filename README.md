@@ -11,6 +11,7 @@ A lightweight Windows 11 top-hover web panel written in pure Rust + native Win32
 - **Ultra-Lightweight Footprint**: Pure Rust Win32 message loop + 50ms lightweight polling — no Electron, Tauri, or extra WebView2 host overhead (~0% idle CPU).
 - **Minimalist Top Switcher Bar**:
   - Instant switching across **Muse / ChatGPT / Gemini** (plus `Tab` / `Shift+Tab` cycling when the panel is open and focused, or while hovering the top bar).
+  - Drag site tabs horizontally to reorder them, or right-click the top bar / any tab to add, edit, or delete URLs (all changes save automatically to `config.ini`).
   - Drag the empty bar space to reposition horizontally, and drag the left/right grips or window borders to resize freely (persisted automatically to `config.ini`).
   - Compact action buttons for narrow (`−`), widen (`+`), refresh (`↻`), pin, and hide (`×`).
 - **Anti-Misclick & Fullscreen Avoidance**: Triggers only on the rightmost quarter (`75%`–`100%`) of the top screen edge after a 200ms hover, slides smoothly at monitor refresh rate via DWM VSync, automatically focuses the webpage's main input box on reveal/switch, and pauses when a fullscreen game or video is active.

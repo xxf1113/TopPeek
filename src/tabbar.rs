@@ -22,8 +22,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, GWLP_USERDATA, HTCLIENT, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_SIZEALL,
     IDC_SIZEWE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
     SWP_SHOWWINDOW, SW_HIDE, WM_APP, WM_CREATE, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_NCHITTEST, WM_PAINT, WM_SETCURSOR, WNDCLASSEXW, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WM_MOUSEMOVE, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSEXW,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 pub const WM_TAB_SWITCH_SITE: u32 = WM_APP + 20;
@@ -33,6 +33,8 @@ pub const WM_TAB_HIDE_NOW: u32 = WM_APP + 23;
 pub const WM_TAB_NARROW: u32 = WM_APP + 24;
 pub const WM_TAB_WIDEN: u32 = WM_APP + 25;
 pub const WM_TAB_BEGIN_DRAG: u32 = WM_APP + 27;
+pub const WM_TAB_BEGIN_REORDER: u32 = WM_APP + 28;
+pub const WM_TAB_CONTEXT_MENU: u32 = WM_APP + 29;
 
 const fn rgb(r: u8, g: u8, b: u8) -> u32 {
     (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
@@ -72,6 +74,7 @@ struct TabBarState {
     pinned: bool,
     dpi: u32,
     hover: Option<HitTarget>,
+    dragging_site: Option<usize>,
     tracking_leave: bool,
     buttons: Vec<ButtonRect>,
     width: i32,
@@ -104,6 +107,7 @@ impl TabBar {
                 pinned: false,
                 dpi,
                 hover: None,
+                dragging_site: None,
                 tracking_leave: false,
                 buttons: Vec::new(),
                 width: 600,
@@ -319,6 +323,32 @@ impl TabBar {
         }
     }
 
+    pub fn set_dragging_site(&mut self, idx: Option<usize>) {
+        unsafe {
+            let state = &mut *self.state_ptr;
+            if state.dragging_site != idx {
+                state.dragging_site = idx;
+                InvalidateRect(self.hwnd, null_mut(), 0);
+                UpdateWindow(self.hwnd);
+            }
+        }
+    }
+
+    pub fn reorder_target_index(&self, current_idx: usize, local_x: i32) -> usize {
+        unsafe {
+            let state = &*self.state_ptr;
+            let spans: Vec<(i32, i32)> = state
+                .buttons
+                .iter()
+                .filter_map(|b| match b.target {
+                    HitTarget::Site(_) => Some((b.rect.left, b.rect.right)),
+                    _ => None,
+                })
+                .collect();
+            compute_reorder_target(&spans, current_idx, local_x)
+        }
+    }
+
     pub fn hide(&self) {
         unsafe {
             ShowWindow(self.hwnd, SW_HIDE);
@@ -338,6 +368,25 @@ impl Drop for TabBar {
             }
         }
     }
+}
+
+fn compute_reorder_target(tab_spans: &[(i32, i32)], current_idx: usize, local_x: i32) -> usize {
+    if tab_spans.len() <= 1 || current_idx >= tab_spans.len() {
+        return current_idx;
+    }
+    if current_idx > 0 {
+        let (l, r) = tab_spans[current_idx - 1];
+        if local_x < (l + r) / 2 {
+            return current_idx - 1;
+        }
+    }
+    if current_idx + 1 < tab_spans.len() {
+        let (l, r) = tab_spans[current_idx + 1];
+        if local_x > (l + r) / 2 {
+            return current_idx + 1;
+        }
+    }
+    current_idx
 }
 
 fn scale(px: i32, dpi: u32) -> i32 {
@@ -490,6 +539,9 @@ unsafe extern "system" fn tabbar_wnd_proc(
                 Some(HitTarget::ResizeRight) => {
                     PostMessageW(state.controller_hwnd, WM_TAB_BEGIN_DRAG, 2, 0);
                 }
+                Some(HitTarget::Site(idx)) => {
+                    PostMessageW(state.controller_hwnd, WM_TAB_BEGIN_REORDER, idx, 0);
+                }
                 Some(_) => {}
             }
             0
@@ -501,9 +553,7 @@ unsafe extern "system" fn tabbar_wnd_proc(
             };
             if let Some(target) = hit_test(state, pt) {
                 match target {
-                    HitTarget::Site(idx) => {
-                        PostMessageW(state.controller_hwnd, WM_TAB_SWITCH_SITE, idx, 0);
-                    }
+                    HitTarget::Site(_) => {}
                     HitTarget::Narrow => {
                         PostMessageW(state.controller_hwnd, WM_TAB_NARROW, 0, 0);
                     }
@@ -522,6 +572,18 @@ unsafe extern "system" fn tabbar_wnd_proc(
                     HitTarget::ResizeLeft | HitTarget::ResizeRight => {}
                 }
             }
+            0
+        }
+        WM_RBUTTONUP => {
+            let pt = POINT {
+                x: (lparam as i16) as i32,
+                y: ((lparam >> 16) as i16) as i32,
+            };
+            let param = match hit_test(state, pt) {
+                Some(HitTarget::Site(idx)) => idx + 1,
+                _ => 0,
+            };
+            PostMessageW(state.controller_hwnd, WM_TAB_CONTEXT_MENU, param, 0);
             0
         }
         WM_PAINT => {
@@ -625,20 +687,27 @@ unsafe fn paint_tabbar_into_dc(mem_dc: HDC, w: i32, h: i32, state: &TabBarState)
         let is_active_site = btn.target == HitTarget::Site(state.active_index);
         let is_active_pin = btn.target == HitTarget::Pin && state.pinned;
         let is_hovered = state.hover == Some(btn.target);
+        let is_dragging_site =
+            matches!(btn.target, HitTarget::Site(idx) if state.dragging_site == Some(idx));
 
         let fill_color = if is_active_site {
             Some(COL_PILL_ACTIVE)
         } else if is_active_pin {
             Some(COL_PIN_ACTIVE)
-        } else if is_hovered {
+        } else if is_hovered || is_dragging_site {
             Some(COL_PILL_HOVER)
         } else {
             None
         };
 
         if let Some(col) = fill_color {
+            let border_col = if is_dragging_site {
+                COL_TEXT_ACTIVE
+            } else {
+                col
+            };
             let brush = CreateSolidBrush(col);
-            let pen = CreatePen(PS_SOLID as i32, 1, col);
+            let pen = CreatePen(PS_SOLID as i32, 1, border_col);
             let ob = SelectObject(mem_dc, brush);
             let op = SelectObject(mem_dc, pen);
             RoundRect(
@@ -656,7 +725,7 @@ unsafe fn paint_tabbar_into_dc(mem_dc: HDC, w: i32, h: i32, state: &TabBarState)
             DeleteObject(brush);
         }
 
-        let active_text = is_active_site || is_active_pin || is_hovered;
+        let active_text = is_active_site || is_active_pin || is_hovered || is_dragging_site;
         SetTextColor(
             mem_dc,
             if active_text {
@@ -745,4 +814,21 @@ unsafe fn create_icon_font(dpi: u32) -> HFONT {
 
 pub fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compute_reorder_target;
+
+    #[test]
+    fn reorder_target_prevents_oscillation_on_unequal_widths() {
+        let spans = [(10, 60), (64, 154), (158, 220)];
+        // Dragging tab 0 right: middle of tab 1 is (64+154)/2 = 109
+        assert_eq!(compute_reorder_target(&spans, 0, 108), 0);
+        assert_eq!(compute_reorder_target(&spans, 0, 110), 1);
+
+        // Once swapped into slot 1, dragging left back into tab 0 requires crossing tab 0 midpoint (35)
+        assert_eq!(compute_reorder_target(&spans, 1, 50), 1);
+        assert_eq!(compute_reorder_target(&spans, 1, 34), 0);
+    }
 }

@@ -455,6 +455,86 @@ pub fn update_ini_key(path: &Path, target_section: &str, target_key: &str, new_v
     fs::write(path, out).is_ok()
 }
 
+pub fn normalize_site_url(raw: &str) -> Option<String> {
+    let s = raw.trim();
+    if s.is_empty() || s.chars().any(char::is_whitespace) {
+        return None;
+    }
+    if s.contains("://") {
+        Some(s.to_string())
+    } else {
+        Some(format!("https://{s}"))
+    }
+}
+
+pub fn save_ini_sites(path: &Path, sites: &[SiteEntry]) -> bool {
+    let raw = fs::read_to_string(path).unwrap_or_else(|_| DEFAULT_CONFIG_INI.to_string());
+    let eol = if raw.contains("\r\n") { "\r\n" } else { "\n" };
+    let clean = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+    let has_bom = raw.starts_with('\u{feff}');
+    let had_trailing_newline = clean.ends_with('\n');
+
+    let old_lines: Vec<String> = clean.lines().map(|l| l.to_string()).collect();
+    let mut new_lines: Vec<String> = Vec::with_capacity(old_lines.len() + sites.len() + 2);
+    let mut current_section = String::new();
+    let mut saw_sites = false;
+    let mut wrote_sites = false;
+
+    let append_site_lines = |dst: &mut Vec<String>| {
+        for (idx, site) in sites.iter().enumerate() {
+            dst.push(format!("{}={}|{}", idx + 1, site.name, site.url));
+        }
+    };
+
+    for line in old_lines {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            if current_section.eq_ignore_ascii_case("sites") && !wrote_sites {
+                append_site_lines(&mut new_lines);
+                wrote_sites = true;
+            }
+            current_section = trimmed[1..trimmed.len() - 1].trim().to_ascii_lowercase();
+            if current_section == "sites" {
+                saw_sites = true;
+            }
+            new_lines.push(line);
+            continue;
+        }
+
+        if current_section == "sites" {
+            if trimmed.is_empty() || trimmed.starts_with(';') || trimmed.starts_with('#') {
+                // Keep leading comments under [Sites] before site items are written.
+                if !wrote_sites {
+                    new_lines.push(line);
+                }
+            }
+            continue;
+        }
+
+        new_lines.push(line);
+    }
+
+    if saw_sites && !wrote_sites {
+        append_site_lines(&mut new_lines);
+    } else if !saw_sites {
+        if !new_lines.last().is_some_and(|l| l.is_empty()) {
+            new_lines.push(String::new());
+        }
+        new_lines.push("[Sites]".to_string());
+        append_site_lines(&mut new_lines);
+    }
+
+    let mut out = String::new();
+    if has_bom {
+        out.push('\u{feff}');
+    }
+    out.push_str(&new_lines.join(eol));
+    if had_trailing_newline {
+        out.push_str(eol);
+    }
+    fs::write(path, out).is_ok()
+}
+
 fn parse_bool(val: &str, default: bool) -> bool {
     match val.trim().to_ascii_lowercase().as_str() {
         "1" | "true" | "yes" | "on" => true,
@@ -528,7 +608,7 @@ fn parse_site_entry(val: &str) -> Option<SiteEntry> {
     }
 }
 
-fn infer_site_name(url: &str) -> String {
+pub fn infer_site_name(url: &str) -> String {
     let no_scheme = url
         .split_once("://")
         .map(|(_, rest)| rest)
@@ -762,5 +842,56 @@ mod tests {
         assert_eq!(parse_ini("[Trigger]\nAnimStyle=Reveal\n").anim_style, AnimStyle::Reveal);
         assert_eq!(parse_ini("[Trigger]\nAnimStyle=c3\n").anim_style, AnimStyle::Reveal);
         assert_eq!(parse_ini("[Trigger]\nAnimStyle=unknown\n").anim_style, AnimStyle::Pop);
+    }
+
+    #[test]
+    fn normalizes_site_urls() {
+        assert_eq!(normalize_site_url("  "), None);
+        assert_eq!(normalize_site_url("https://a b.com"), None);
+        assert_eq!(
+            normalize_site_url("chatgpt.com"),
+            Some("https://chatgpt.com".to_string())
+        );
+        assert_eq!(
+            normalize_site_url("  http://localhost:3000/chat  "),
+            Some("http://localhost:3000/chat".to_string())
+        );
+        assert_eq!(
+            normalize_site_url("https://muse.ai"),
+            Some("https://muse.ai".to_string())
+        );
+    }
+
+    #[test]
+    fn saves_ini_sites_preserving_comments_and_other_sections() {
+        let dir = std::env::temp_dir().join("tophover_sites_test.ini");
+        let sample = "; top comment\r\n[Panel]\r\nWidth=24%\r\n\r\n[Sites]\r\n; keep comment\r\n1=Muse|https://muse.ai\r\n2=ChatGPT|https://chatgpt.com\r\n\r\n[Trigger]\r\nShowDelayMs=200\r\n";
+        fs::write(&dir, sample).unwrap();
+
+        let reordered = vec![
+            SiteEntry {
+                name: "ChatGPT".to_string(),
+                url: "https://chatgpt.com".to_string(),
+            },
+            SiteEntry {
+                name: "Claude".to_string(),
+                url: "https://claude.ai".to_string(),
+            },
+            SiteEntry {
+                name: "Muse".to_string(),
+                url: "https://muse.ai".to_string(),
+            },
+        ];
+        assert!(save_ini_sites(&dir, &reordered));
+
+        let saved = fs::read_to_string(&dir).unwrap();
+        let _ = fs::remove_file(&dir);
+        assert!(saved.contains("; top comment"));
+        assert!(saved.contains("; keep comment"));
+        assert!(saved.contains("Width=24%"));
+        assert!(saved.contains("ShowDelayMs=200"));
+
+        let reparsed = parse_ini(&saved);
+        assert_eq!(reparsed.sites, reordered);
     }
 }

@@ -2,6 +2,7 @@
 
 mod animator;
 mod config;
+mod dialog;
 mod edge;
 mod focus;
 mod monitor;
@@ -10,8 +11,8 @@ mod tray;
 
 use animator::{capture_screen_rect, wake_threshold, AnimProxy, SiteSnapshot};
 use config::{
-    config_path, format_dimension, format_horizontal_pos, load_or_create_config, update_ini_key,
-    Config, Dimension, HorizontalPos,
+    config_path, format_dimension, format_horizontal_pos, load_or_create_config, save_ini_sites,
+    update_ini_key, Config, Dimension, HorizontalPos, SiteEntry,
 };
 use edge::{
     activate_edge_window, close_edge_window, find_edge_exe, hide_edge_window, is_owned_by_edge,
@@ -29,8 +30,8 @@ use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::time::Instant;
 use tabbar::{
-    to_wide, TabBar, WM_TAB_BEGIN_DRAG, WM_TAB_HIDE_NOW, WM_TAB_NARROW, WM_TAB_REFRESH,
-    WM_TAB_SWITCH_SITE, WM_TAB_TOGGLE_PIN, WM_TAB_WIDEN,
+    to_wide, TabBar, WM_TAB_BEGIN_DRAG, WM_TAB_BEGIN_REORDER, WM_TAB_CONTEXT_MENU, WM_TAB_HIDE_NOW,
+    WM_TAB_NARROW, WM_TAB_REFRESH, WM_TAB_SWITCH_SITE, WM_TAB_TOGGLE_PIN, WM_TAB_WIDEN,
 };
 use tray::{
     TrayIcon, ID_EXIT, ID_OPEN_CONFIG, ID_PAUSE, ID_PIN, ID_POS_CENTER, ID_POS_LEFT,
@@ -52,14 +53,16 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GetCursorPos, GetForegroundWindow, GetMessageW, GetWindowLongPtrW, KillTimer, PeekMessageW,
-    PostMessageW, PostQuitMessage, RegisterClassExW, SetWindowLongPtrW, SetTimer,
-    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WindowFromPoint, CREATESTRUCTW,
-    EVENT_SYSTEM_FOREGROUND, GWLP_USERDATA, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, PM_REMOVE,
-    SW_SHOWNORMAL, WH_KEYBOARD_LL, WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLOSE, WM_COMMAND, WM_CREATE,
-    WM_DESTROY, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONUP, WM_QUIT, WM_RBUTTONUP, WM_TIMER,
-    WNDCLASSEXW,
+    AppendMenuW, CallNextHookEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
+    DestroyWindow, DispatchMessageW, GetCursorPos, GetForegroundWindow, GetMessageW,
+    GetWindowLongPtrW, KillTimer, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW,
+    SetForegroundWindow, SetWindowLongPtrW, SetTimer, SetWindowsHookExW, TrackPopupMenu,
+    TranslateMessage, UnhookWindowsHookEx, WindowFromPoint, CREATESTRUCTW,
+    EVENT_SYSTEM_FOREGROUND, GWLP_USERDATA, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MF_GRAYED,
+    MF_SEPARATOR, MF_STRING, MSG, PM_REMOVE, SW_SHOWNORMAL, TPM_LEFTALIGN, TPM_RETURNCMD,
+    TPM_RIGHTBUTTON, TPM_TOPALIGN, WH_KEYBOARD_LL, WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLOSE,
+    WM_COMMAND, WM_CREATE, WM_DESTROY, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONUP, WM_NULL,
+    WM_QUIT, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW,
 };
 
 const TIMER_POLL: usize = 1;
@@ -155,6 +158,14 @@ struct ActiveDrag {
     last_w: i32,
 }
 
+#[derive(Clone, Copy)]
+struct TabReorderDrag {
+    current_idx: usize,
+    start_cursor_x: i32,
+    moved: bool,
+    changed: bool,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum PanelState {
     Hidden,
@@ -206,6 +217,8 @@ struct AppState {
     fg_hook: HWINEVENTHOOK,
     kb_hook: HHOOK,
     active_drag: Option<ActiveDrag>,
+    tab_reorder: Option<TabReorderDrag>,
+    modal_open: bool,
     external_resize_dirty: bool,
     last_tab_switch: Option<Instant>,
     hotkey_registered: bool,
@@ -248,6 +261,8 @@ impl AppState {
             fg_hook: null_mut(),
             kb_hook: null_mut(),
             active_drag: None,
+            tab_reorder: None,
+            modal_open: false,
             external_resize_dirty: false,
             last_tab_switch: None,
             hotkey_registered: false,
@@ -1226,7 +1241,296 @@ impl AppState {
         self.shown_at = None;
         self.cursor_entered_panel = false;
         self.active_drag = None;
+        self.tab_reorder = None;
+        if let Some(tb) = &mut self.tab_bar {
+            tb.set_dragging_site(None);
+        }
         self.external_resize_dirty = false;
+    }
+
+    fn move_site_item(&mut self, from: usize, to: usize) {
+        if from == to || from >= self.cfg.sites.len() || to >= self.cfg.sites.len() {
+            return;
+        }
+        let site = self.cfg.sites.remove(from);
+        self.cfg.sites.insert(to, site);
+
+        if from < self.site_hwnds.len() && to <= self.site_hwnds.len() {
+            let hwnd = self.site_hwnds.remove(from);
+            self.site_hwnds.insert(to, hwnd);
+        }
+        if from < self.site_snapshots.len() && to <= self.site_snapshots.len() {
+            let snap = self.site_snapshots.remove(from);
+            self.site_snapshots.insert(to, snap);
+        }
+        if from < self.site_urls.len() && to <= self.site_urls.len() {
+            let url = self.site_urls.remove(from);
+            self.site_urls.insert(to, url);
+        }
+
+        if self.active_site == from {
+            self.active_site = to;
+        } else if from < self.active_site && self.active_site <= to {
+            self.active_site -= 1;
+        } else if to <= self.active_site && self.active_site < from {
+            self.active_site += 1;
+        }
+    }
+
+    fn begin_tab_reorder(&mut self, idx: usize) {
+        if !matches!(
+            self.panel_state,
+            PanelState::Shown | PanelState::Switching { .. }
+        ) || self.modal_open
+            || idx >= self.cfg.sites.len()
+            || !is_left_mouse_down()
+        {
+            return;
+        }
+        let mut pt: POINT = unsafe { std::mem::zeroed() };
+        if unsafe { GetCursorPos(&mut pt) } == 0 {
+            return;
+        }
+        self.tab_reorder = Some(TabReorderDrag {
+            current_idx: idx,
+            start_cursor_x: pt.x,
+            moved: false,
+            changed: false,
+        });
+        self.away_since = None;
+    }
+
+    fn step_tab_reorder(&mut self) {
+        let Some(mut reorder) = self.tab_reorder else {
+            return;
+        };
+        if !is_left_mouse_down() {
+            self.tab_reorder = None;
+            if let Some(tb) = &mut self.tab_bar {
+                tb.set_dragging_site(None);
+            }
+            if !reorder.moved {
+                self.switch_site(reorder.current_idx, false);
+            } else if reorder.changed {
+                save_ini_sites(&self.cfg_path, &self.cfg.sites);
+            }
+            return;
+        }
+
+        let mut pt: POINT = unsafe { std::mem::zeroed() };
+        if unsafe { GetCursorPos(&mut pt) } == 0 {
+            return;
+        }
+
+        let thresh = ((6.0 * self.mon.dpi as f64) / 96.0).round().max(4.0) as i32;
+        if !reorder.moved && (pt.x - reorder.start_cursor_x).abs() >= thresh {
+            reorder.moved = true;
+            self.tab_reorder = Some(reorder);
+            if let Some(tb) = &mut self.tab_bar {
+                tb.set_dragging_site(Some(reorder.current_idx));
+            }
+        }
+
+        if reorder.moved && self.cfg.sites.len() > 1 {
+            let local_x = pt.x - self.geom.vis_x;
+            let target = self
+                .tab_bar
+                .as_ref()
+                .map(|tb| tb.reorder_target_index(reorder.current_idx, local_x))
+                .unwrap_or(reorder.current_idx);
+            if target != reorder.current_idx && target < self.cfg.sites.len() {
+                self.move_site_item(reorder.current_idx, target);
+                reorder.current_idx = target;
+                reorder.changed = true;
+                self.tab_reorder = Some(reorder);
+                if let Some(tb) = &mut self.tab_bar {
+                    tb.set_dragging_site(Some(target));
+                    tb.update_data(&self.cfg.sites, self.active_site, self.pinned, self.mon.dpi);
+                    tb.paint_now();
+                }
+            }
+        }
+    }
+
+    fn show_tabbar_context_menu(&mut self, site_idx: Option<usize>) {
+        if !matches!(self.panel_state, PanelState::Shown) || self.modal_open || self.spawning {
+            return;
+        }
+        let valid_site_idx = site_idx.filter(|&i| i < self.cfg.sites.len());
+        self.modal_open = true;
+        self.away_since = None;
+        self.uninstall_keyboard_hook();
+
+        let mut pt: POINT = unsafe { std::mem::zeroed() };
+        unsafe {
+            GetCursorPos(&mut pt);
+        }
+
+        let cmd = unsafe {
+            let menu = CreatePopupMenu();
+            if menu.is_null() {
+                self.modal_open = false;
+                self.sync_keyboard_hook();
+                return;
+            }
+            AppendMenuW(menu, MF_STRING, 1, to_wide("新增网址...").as_ptr());
+            if let Some(idx) = valid_site_idx {
+                let site = &self.cfg.sites[idx];
+                AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
+                AppendMenuW(
+                    menu,
+                    MF_STRING,
+                    2,
+                    to_wide(&format!("编辑「{}」...", site.name)).as_ptr(),
+                );
+                let del_flags = MF_STRING
+                    | if self.cfg.sites.len() <= 1 {
+                        MF_GRAYED
+                    } else {
+                        0
+                    };
+                AppendMenuW(
+                    menu,
+                    del_flags,
+                    3,
+                    to_wide(&format!("删除「{}」", site.name)).as_ptr(),
+                );
+            }
+
+            SetForegroundWindow(self.controller_hwnd);
+            let selected = TrackPopupMenu(
+                menu,
+                TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON | TPM_RETURNCMD,
+                pt.x,
+                pt.y,
+                0,
+                self.controller_hwnd,
+                null_mut(),
+            );
+            PostMessageW(self.controller_hwnd, WM_NULL, 0, 0);
+            DestroyMenu(menu);
+            selected
+        };
+
+        let anchor_x = pt.x - 40;
+        let anchor_y = self.mon.top + self.geom.tab_bar_h + 8;
+
+        match cmd {
+            1 => {
+                if let Some(res) =
+                    dialog::show_site_dialog("新增网址", "", "", anchor_x, anchor_y, self.mon.dpi)
+                {
+                    let new_idx = self.cfg.sites.len();
+                    self.cfg.sites.push(SiteEntry {
+                        name: res.name,
+                        url: res.url.clone(),
+                    });
+                    self.site_urls.push(res.url);
+                    self.site_hwnds.push(None);
+                    self.site_snapshots.push(None);
+                    save_ini_sites(&self.cfg_path, &self.cfg.sites);
+                    if let Some(tb) = &mut self.tab_bar {
+                        tb.update_data(
+                            &self.cfg.sites,
+                            self.active_site,
+                            self.pinned,
+                            self.mon.dpi,
+                        );
+                    }
+                    self.switch_site(new_idx, false);
+                }
+            }
+            2 => {
+                if let Some(idx) = valid_site_idx {
+                    let cur_name = self.cfg.sites[idx].name.clone();
+                    let cur_url = self.cfg.sites[idx].url.clone();
+                    if let Some(res) = dialog::show_site_dialog(
+                        "编辑网址",
+                        &cur_url,
+                        &cur_name,
+                        anchor_x,
+                        anchor_y,
+                        self.mon.dpi,
+                    ) {
+                        let url_changed = res.url != cur_url;
+                        self.cfg.sites[idx].name = res.name;
+                        self.cfg.sites[idx].url = res.url.clone();
+                        if idx < self.site_urls.len() {
+                            self.site_urls[idx] = res.url;
+                        }
+                        if url_changed {
+                            if let Some(old_h) = self.site_hwnds[idx].take() {
+                                close_edge_window(old_h);
+                            }
+                            self.site_snapshots[idx] = None;
+                        }
+                        save_ini_sites(&self.cfg_path, &self.cfg.sites);
+                        if let Some(tb) = &mut self.tab_bar {
+                            tb.update_data(
+                                &self.cfg.sites,
+                                self.active_site,
+                                self.pinned,
+                                self.mon.dpi,
+                            );
+                        }
+                        if url_changed && idx == self.active_site {
+                            if let Some(new_hwnd) = self.ensure_site_window(idx) {
+                                let insets = self.current_insets();
+                                show_edge_notopmost(new_hwnd, &self.geom, self.mon.top, insets, true);
+                                self.activate_and_focus(new_hwnd);
+                            } else {
+                                self.finish_hide_cleanup();
+                            }
+                        }
+                    }
+                }
+            }
+            3 => {
+                if let Some(idx) = valid_site_idx {
+                    if self.cfg.sites.len() > 1 {
+                        let deleting_active = idx == self.active_site;
+                        if let Some(h) = self.site_hwnds.remove(idx) {
+                            close_edge_window(h);
+                        }
+                        self.site_snapshots.remove(idx);
+                        self.site_urls.remove(idx);
+                        self.cfg.sites.remove(idx);
+
+                        if idx < self.active_site {
+                            self.active_site -= 1;
+                        } else if self.active_site >= self.cfg.sites.len() {
+                            self.active_site = self.cfg.sites.len() - 1;
+                        }
+                        save_ini_sites(&self.cfg_path, &self.cfg.sites);
+                        if let Some(tb) = &mut self.tab_bar {
+                            tb.update_data(
+                                &self.cfg.sites,
+                                self.active_site,
+                                self.pinned,
+                                self.mon.dpi,
+                            );
+                        }
+                        if deleting_active {
+                            if let Some(new_hwnd) = self.ensure_site_window(self.active_site) {
+                                let insets = self.current_insets();
+                                show_edge_notopmost(new_hwnd, &self.geom, self.mon.top, insets, true);
+                                self.activate_and_focus(new_hwnd);
+                            } else {
+                                self.finish_hide_cleanup();
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        self.modal_open = false;
+        self.away_since = None;
+        if let Some(tb) = &self.tab_bar {
+            tb.bring_to_top();
+        }
+        self.sync_keyboard_hook();
     }
 
     fn cycle_site(&mut self, forward: bool) {
@@ -1609,7 +1913,12 @@ impl AppState {
                     }
                 }
 
-                if self.pinned || self.active_drag.is_some() || is_left_mouse_down() {
+                if self.pinned
+                    || self.modal_open
+                    || self.active_drag.is_some()
+                    || self.tab_reorder.is_some()
+                    || is_left_mouse_down()
+                {
                     self.away_since = None;
                     return;
                 }
@@ -1826,6 +2135,15 @@ unsafe extern "system" fn controller_wnd_proc(
             state.begin_tab_drag(wparam as u8);
             0
         }
+        WM_TAB_BEGIN_REORDER => {
+            state.begin_tab_reorder(wparam);
+            0
+        }
+        WM_TAB_CONTEXT_MENU => {
+            let site_idx = if wparam == 0 { None } else { Some(wparam - 1) };
+            state.show_tabbar_context_menu(site_idx);
+            0
+        }
         WM_APP_CYCLE_SITE => {
             state.cycle_site(wparam != 0);
             0
@@ -1953,7 +2271,10 @@ fn main() {
         let mut msg: MSG = std::mem::zeroed();
         'main_loop: loop {
             let state_ref = &mut *state_ptr;
-            if state_ref.is_animating() || state_ref.active_drag.is_some() {
+            if state_ref.is_animating()
+                || state_ref.active_drag.is_some()
+                || state_ref.tab_reorder.is_some()
+            {
                 while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
                     if msg.message == WM_QUIT {
                         break 'main_loop;
@@ -1967,7 +2288,13 @@ fn main() {
                 if state_ref.active_drag.is_some() {
                     state_ref.step_drag();
                 }
-                if state_ref.is_animating() || state_ref.active_drag.is_some() {
+                if state_ref.tab_reorder.is_some() {
+                    state_ref.step_tab_reorder();
+                }
+                if state_ref.is_animating()
+                    || state_ref.active_drag.is_some()
+                    || state_ref.tab_reorder.is_some()
+                {
                     wait_vsync();
                 }
             } else {
