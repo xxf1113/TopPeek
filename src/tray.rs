@@ -1,4 +1,4 @@
-use crate::config::{format_pct_value, Config, HorizontalPos};
+use crate::config::{format_pct_value, Config, HorizontalPos, Theme};
 use crate::tabbar::to_wide;
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{HWND, POINT};
@@ -26,6 +26,7 @@ pub const ID_OPEN_CONFIG: usize = 1005;
 pub const ID_RELOAD_CONFIG: usize = 1006;
 pub const ID_EXIT: usize = 1007;
 pub const ID_EDIT_HOTZONE: usize = 1008;
+pub const ID_TOGGLE_THEME: usize = 1009;
 pub const ID_WIDTH_24: usize = 1010;
 pub const ID_WIDTH_35: usize = 1011;
 pub const ID_WIDTH_50: usize = 1012;
@@ -137,6 +138,16 @@ impl TrayIcon {
                 cfg.hot_zone_px
             );
             AppendMenuW(menu, MF_STRING, ID_EDIT_HOTZONE, to_wide(&hz_label).as_ptr());
+            AppendMenuW(
+                menu,
+                if cfg.theme == Theme::Light {
+                    MF_STRING | MF_CHECKED
+                } else {
+                    MF_STRING
+                },
+                ID_TOGGLE_THEME,
+                to_wide("浅色主题 (Win11 卡片风)").as_ptr(),
+            );
 
             append_width_pos_submenu(menu, cfg, width_pct);
 

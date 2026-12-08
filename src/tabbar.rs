@@ -1,25 +1,40 @@
 use crate::animator::SiteSnapshot;
-use crate::config::SiteEntry;
+use crate::config::{SiteEntry, Theme};
 use crate::monitor::PanelGeometry;
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMNCRP_DISABLED, DWMWCP_DONOTROUND, DWMWA_NCRENDERING_POLICY,
+    DWMWA_WINDOW_CORNER_PREFERENCE,
+};
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
     CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC,
-    InvalidateRect, LineTo, MoveToEx, ReleaseDC, RoundRect, SelectObject, SetBkMode,
-    SetTextColor, UpdateWindow, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
-    DEFAULT_PITCH, DT_CENTER, DT_SINGLELINE, DT_VCENTER, FF_SWISS, FW_MEDIUM, FW_NORMAL,
-    FW_SEMIBOLD, HDC, HFONT, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
+    InvalidateRect, LineTo, MoveToEx, ReleaseDC, SelectObject, SetBkMode, SetTextColor,
+    UpdateWindow, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH,
+    DT_CENTER, DT_END_ELLIPSIS, DT_SINGLELINE, DT_VCENTER, FF_SWISS, FW_NORMAL, FW_SEMIBOLD, HDC,
+    HFONT, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
+};
+use windows_sys::Win32::Graphics::GdiPlus::{
+    FillModeAlternate, GdipAddPathArc, GdipClosePathFigure, GdipCreateFromHDC, GdipCreatePath,
+    GdipCreatePen1, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics, GdipDeletePath,
+    GdipDeletePen, GdipDrawArc, GdipDrawLine, GdipDrawPath, GdipDrawPolygon, GdipFillPath,
+    GdipFillPolygon, GdipSetPenEndCap, GdipSetPenLineJoin, GdipSetPenStartCap, GdipSetSmoothingMode,
+    GpBrush, GpGraphics, GpPath, GpPen, GpSolidFill, LineCapRound, LineJoinRound, PointF,
+    SmoothingModeAntiAlias, UnitPixel,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows_sys::Win32::UI::Controls::{
+    TTF_SUBCLASS, TTM_ADDTOOLW, TTM_NEWTOOLRECTW, TTM_UPDATETIPTEXTW, TTS_ALWAYSTIP, TTS_NOPREFIX,
+    TTTOOLINFOW, WM_MOUSELEAVE,
+};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW, LoadCursorW,
-    PostMessageW, RegisterClassExW, SetCursor, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    CREATESTRUCTW, GWLP_USERDATA, HTCLIENT, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_SIZEALL,
+    PostMessageW, RegisterClassExW, SendMessageW, SetCursor, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, CREATESTRUCTW, GWLP_USERDATA, HTCLIENT, HWND_TOPMOST, IDC_ARROW, IDC_HAND,
     IDC_SIZEWE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
     SWP_SHOWWINDOW, SW_HIDE, WM_APP, WM_CREATE, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MOUSEMOVE, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSEXW,
@@ -36,17 +51,92 @@ pub const WM_TAB_BEGIN_DRAG: u32 = WM_APP + 27;
 pub const WM_TAB_BEGIN_REORDER: u32 = WM_APP + 28;
 pub const WM_TAB_CONTEXT_MENU: u32 = WM_APP + 29;
 
-const fn rgb(r: u8, g: u8, b: u8) -> u32 {
+const fn bgr(r: u8, g: u8, b: u8) -> u32 {
     (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
 }
 
-const COL_BG: u32 = rgb(24, 26, 31);
-const COL_BORDER: u32 = rgb(48, 54, 66);
-const COL_PILL_ACTIVE: u32 = rgb(37, 99, 235);
-const COL_PILL_HOVER: u32 = rgb(45, 51, 59);
-const COL_PIN_ACTIVE: u32 = rgb(217, 119, 6);
-const COL_TEXT_ACTIVE: u32 = rgb(248, 250, 252);
-const COL_TEXT_MUTED: u32 = rgb(156, 163, 175);
+const fn argb(a: u8, r: u8, g: u8, b: u8) -> u32 {
+    ((a as u32) << 24) | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32)
+}
+
+struct Palette {
+    bg_bgr: u32,
+    outer_border_bgr: u32,
+    bottom_divider_bgr: u32,
+    seg_bg_argb: u32,
+    tab_active_bg_argb: u32,
+    tab_active_border_argb: u32,
+    tab_active_shadow_argb: u32,
+    tab_hover_bg_argb: u32,
+    tab_drag_border_argb: u32,
+    tab_text_active_bgr: u32,
+    tab_text_inactive_bgr: u32,
+    icon_stroke_argb: u32,
+    icon_stroke_hover_argb: u32,
+    icon_hover_bg_argb: u32,
+    pin_active_bg_argb: u32,
+    pin_active_stroke_argb: u32,
+    close_hover_bg_argb: u32,
+    close_hover_stroke_argb: u32,
+    group_divider_argb: u32,
+    grip_idle_bgr: u32,
+    grip_hover_bgr: u32,
+}
+
+const LIGHT_PALETTE: Palette = Palette {
+    bg_bgr: bgr(0xF3, 0xF5, 0xF8),
+    outer_border_bgr: bgr(0xD8, 0xDE, 0xE6),
+    bottom_divider_bgr: bgr(0xE5, 0xE8, 0xEE),
+    seg_bg_argb: argb(0xFF, 0xE6, 0xE9, 0xEF),
+    tab_active_bg_argb: argb(0xFF, 0xFF, 0xFF, 0xFF),
+    tab_active_border_argb: argb(0xFF, 0xDC, 0xE1, 0xE8),
+    tab_active_shadow_argb: argb(0x16, 0x0F, 0x17, 0x2A),
+    tab_hover_bg_argb: argb(0xFF, 0xEC, 0xEF, 0xF4),
+    tab_drag_border_argb: argb(0xFF, 0x1A, 0x73, 0xE8),
+    tab_text_active_bgr: bgr(0x1F, 0x23, 0x28),
+    tab_text_inactive_bgr: bgr(0x5F, 0x63, 0x68),
+    icon_stroke_argb: argb(0xFF, 0x44, 0x47, 0x46),
+    icon_stroke_hover_argb: argb(0xFF, 0x1F, 0x23, 0x28),
+    icon_hover_bg_argb: argb(0xFF, 0xE4, 0xE8, 0xEE),
+    pin_active_bg_argb: argb(0xFF, 0xE8, 0xF0, 0xFE),
+    pin_active_stroke_argb: argb(0xFF, 0x1A, 0x73, 0xE8),
+    close_hover_bg_argb: argb(0xFF, 0xFD, 0xEC, 0xEC),
+    close_hover_stroke_argb: argb(0xFF, 0xD9, 0x30, 0x25),
+    group_divider_argb: argb(0xFF, 0xD5, 0xDA, 0xE2),
+    grip_idle_bgr: bgr(0xCB, 0xD2, 0xDC),
+    grip_hover_bgr: bgr(0x5F, 0x63, 0x68),
+};
+
+const DARK_PALETTE: Palette = Palette {
+    bg_bgr: bgr(0x18, 0x1A, 0x1F),
+    outer_border_bgr: bgr(0x30, 0x36, 0x42),
+    bottom_divider_bgr: bgr(0x2A, 0x2F, 0x3A),
+    seg_bg_argb: argb(0xFF, 0x21, 0x25, 0x2E),
+    tab_active_bg_argb: argb(0xFF, 0x2D, 0x33, 0x40),
+    tab_active_border_argb: argb(0xFF, 0x3E, 0x46, 0x56),
+    tab_active_shadow_argb: argb(0x30, 0x00, 0x00, 0x00),
+    tab_hover_bg_argb: argb(0xFF, 0x28, 0x2D, 0x38),
+    tab_drag_border_argb: argb(0xFF, 0x60, 0xA5, 0xFA),
+    tab_text_active_bgr: bgr(0xF8, 0xFA, 0xFC),
+    tab_text_inactive_bgr: bgr(0x9C, 0xA3, 0xAF),
+    icon_stroke_argb: argb(0xFF, 0xB0, 0xB7, 0xC3),
+    icon_stroke_hover_argb: argb(0xFF, 0xF8, 0xFA, 0xFC),
+    icon_hover_bg_argb: argb(0xFF, 0x2D, 0x33, 0x3B),
+    pin_active_bg_argb: argb(0xFF, 0x3B, 0x2F, 0x14),
+    pin_active_stroke_argb: argb(0xFF, 0xF5, 0x9E, 0x0B),
+    close_hover_bg_argb: argb(0xFF, 0x4B, 0x1D, 0x1D),
+    close_hover_stroke_argb: argb(0xFF, 0xF8, 0x71, 0x71),
+    group_divider_argb: argb(0xFF, 0x38, 0x40, 0x4F),
+    grip_idle_bgr: bgr(0x30, 0x36, 0x42),
+    grip_hover_bgr: bgr(0xF8, 0xFA, 0xFC),
+};
+
+fn palette_for(theme: Theme) -> &'static Palette {
+    match theme {
+        Theme::Light => &LIGHT_PALETTE,
+        Theme::Dark => &DARK_PALETTE,
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HitTarget {
@@ -69,13 +159,18 @@ struct ButtonRect {
 
 struct TabBarState {
     controller_hwnd: HWND,
+    tooltip_hwnd: HWND,
+    tooltip_registered: bool,
     sites: Vec<SiteEntry>,
     active_index: usize,
     pinned: bool,
+    theme: Theme,
     dpi: u32,
     hover: Option<HitTarget>,
     dragging_site: Option<usize>,
     tracking_leave: bool,
+    seg_rect: Option<RECT>,
+    divider_x: Option<i32>,
     buttons: Vec<ButtonRect>,
     width: i32,
     height: i32,
@@ -87,7 +182,12 @@ pub struct TabBar {
 }
 
 impl TabBar {
-    pub fn create(controller_hwnd: HWND, sites: &[SiteEntry], dpi: u32) -> Option<Self> {
+    pub fn create(
+        controller_hwnd: HWND,
+        sites: &[SiteEntry],
+        dpi: u32,
+        theme: Theme,
+    ) -> Option<Self> {
         unsafe {
             let hinst = GetModuleHandleW(null_mut());
             let class_name = to_wide("TopHoverPanelTabBar");
@@ -102,16 +202,21 @@ impl TabBar {
 
             let state = Box::new(TabBarState {
                 controller_hwnd,
+                tooltip_hwnd: null_mut(),
+                tooltip_registered: false,
                 sites: sites.to_vec(),
                 active_index: 0,
                 pinned: false,
+                theme,
                 dpi,
                 hover: None,
                 dragging_site: None,
                 tracking_leave: false,
+                seg_rect: None,
+                divider_x: None,
                 buttons: Vec::new(),
                 width: 600,
-                height: 36,
+                height: 40,
             });
             let state_ptr = Box::into_raw(state);
 
@@ -123,7 +228,7 @@ impl TabBar {
                 0,
                 -200,
                 600,
-                36,
+                40,
                 null_mut(),
                 null_mut(),
                 hinst,
@@ -133,6 +238,48 @@ impl TabBar {
             if hwnd.is_null() {
                 drop(Box::from_raw(state_ptr));
                 return None;
+            }
+
+            let nc_policy: i32 = DWMNCRP_DISABLED;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_NCRENDERING_POLICY as u32,
+                &nc_policy as *const i32 as *const _,
+                std::mem::size_of::<i32>() as u32,
+            );
+            let corner_pref: i32 = DWMWCP_DONOTROUND;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                &corner_pref as *const i32 as *const _,
+                std::mem::size_of::<i32>() as u32,
+            );
+
+            let tt = CreateWindowExW(
+                WS_EX_TOPMOST,
+                to_wide("tooltips_class32").as_ptr(),
+                null_mut(),
+                WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
+                0,
+                0,
+                0,
+                0,
+                hwnd,
+                null_mut(),
+                hinst,
+                null_mut(),
+            );
+            if !tt.is_null() {
+                SetWindowPos(
+                    tt,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+                (*state_ptr).tooltip_hwnd = tt;
             }
 
             Some(Self { hwnd, state_ptr })
@@ -149,6 +296,7 @@ impl TabBar {
         active_index: usize,
         pinned: bool,
         dpi: u32,
+        theme: Theme,
     ) {
         unsafe {
             let state = &mut *self.state_ptr;
@@ -156,7 +304,9 @@ impl TabBar {
             state.active_index = active_index;
             state.pinned = pinned;
             state.dpi = dpi;
+            state.theme = theme;
             recompute_layout(state);
+            sync_tooltips(self.hwnd, state);
             InvalidateRect(self.hwnd, null_mut(), 0);
         }
     }
@@ -176,6 +326,7 @@ impl TabBar {
             state.dpi = geom.dpi;
             if resized {
                 recompute_layout(state);
+                sync_tooltips(self.hwnd, state);
             }
 
             let y = visible_top_y;
@@ -221,6 +372,7 @@ impl TabBar {
             state.dpi = geom.dpi;
             if resized {
                 recompute_layout(state);
+                sync_tooltips(self.hwnd, state);
             }
 
             SetWindowPos(
@@ -254,6 +406,7 @@ impl TabBar {
             state.dpi = geom.dpi;
             if resized {
                 recompute_layout(state);
+                sync_tooltips(self.hwnd, state);
             }
 
             SetWindowPos(
@@ -359,6 +512,13 @@ impl TabBar {
 impl Drop for TabBar {
     fn drop(&mut self) {
         unsafe {
+            if !self.state_ptr.is_null() {
+                let tt = (*self.state_ptr).tooltip_hwnd;
+                if !tt.is_null() {
+                    DestroyWindow(tt);
+                    (*self.state_ptr).tooltip_hwnd = null_mut();
+                }
+            }
             if !self.hwnd.is_null() {
                 DestroyWindow(self.hwnd);
             }
@@ -393,75 +553,198 @@ fn scale(px: i32, dpi: u32) -> i32 {
     ((px as f64) * (dpi as f64 / 96.0)).round() as i32
 }
 
+fn estimate_tab_ideal_width(name: &str, dpi: u32) -> i32 {
+    let mut text_dip = 0i32;
+    for ch in name.chars() {
+        text_dip += if !ch.is_ascii() {
+            13
+        } else if ch.is_ascii_uppercase() || matches!(ch, 'w' | 'W' | 'm' | 'M') {
+            9
+        } else if matches!(ch, 'i' | 'l' | 't' | 'f' | 'r' | 'j' | 'I' | '1') {
+            5
+        } else {
+            7
+        };
+    }
+    scale((text_dip + 24).clamp(48, 136), dpi)
+}
+
 fn recompute_layout(state: &mut TabBarState) {
     state.buttons.clear();
+    state.seg_rect = None;
+    state.divider_x = None;
+
     let w = state.width.max(240);
-    let h = state.height.max(22);
+    let h = state.height.max(24);
     let dpi = state.dpi;
 
-    let handle_w = scale(8, dpi);
-    let margin = handle_w + scale(3, dpi);
-    let pad_y = scale(4, dpi).min((h - 14).max(2) / 2);
-    let gap = scale(4, dpi);
-    let small_gap = scale(2, dpi);
-    let top = pad_y;
-    let bottom = (h - pad_y).max(top + 12);
+    let margin = scale(10, dpi);
+    let btn_size = scale(28, dpi).min((h - scale(6, dpi)).max(scale(20, dpi)));
+    let btn_top = (h - btn_size) / 2;
+    let btn_bottom = btn_top + btn_size;
+    let icon_gap = scale(2, dpi);
+    let div_pad = scale(6, dpi);
 
-    // Compact right-side controls (ordered right to left)
-    let actions = [
-        (HitTarget::Hide, "\u{E711}".to_string(), scale(24, dpi), small_gap),
-        (HitTarget::Pin, "\u{E718}".to_string(), scale(24, dpi), small_gap),
-        (HitTarget::Refresh, "\u{E72C}".to_string(), scale(24, dpi), gap),
-        (HitTarget::Widen, "\u{E710}".to_string(), scale(24, dpi), small_gap),
-        (HitTarget::Narrow, "\u{E738}".to_string(), scale(24, dpi), gap),
-    ];
-
+    // Right group (Window controls): [Narrow] [Widen] [Hide]
+    // Group divider: 6px + 1px + 6px
+    // Left group (Page & Pin): [Refresh] [Pin]
     let mut right_edge = w - margin;
-    let mut right_buttons = Vec::new();
-    for (target, label, bw, trailing_gap) in actions {
-        let left = (right_edge - bw).max(margin);
-        right_buttons.push(ButtonRect {
+    let mut right_buttons: Vec<ButtonRect> = Vec::with_capacity(5);
+
+    let push_icon = |dst: &mut Vec<ButtonRect>, edge: &mut i32, target: HitTarget| {
+        let left = (*edge - btn_size).max(margin);
+        dst.push(ButtonRect {
             rect: RECT {
                 left,
-                top,
-                right: right_edge,
-                bottom,
+                top: btn_top,
+                right: *edge,
+                bottom: btn_bottom,
             },
-            label,
+            label: String::new(),
             target,
         });
-        right_edge = left - trailing_gap;
-    }
+        *edge = left;
+    };
 
-    // Reserve at least a small drag zone between tabs and right buttons when space permits
+    push_icon(&mut right_buttons, &mut right_edge, HitTarget::Hide);
+    right_edge -= icon_gap;
+    push_icon(&mut right_buttons, &mut right_edge, HitTarget::Widen);
+    right_edge -= icon_gap;
+    push_icon(&mut right_buttons, &mut right_edge, HitTarget::Narrow);
+
+    right_edge -= div_pad;
+    let div_x = right_edge - 1;
+    state.divider_x = Some(div_x);
+    right_edge = div_x - div_pad;
+
+    push_icon(&mut right_buttons, &mut right_edge, HitTarget::Pin);
+    right_edge -= icon_gap;
+    push_icon(&mut right_buttons, &mut right_edge, HitTarget::Refresh);
+
+    // Left segmented capsule for site switching
+    let seg_h = scale(28, dpi).min((h - scale(6, dpi)).max(scale(20, dpi)));
+    let seg_top = (h - seg_h) / 2;
+    let seg_bottom = seg_top + seg_h;
+    let seg_pad = scale(3, dpi);
+    let tab_top = seg_top + seg_pad;
+    let tab_bottom = (seg_bottom - seg_pad).max(tab_top + 12);
+    let tab_gap = scale(2, dpi);
+
     let site_count = state.sites.len();
-    let mut left_edge = margin;
-    let avail_for_tabs = (right_edge - left_edge - scale(8, dpi)).max(80);
+    let drag_reserve = scale(12, dpi);
+    let max_seg_right = (right_edge - drag_reserve).max(margin + scale(72, dpi));
+    let avail_inner = (max_seg_right - margin - seg_pad * 2).max(48);
+
     if site_count > 0 {
-        let total_gaps = gap * ((site_count as i32) - 1).max(0);
-        let max_per_tab = ((avail_for_tabs - total_gaps) / (site_count as i32)).max(scale(42, dpi));
+        let ideal_widths: Vec<i32> = state
+            .sites
+            .iter()
+            .map(|s| estimate_tab_ideal_width(&s.name, dpi))
+            .collect();
+        let total_gaps = tab_gap * ((site_count as i32) - 1).max(0);
+        let ideal_sum: i32 = ideal_widths.iter().sum::<i32>() + total_gaps;
+
+        let mut tab_x = margin + seg_pad;
+        let max_even_tab = ((avail_inner - total_gaps) / (site_count as i32)).max(scale(38, dpi));
+        let need_shrink = ideal_sum > avail_inner;
+
         for (idx, site) in state.sites.iter().enumerate() {
-            let chars = site.name.chars().count().clamp(2, 14) as i32;
-            let ideal_w = scale(chars * 8 + 18, dpi).clamp(scale(48, dpi), scale(110, dpi));
-            let tab_w = ideal_w.min(max_per_tab);
-            if left_edge + tab_w > right_edge - scale(2, dpi) {
+            let tab_w = if need_shrink {
+                ideal_widths[idx].min(max_even_tab)
+            } else {
+                ideal_widths[idx]
+            };
+            if tab_x + tab_w > max_seg_right - seg_pad && idx > 0 {
                 break;
             }
+            let clamped_w = tab_w.min((max_seg_right - seg_pad - tab_x).max(scale(36, dpi)));
             state.buttons.push(ButtonRect {
                 rect: RECT {
-                    left: left_edge,
-                    top,
-                    right: left_edge + tab_w,
-                    bottom,
+                    left: tab_x,
+                    top: tab_top,
+                    right: tab_x + clamped_w,
+                    bottom: tab_bottom,
                 },
                 label: site.name.clone(),
                 target: HitTarget::Site(idx),
             });
-            left_edge += tab_w + gap;
+            tab_x += clamped_w + tab_gap;
+        }
+
+        if let Some(last_tab) = state.buttons.last() {
+            state.seg_rect = Some(RECT {
+                left: margin,
+                top: seg_top,
+                right: last_tab.rect.right + seg_pad,
+                bottom: seg_bottom,
+            });
         }
     }
 
     state.buttons.extend(right_buttons.into_iter().rev());
+}
+
+unsafe fn sync_tooltips(owner: HWND, state: &mut TabBarState) {
+    if state.tooltip_hwnd.is_null() {
+        return;
+    }
+    let pin_tip = if state.pinned {
+        "取消置顶"
+    } else {
+        "置顶窗口"
+    };
+    let entries: [(usize, HitTarget, &str); 5] = [
+        (1, HitTarget::Refresh, "刷新 (F5)"),
+        (2, HitTarget::Pin, pin_tip),
+        (3, HitTarget::Narrow, "缩小宽度"),
+        (4, HitTarget::Widen, "增大宽度"),
+        (5, HitTarget::Hide, "收起面板"),
+    ];
+
+    for (uid, target, text) in entries {
+        let rect = state
+            .buttons
+            .iter()
+            .find(|b| b.target == target)
+            .map(|b| b.rect)
+            .unwrap_or(RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            });
+        let mut wide = to_wide(text);
+        let mut ti: TTTOOLINFOW = std::mem::zeroed();
+        ti.cbSize = std::mem::size_of::<TTTOOLINFOW>() as u32;
+        ti.uFlags = TTF_SUBCLASS;
+        ti.hwnd = owner;
+        ti.uId = uid;
+        ti.rect = rect;
+        ti.lpszText = wide.as_mut_ptr();
+
+        if !state.tooltip_registered {
+            SendMessageW(
+                state.tooltip_hwnd,
+                TTM_ADDTOOLW,
+                0,
+                &ti as *const TTTOOLINFOW as LPARAM,
+            );
+        } else {
+            SendMessageW(
+                state.tooltip_hwnd,
+                TTM_NEWTOOLRECTW,
+                0,
+                &ti as *const TTTOOLINFOW as LPARAM,
+            );
+            SendMessageW(
+                state.tooltip_hwnd,
+                TTM_UPDATETIPTEXTW,
+                0,
+                &ti as *const TTTOOLINFOW as LPARAM,
+            );
+        }
+    }
+    state.tooltip_registered = true;
 }
 
 unsafe extern "system" fn tabbar_wnd_proc(
@@ -489,7 +772,7 @@ unsafe extern "system" fn tabbar_wnd_proc(
             let cursor_id = match state.hover {
                 Some(HitTarget::ResizeLeft | HitTarget::ResizeRight) => IDC_SIZEWE,
                 Some(_) => IDC_HAND,
-                None => IDC_SIZEALL,
+                None => IDC_ARROW,
             };
             SetCursor(LoadCursorW(null_mut(), cursor_id));
             1
@@ -595,7 +878,7 @@ unsafe extern "system" fn tabbar_wnd_proc(
 }
 
 fn hit_test(state: &TabBarState, pt: POINT) -> Option<HitTarget> {
-    let handle_w = scale(8, state.dpi);
+    let handle_w = scale(6, state.dpi);
     if pt.x >= 0 && pt.x < handle_w {
         return Some(HitTarget::ResizeLeft);
     }
@@ -637,38 +920,206 @@ unsafe fn paint_tabbar(hwnd: HWND, state: &TabBarState) {
     EndPaint(hwnd, &ps);
 }
 
+unsafe fn create_round_path(x: f32, y: f32, w: f32, h: f32, radius: f32) -> *mut GpPath {
+    let mut path: *mut GpPath = null_mut();
+    GdipCreatePath(FillModeAlternate, &mut path);
+    if path.is_null() {
+        return null_mut();
+    }
+    let d = (radius * 2.0).clamp(1.0, w.min(h));
+    if d <= 1.0 {
+        return path;
+    }
+    GdipAddPathArc(path, x, y, d, d, 180.0, 90.0);
+    GdipAddPathArc(path, x + w - d, y, d, d, 270.0, 90.0);
+    GdipAddPathArc(path, x + w - d, y + h - d, d, d, 0.0, 90.0);
+    GdipAddPathArc(path, x, y + h - d, d, d, 90.0, 90.0);
+    GdipClosePathFigure(path);
+    path
+}
+
+unsafe fn gdip_round_rect(
+    g: *mut GpGraphics,
+    r: &RECT,
+    radius: f32,
+    fill_argb: Option<u32>,
+    border_argb: Option<u32>,
+) {
+    let w = (r.right - r.left) as f32;
+    let h = (r.bottom - r.top) as f32;
+    if w <= 1.0 || h <= 1.0 {
+        return;
+    }
+    let path = create_round_path(r.left as f32, r.top as f32, w, h, radius);
+    if path.is_null() {
+        return;
+    }
+    if let Some(col) = fill_argb {
+        let mut brush: *mut GpSolidFill = null_mut();
+        if GdipCreateSolidFill(col, &mut brush) == 0 && !brush.is_null() {
+            GdipFillPath(g, brush as *mut GpBrush, path);
+            GdipDeleteBrush(brush as *mut GpBrush);
+        }
+    }
+    if let Some(col) = border_argb {
+        let mut pen: *mut GpPen = null_mut();
+        if GdipCreatePen1(col, 1.0, UnitPixel, &mut pen) == 0 && !pen.is_null() {
+            GdipDrawPath(g, pen, path);
+            GdipDeletePen(pen);
+        }
+    }
+    GdipDeletePath(path);
+}
+
+unsafe fn gdip_create_round_pen(col: u32, width: f32) -> *mut GpPen {
+    let mut pen: *mut GpPen = null_mut();
+    if GdipCreatePen1(col, width, UnitPixel, &mut pen) == 0 && !pen.is_null() {
+        GdipSetPenStartCap(pen, LineCapRound);
+        GdipSetPenEndCap(pen, LineCapRound);
+        GdipSetPenLineJoin(pen, LineJoinRound);
+    }
+    pen
+}
+
+unsafe fn draw_vector_icon(
+    g: *mut GpGraphics,
+    target: HitTarget,
+    rect: &RECT,
+    stroke_col: u32,
+    pinned: bool,
+    dpi: u32,
+) {
+    let s = (dpi as f32) / 96.0;
+    let pw = (1.4 * s).max(1.2);
+    let cx = (rect.left + rect.right) as f32 * 0.5;
+    let cy = (rect.top + rect.bottom) as f32 * 0.5;
+
+    let pen = gdip_create_round_pen(stroke_col, pw);
+    if pen.is_null() {
+        return;
+    }
+
+    match target {
+        HitTarget::Refresh => {
+            let r = 4.6 * s;
+            GdipDrawArc(g, pen, cx - r, cy - r, r * 2.0, r * 2.0, -35.0, 290.0);
+            // Arrowhead at top-right arc endpoint (-35 deg)
+            let rad = (-35.0_f32).to_radians();
+            let ax = cx + r * rad.cos();
+            let ay = cy + r * rad.sin();
+            GdipDrawLine(g, pen, ax - 3.3 * s, ay - 0.1 * s, ax + 0.1 * s, ay + 0.2 * s);
+            GdipDrawLine(g, pen, ax - 0.2 * s, ay - 3.2 * s, ax + 0.1 * s, ay + 0.2 * s);
+        }
+        HitTarget::Pin => {
+            // Geometric 45-degree pushpin centered inside 14x14 DIP
+            let body: [PointF; 6] = [
+                PointF {
+                    X: cx + 1.2 * s,
+                    Y: cy - 5.2 * s,
+                },
+                PointF {
+                    X: cx + 5.2 * s,
+                    Y: cy - 1.2 * s,
+                },
+                PointF {
+                    X: cx + 2.4 * s,
+                    Y: cy + 0.3 * s,
+                },
+                PointF {
+                    X: cx + 1.6 * s,
+                    Y: cy + 3.2 * s,
+                },
+                PointF {
+                    X: cx - 3.2 * s,
+                    Y: cy - 1.6 * s,
+                },
+                PointF {
+                    X: cx - 0.3 * s,
+                    Y: cy - 2.4 * s,
+                },
+            ];
+            if pinned {
+                let mut brush: *mut GpSolidFill = null_mut();
+                if GdipCreateSolidFill(stroke_col, &mut brush) == 0 && !brush.is_null() {
+                    GdipFillPolygon(
+                        g,
+                        brush as *mut GpBrush,
+                        body.as_ptr(),
+                        body.len() as i32,
+                        FillModeAlternate,
+                    );
+                    GdipDeleteBrush(brush as *mut GpBrush);
+                }
+            }
+            GdipDrawPolygon(g, pen, body.as_ptr(), body.len() as i32);
+            // Needle extending from shoulder midpoint (-0.8, 0.8) down-left to (-4.9, 4.9)
+            GdipDrawLine(
+                g,
+                pen,
+                cx - 0.8 * s,
+                cy + 0.8 * s,
+                cx - 4.9 * s,
+                cy + 4.9 * s,
+            );
+        }
+        HitTarget::Narrow => {
+            let half = 4.6 * s;
+            GdipDrawLine(g, pen, cx - half, cy, cx + half, cy);
+        }
+        HitTarget::Widen => {
+            let half = 4.6 * s;
+            GdipDrawLine(g, pen, cx - half, cy, cx + half, cy);
+            GdipDrawLine(g, pen, cx, cy - half, cx, cy + half);
+        }
+        HitTarget::Hide => {
+            let half = 4.0 * s;
+            GdipDrawLine(g, pen, cx - half, cy - half, cx + half, cy + half);
+            GdipDrawLine(g, pen, cx + half, cy - half, cx - half, cy + half);
+        }
+        HitTarget::Site(_) | HitTarget::ResizeLeft | HitTarget::ResizeRight => {}
+    }
+
+    GdipDeletePen(pen);
+}
+
 unsafe fn paint_tabbar_into_dc(mem_dc: HDC, w: i32, h: i32, state: &TabBarState) {
+    let pal = palette_for(state.theme);
+
     let rc = RECT {
         left: 0,
         top: 0,
         right: w,
         bottom: h,
     };
-    let bg_brush = CreateSolidBrush(COL_BG);
+    let bg_brush = CreateSolidBrush(pal.bg_bgr);
     FillRect(mem_dc, &rc, bg_brush);
     DeleteObject(bg_brush);
 
-    // Subtle side/bottom border separating top bar from webpage below
-    let border_pen = CreatePen(PS_SOLID as i32, 1, COL_BORDER);
-    let old_pen = SelectObject(mem_dc, border_pen);
+    // Subtle 1px outer top/side outline matching DWMWA_BORDER_COLOR
+    let outer_pen = CreatePen(PS_SOLID as i32, 1, pal.outer_border_bgr);
+    let old_pen = SelectObject(mem_dc, outer_pen);
     MoveToEx(mem_dc, 0, h - 1, null_mut());
-    LineTo(mem_dc, w, h - 1);
-    MoveToEx(mem_dc, 0, 0, null_mut());
-    LineTo(mem_dc, 0, h);
-    MoveToEx(mem_dc, w - 1, 0, null_mut());
+    LineTo(mem_dc, 0, 0);
+    LineTo(mem_dc, w - 1, 0);
     LineTo(mem_dc, w - 1, h);
     SelectObject(mem_dc, old_pen);
-    DeleteObject(border_pen);
+    DeleteObject(outer_pen);
 
-    let font = create_ui_font(state.dpi, false);
-    let font_bold = create_ui_font(state.dpi, true);
-    let icon_font = create_icon_font(state.dpi);
-    SetBkMode(mem_dc, TRANSPARENT as i32);
+    // Bottom 1px divider line separating top bar from webpage below (#E5E8EE)
+    let div_pen = CreatePen(PS_SOLID as i32, 1, pal.bottom_divider_bgr);
+    let old_div_pen = SelectObject(mem_dc, div_pen);
+    MoveToEx(mem_dc, 1, h - 1, null_mut());
+    LineTo(mem_dc, w - 1, h - 1);
+    SelectObject(mem_dc, old_div_pen);
+    DeleteObject(div_pen);
 
-    let radius = scale(9, state.dpi);
-
+    // Edge resize affordances on left/right borders
     let draw_grip = |cx: i32, active: bool| {
-        let col = if active { COL_TEXT_ACTIVE } else { COL_BORDER };
+        let col = if active {
+            pal.grip_hover_bgr
+        } else {
+            pal.grip_idle_bgr
+        };
         let grip_pen = CreatePen(PS_SOLID as i32, scale(2, state.dpi).max(1), col);
         let op = SelectObject(mem_dc, grip_pen);
         let gy1 = h / 2 - scale(5, state.dpi);
@@ -678,128 +1129,200 @@ unsafe fn paint_tabbar_into_dc(mem_dc: HDC, w: i32, h: i32, state: &TabBarState)
         SelectObject(mem_dc, op);
         DeleteObject(grip_pen);
     };
-    let left_active = state.hover == Some(HitTarget::ResizeLeft);
-    let right_active = state.hover == Some(HitTarget::ResizeRight);
-    draw_grip(scale(4, state.dpi), left_active);
-    draw_grip(w - scale(5, state.dpi), right_active);
+    draw_grip(scale(4, state.dpi), state.hover == Some(HitTarget::ResizeLeft));
+    draw_grip(
+        w - scale(5, state.dpi),
+        state.hover == Some(HitTarget::ResizeRight),
+    );
 
-    for btn in &state.buttons {
-        let is_active_site = btn.target == HitTarget::Site(state.active_index);
-        let is_active_pin = btn.target == HitTarget::Pin && state.pinned;
-        let is_hovered = state.hover == Some(btn.target);
-        let is_dragging_site =
-            matches!(btn.target, HitTarget::Site(idx) if state.dragging_site == Some(idx));
+    // Anti-aliased GDI+ shapes & vector icons
+    let mut g: *mut GpGraphics = null_mut();
+    if GdipCreateFromHDC(mem_dc, &mut g) == 0 && !g.is_null() {
+        GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
 
-        let fill_color = if is_active_site {
-            Some(COL_PILL_ACTIVE)
-        } else if is_active_pin {
-            Some(COL_PIN_ACTIVE)
-        } else if is_hovered || is_dragging_site {
-            Some(COL_PILL_HOVER)
-        } else {
-            None
-        };
-
-        if let Some(col) = fill_color {
-            let border_col = if is_dragging_site {
-                COL_TEXT_ACTIVE
-            } else {
-                col
-            };
-            let brush = CreateSolidBrush(col);
-            let pen = CreatePen(PS_SOLID as i32, 1, border_col);
-            let ob = SelectObject(mem_dc, brush);
-            let op = SelectObject(mem_dc, pen);
-            RoundRect(
-                mem_dc,
-                btn.rect.left,
-                btn.rect.top,
-                btn.rect.right,
-                btn.rect.bottom,
-                radius,
-                radius,
-            );
-            SelectObject(mem_dc, op);
-            SelectObject(mem_dc, ob);
-            DeleteObject(pen);
-            DeleteObject(brush);
+        // 1. Segmented Control outer capsule (#E6E9EF, radius 8px)
+        if let Some(seg) = &state.seg_rect {
+            let seg_r = (8.0 * (state.dpi as f32) / 96.0).max(4.0);
+            gdip_round_rect(g, seg, seg_r, Some(pal.seg_bg_argb), None);
         }
 
-        let active_text = is_active_site || is_active_pin || is_hovered || is_dragging_site;
-        SetTextColor(
-            mem_dc,
-            if active_text {
-                COL_TEXT_ACTIVE
-            } else {
-                COL_TEXT_MUTED
-            },
-        );
-        let old_font = SelectObject(
-            mem_dc,
-            if !matches!(btn.target, HitTarget::Site(_)) {
-                icon_font
-            } else if is_active_site {
-                font_bold
-            } else {
-                font
-            },
-        );
-        let mut text_rect = btn.rect;
-        let label_text: &str = if btn.target == HitTarget::Pin {
-            if state.pinned {
-                "\u{E840}"
-            } else {
-                "\u{E718}"
+        // 2. Site tabs + Right icon buttons
+        let tab_r = (6.0 * (state.dpi as f32) / 96.0).max(3.0);
+        let btn_r = (6.0 * (state.dpi as f32) / 96.0).max(3.0);
+
+        for btn in &state.buttons {
+            let is_hovered = state.hover == Some(btn.target);
+            match btn.target {
+                HitTarget::Site(idx) => {
+                    let is_active = idx == state.active_index;
+                    let is_dragging = state.dragging_site == Some(idx);
+                    if is_active {
+                        let shadow_rc = RECT {
+                            left: btn.rect.left,
+                            top: btn.rect.top + 1,
+                            right: btn.rect.right,
+                            bottom: btn.rect.bottom + 1,
+                        };
+                        gdip_round_rect(
+                            g,
+                            &shadow_rc,
+                            tab_r,
+                            Some(pal.tab_active_shadow_argb),
+                            None,
+                        );
+                        gdip_round_rect(
+                            g,
+                            &btn.rect,
+                            tab_r,
+                            Some(pal.tab_active_bg_argb),
+                            Some(if is_dragging {
+                                pal.tab_drag_border_argb
+                            } else {
+                                pal.tab_active_border_argb
+                            }),
+                        );
+                    } else if is_hovered || is_dragging {
+                        gdip_round_rect(
+                            g,
+                            &btn.rect,
+                            tab_r,
+                            Some(pal.tab_hover_bg_argb),
+                            if is_dragging {
+                                Some(pal.tab_drag_border_argb)
+                            } else {
+                                None
+                            },
+                        );
+                    }
+                }
+                HitTarget::Pin => {
+                    let bg = if state.pinned {
+                        Some(pal.pin_active_bg_argb)
+                    } else if is_hovered {
+                        Some(pal.icon_hover_bg_argb)
+                    } else {
+                        None
+                    };
+                    if bg.is_some() {
+                        gdip_round_rect(g, &btn.rect, btn_r, bg, None);
+                    }
+                    let stroke = if state.pinned {
+                        pal.pin_active_stroke_argb
+                    } else if is_hovered {
+                        pal.icon_stroke_hover_argb
+                    } else {
+                        pal.icon_stroke_argb
+                    };
+                    draw_vector_icon(g, HitTarget::Pin, &btn.rect, stroke, state.pinned, state.dpi);
+                }
+                HitTarget::Hide => {
+                    if is_hovered {
+                        gdip_round_rect(
+                            g,
+                            &btn.rect,
+                            btn_r,
+                            Some(pal.close_hover_bg_argb),
+                            None,
+                        );
+                    }
+                    let stroke = if is_hovered {
+                        pal.close_hover_stroke_argb
+                    } else {
+                        pal.icon_stroke_argb
+                    };
+                    draw_vector_icon(g, HitTarget::Hide, &btn.rect, stroke, false, state.dpi);
+                }
+                HitTarget::Refresh | HitTarget::Narrow | HitTarget::Widen => {
+                    if is_hovered {
+                        gdip_round_rect(
+                            g,
+                            &btn.rect,
+                            btn_r,
+                            Some(pal.icon_hover_bg_argb),
+                            None,
+                        );
+                    }
+                    let stroke = if is_hovered {
+                        pal.icon_stroke_hover_argb
+                    } else {
+                        pal.icon_stroke_argb
+                    };
+                    draw_vector_icon(g, btn.target, &btn.rect, stroke, false, state.dpi);
+                }
+                HitTarget::ResizeLeft | HitTarget::ResizeRight => {}
             }
-        } else {
-            &btn.label
-        };
-        let mut wide = to_wide(label_text);
-        DrawTextW(
-            mem_dc,
-            wide.as_mut_ptr(),
-            -1,
-            &mut text_rect,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-        );
-        SelectObject(mem_dc, old_font);
+        }
+
+        // 3. Group vertical separator (1px x 14px)
+        if let Some(dx) = state.divider_x {
+            let div_h = scale(14, state.dpi);
+            let dy1 = (h - div_h) as f32 * 0.5;
+            let dy2 = dy1 + div_h as f32;
+            let mut sep_pen: *mut GpPen = null_mut();
+            if GdipCreatePen1(pal.group_divider_argb, 1.0, UnitPixel, &mut sep_pen) == 0
+                && !sep_pen.is_null()
+            {
+                GdipDrawLine(g, sep_pen, dx as f32 + 0.5, dy1, dx as f32 + 0.5, dy2);
+                GdipDeletePen(sep_pen);
+            }
+        }
+
+        GdipDeleteGraphics(g);
+    }
+
+    // Crisp ClearType tab labels rendered via GDI after GDI+ flush
+    let font = create_tab_font(state.dpi, false);
+    let font_bold = create_tab_font(state.dpi, true);
+    SetBkMode(mem_dc, TRANSPARENT as i32);
+
+    for btn in &state.buttons {
+        if let HitTarget::Site(idx) = btn.target {
+            let is_active = idx == state.active_index;
+            let is_hovered = state.hover == Some(btn.target);
+            SetTextColor(
+                mem_dc,
+                if is_active || is_hovered {
+                    pal.tab_text_active_bgr
+                } else {
+                    pal.tab_text_inactive_bgr
+                },
+            );
+            let old_font = SelectObject(mem_dc, if is_active { font_bold } else { font });
+            let mut text_rect = RECT {
+                left: btn.rect.left + scale(4, state.dpi),
+                top: btn.rect.top,
+                right: btn.rect.right - scale(4, state.dpi),
+                bottom: btn.rect.bottom,
+            };
+            let mut wide = to_wide(&btn.label);
+            DrawTextW(
+                mem_dc,
+                wide.as_mut_ptr(),
+                -1,
+                &mut text_rect,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+            SelectObject(mem_dc, old_font);
+        }
     }
 
     DeleteObject(font);
     DeleteObject(font_bold);
-    DeleteObject(icon_font);
 }
 
-unsafe fn create_ui_font(dpi: u32, bold: bool) -> HFONT {
-    let height = -scale(12, dpi);
-    let face = to_wide("Microsoft YaHei UI");
+unsafe fn create_tab_font(dpi: u32, bold: bool) -> HFONT {
+    let height = -scale(13, dpi);
+    let face = to_wide("Segoe UI Variable Text");
     CreateFontW(
         height,
         0,
         0,
         0,
-        if bold { FW_SEMIBOLD as i32 } else { FW_MEDIUM as i32 },
-        0,
-        0,
-        0,
-        DEFAULT_CHARSET as u32,
-        OUT_DEFAULT_PRECIS as u32,
-        CLIP_DEFAULT_PRECIS as u32,
-        CLEARTYPE_QUALITY as u32,
-        (DEFAULT_PITCH | FF_SWISS) as u32,
-        face.as_ptr(),
-    )
-}
-
-unsafe fn create_icon_font(dpi: u32) -> HFONT {
-    let height = -scale(11, dpi);
-    let face = to_wide("Segoe Fluent Icons");
-    CreateFontW(
-        height,
-        0,
-        0,
-        0,
-        FW_NORMAL as i32,
+        if bold {
+            FW_SEMIBOLD as i32
+        } else {
+            FW_NORMAL as i32
+        },
         0,
         0,
         0,

@@ -12,16 +12,16 @@ mod tray;
 
 use animator::{capture_screen_rect, wake_threshold, AnimProxy, SiteSnapshot};
 use config::{
-    config_path, format_dimension, format_horizontal_pos, format_pct_value, load_or_create_config,
-    normalize_hot_zone, save_ini_sites, update_ini_key, Config, Dimension, HorizontalPos,
-    SiteEntry,
+    config_path, format_dimension, format_horizontal_pos, format_pct_value, format_theme,
+    load_or_create_config, normalize_hot_zone, save_ini_sites, update_ini_key, Config, Dimension,
+    HorizontalPos, SiteEntry, Theme,
 };
 use edge::{
-    activate_edge_window, close_edge_window, find_edge_exe, hide_edge_window, is_owned_by_edge,
-    is_valid_window, is_window_above, is_window_showing, measure_frame_insets,
-    move_panel_pair_fast, position_edge_window, read_edge_visible_rect, refresh_edge_window,
-    resize_edge_no_zorder, set_edge_topmost, show_edge_notopmost, spawn_and_capture_app_window,
-    wait_vsync, FrameInsets,
+    activate_edge_window, apply_edge_window_theme, close_edge_window, find_edge_exe,
+    hide_edge_window, is_owned_by_edge, is_valid_window, is_window_above, is_window_showing,
+    measure_frame_insets, move_panel_pair_fast, position_edge_window, read_edge_visible_rect,
+    refresh_edge_window, resize_edge_no_zorder, set_edge_topmost, show_edge_notopmost,
+    spawn_and_capture_app_window, wait_vsync, FrameInsets,
 };
 use monitor::{
     compute_geometry, ease_out_cubic, ease_out_expo, is_fullscreen_active, is_in_hot_zone,
@@ -38,14 +38,21 @@ use tabbar::{
 use tray::{
     append_width_pos_submenu, TrayIcon, ID_EDIT_HOTZONE, ID_EXIT, ID_OPEN_CONFIG, ID_PAUSE,
     ID_PIN, ID_POS_CENTER, ID_POS_LEFT, ID_POS_RIGHT, ID_REFRESH, ID_RELOAD_CONFIG, ID_SITE_BASE,
-    ID_TOGGLE, ID_WIDTH_100, ID_WIDTH_24, ID_WIDTH_35, ID_WIDTH_50, ID_WIDTH_75, WM_APP_TRAY,
+    ID_TOGGLE, ID_TOGGLE_THEME, ID_WIDTH_100, ID_WIDTH_24, ID_WIDTH_35, ID_WIDTH_50, ID_WIDTH_75,
+    WM_APP_TRAY,
 };
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM,
 };
+use windows_sys::Win32::Graphics::GdiPlus::{
+    GdiplusShutdown, GdiplusStartup, GdiplusStartupInput,
+};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+use windows_sys::Win32::UI::Controls::{
+    InitCommonControlsEx, ICC_WIN95_CLASSES, INITCOMMONCONTROLSEX,
+};
 use windows_sys::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
@@ -380,7 +387,15 @@ impl AppState {
         let insets = self.current_insets();
         let init_w = self.geom.vis_w + insets.left + insets.right;
         let init_h = self.geom.web_h + insets.top + self.geom.titlebar_crop_px + insets.bottom;
-        let captured = spawn_and_capture_app_window(&exe, &url, &profile, init_w, init_h, &already);
+        let captured = spawn_and_capture_app_window(
+            &exe,
+            &url,
+            &profile,
+            init_w,
+            init_h,
+            &already,
+            self.cfg.theme,
+        );
         self.spawning = false;
 
         if let Some(hwnd) = captured {
@@ -424,7 +439,13 @@ impl AppState {
         let proxy_hwnd = self.anim_proxy.as_ref().map(|p| p.hwnd());
         if let Some(proxy_h) = proxy_hwnd {
             if let Some(tb) = &mut self.tab_bar {
-                tb.update_data(&self.cfg.sites, self.active_site, self.pinned, self.mon.dpi);
+                tb.update_data(
+                    &self.cfg.sites,
+                    self.active_site,
+                    self.pinned,
+                    self.mon.dpi,
+                    self.cfg.theme,
+                );
                 tb.position_behind(proxy_h, &self.geom, self.mon.top);
             }
         }
@@ -513,7 +534,7 @@ impl AppState {
 
         if self.cfg.anim_duration_ms == 0 {
             if let Some(tb) = &mut self.tab_bar {
-                tb.update_data(&self.cfg.sites, idx, self.pinned, self.mon.dpi);
+                tb.update_data(&self.cfg.sites, idx, self.pinned, self.mon.dpi, self.cfg.theme);
                 tb.position(&self.geom, self.mon.top, true);
             }
             let tb_hwnd = self.visible_tabbar_hwnd();
@@ -587,7 +608,7 @@ impl AppState {
 
         if !reversing {
             if let Some(tb) = &mut self.tab_bar {
-                tb.update_data(&self.cfg.sites, idx, self.pinned, self.mon.dpi);
+                tb.update_data(&self.cfg.sites, idx, self.pinned, self.mon.dpi, self.cfg.theme);
                 tb.position(&self.geom, start_y, true);
             }
             let tb_hwnd = self.visible_tabbar_hwnd();
@@ -1014,7 +1035,13 @@ impl AppState {
     fn apply_layout_live(&mut self) {
         self.refresh_monitor_geometry();
         if let Some(tb) = &mut self.tab_bar {
-            tb.update_data(&self.cfg.sites, self.active_site, self.pinned, self.mon.dpi);
+            tb.update_data(
+                &self.cfg.sites,
+                self.active_site,
+                self.pinned,
+                self.mon.dpi,
+                self.cfg.theme,
+            );
         }
         if matches!(self.panel_state, PanelState::Shown) {
             if let Some(tb) = &mut self.tab_bar {
@@ -1347,7 +1374,13 @@ impl AppState {
                 self.tab_reorder = Some(reorder);
                 if let Some(tb) = &mut self.tab_bar {
                     tb.set_dragging_site(Some(target));
-                    tb.update_data(&self.cfg.sites, self.active_site, self.pinned, self.mon.dpi);
+                    tb.update_data(
+                        &self.cfg.sites,
+                        self.active_site,
+                        self.pinned,
+                        self.mon.dpi,
+                        self.cfg.theme,
+                    );
                     tb.paint_now();
                 }
             }
@@ -1422,9 +1455,15 @@ impl AppState {
 
         match cmd as usize {
             1 => {
-                if let Some(res) =
-                    dialog::show_site_dialog("新增网址", "", "", anchor_x, anchor_y, self.mon.dpi)
-                {
+                if let Some(res) = dialog::show_site_dialog(
+                    "新增网址",
+                    "",
+                    "",
+                    anchor_x,
+                    anchor_y,
+                    self.mon.dpi,
+                    self.cfg.theme,
+                ) {
                     let new_idx = self.cfg.sites.len();
                     self.cfg.sites.push(SiteEntry {
                         name: res.name,
@@ -1440,6 +1479,7 @@ impl AppState {
                             self.active_site,
                             self.pinned,
                             self.mon.dpi,
+                            self.cfg.theme,
                         );
                     }
                     self.switch_site(new_idx, false);
@@ -1456,6 +1496,7 @@ impl AppState {
                         anchor_x,
                         anchor_y,
                         self.mon.dpi,
+                        self.cfg.theme,
                     ) {
                         let url_changed = res.url != cur_url;
                         self.cfg.sites[idx].name = res.name;
@@ -1476,6 +1517,7 @@ impl AppState {
                                 self.active_site,
                                 self.pinned,
                                 self.mon.dpi,
+                                self.cfg.theme,
                             );
                         }
                         if url_changed && idx == self.active_site {
@@ -1513,6 +1555,7 @@ impl AppState {
                                 self.active_site,
                                 self.pinned,
                                 self.mon.dpi,
+                                self.cfg.theme,
                             );
                         }
                         if deleting_active {
@@ -1645,7 +1688,7 @@ impl AppState {
             PanelState::Shown | PanelState::Showing { .. } | PanelState::Switching { .. }
         ) {
             if let Some(tb) = &mut self.tab_bar {
-                tb.update_data(&self.cfg.sites, idx, self.pinned, self.mon.dpi);
+                tb.update_data(&self.cfg.sites, idx, self.pinned, self.mon.dpi, self.cfg.theme);
                 if was_shown {
                     tb.paint_now();
                 }
@@ -1725,7 +1768,7 @@ impl AppState {
                     };
                 } else {
                     if let Some(tb) = &mut self.tab_bar {
-                        tb.update_data(&self.cfg.sites, idx, self.pinned, self.mon.dpi);
+                        tb.update_data(&self.cfg.sites, idx, self.pinned, self.mon.dpi, self.cfg.theme);
                         tb.position(&self.geom, self.mon.top, true);
                         tb.bring_to_top();
                     }
@@ -1755,7 +1798,7 @@ impl AppState {
             }
         } else {
             if let Some(tb) = &mut self.tab_bar {
-                tb.update_data(&self.cfg.sites, idx, self.pinned, self.mon.dpi);
+                tb.update_data(&self.cfg.sites, idx, self.pinned, self.mon.dpi, self.cfg.theme);
             }
             if show_if_hidden {
                 self.start_slide_in(true);
@@ -1778,7 +1821,13 @@ impl AppState {
         self.pinned = !self.pinned;
         self.away_since = None;
         if let Some(tb) = &mut self.tab_bar {
-            tb.update_data(&self.cfg.sites, self.active_site, self.pinned, self.mon.dpi);
+            tb.update_data(
+                &self.cfg.sites,
+                self.active_site,
+                self.pinned,
+                self.mon.dpi,
+                self.cfg.theme,
+            );
         }
         if matches!(self.panel_state, PanelState::Shown) {
             if let Some(edge_hwnd) = self
@@ -1794,6 +1843,38 @@ impl AppState {
                     tb.bring_to_top();
                 }
             }
+        }
+    }
+
+    fn toggle_theme(&mut self) {
+        self.cfg.theme = match self.cfg.theme {
+            Theme::Light => Theme::Dark,
+            Theme::Dark => Theme::Light,
+        };
+        update_ini_key(
+            &self.cfg_path,
+            "Appearance",
+            "Theme",
+            format_theme(self.cfg.theme),
+        );
+        if let Some(proxy) = &mut self.anim_proxy {
+            proxy.set_theme(self.cfg.theme);
+        }
+        for slot in &mut self.site_snapshots {
+            *slot = None;
+        }
+        for hwnd in self.site_hwnds.iter().flatten().copied() {
+            apply_edge_window_theme(hwnd, self.cfg.theme);
+        }
+        if let Some(tb) = &mut self.tab_bar {
+            tb.update_data(
+                &self.cfg.sites,
+                self.active_site,
+                self.pinned,
+                self.mon.dpi,
+                self.cfg.theme,
+            );
+            tb.paint_now();
         }
     }
 
@@ -1833,8 +1914,20 @@ impl AppState {
         self.refresh_monitor_geometry();
         self.register_configured_hotkey();
 
+        if let Some(proxy) = &mut self.anim_proxy {
+            proxy.set_theme(self.cfg.theme);
+        }
+        for hwnd in self.site_hwnds.iter().flatten().copied() {
+            apply_edge_window_theme(hwnd, self.cfg.theme);
+        }
         if let Some(tb) = &mut self.tab_bar {
-            tb.update_data(&self.cfg.sites, self.active_site, self.pinned, self.mon.dpi);
+            tb.update_data(
+                &self.cfg.sites,
+                self.active_site,
+                self.pinned,
+                self.mon.dpi,
+                self.cfg.theme,
+            );
         }
 
         if matches!(self.panel_state, PanelState::Shown) {
@@ -2140,6 +2233,7 @@ unsafe extern "system" fn controller_wnd_proc(
                     state.hot_since = None;
                 }
                 ID_EDIT_HOTZONE => state.open_hotzone_editor(),
+                ID_TOGGLE_THEME => state.toggle_theme(),
                 ID_OPEN_CONFIG => state.open_config_in_editor(),
                 ID_RELOAD_CONFIG => state.reload_config(),
                 ID_WIDTH_24 => state.set_width_pct(24, true),
@@ -2176,7 +2270,13 @@ unsafe extern "system" fn controller_wnd_proc(
         WM_TAB_HIDE_NOW => {
             state.pinned = false;
             if let Some(tb) = &mut state.tab_bar {
-                tb.update_data(&state.cfg.sites, state.active_site, false, state.mon.dpi);
+                tb.update_data(
+                    &state.cfg.sites,
+                    state.active_site,
+                    false,
+                    state.mon.dpi,
+                    state.cfg.theme,
+                );
             }
             state.start_slide_out();
             0
@@ -2255,6 +2355,21 @@ fn main() {
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
+        let icc = INITCOMMONCONTROLSEX {
+            dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
+            dwICC: ICC_WIN95_CLASSES,
+        };
+        InitCommonControlsEx(&icc);
+
+        let mut gdip_token: usize = 0;
+        let gdip_input = GdiplusStartupInput {
+            GdiplusVersion: 1,
+            DebugEventCallback: 0,
+            SuppressBackgroundThread: 0,
+            SuppressExternalCodecs: 0,
+        };
+        GdiplusStartup(&mut gdip_token, &gdip_input, null_mut());
+
         let mutex_name = to_wide("Local\\TopHoverPanel_SingleInstance_v1");
         let mutex = CreateMutexW(null_mut(), 0, mutex_name.as_ptr());
         if !mutex.is_null() && GetLastError() == ERROR_ALREADY_EXISTS {
@@ -2306,10 +2421,24 @@ fn main() {
             let state_ref = &mut *state_ptr;
             state_ref.tray = TrayIcon::create(hwnd);
             state_ref.anim_proxy = AnimProxy::create();
-            state_ref.tab_bar = TabBar::create(hwnd, &state_ref.cfg.sites, state_ref.mon.dpi);
+            if let Some(proxy) = &mut state_ref.anim_proxy {
+                proxy.set_theme(state_ref.cfg.theme);
+            }
+            state_ref.tab_bar = TabBar::create(
+                hwnd,
+                &state_ref.cfg.sites,
+                state_ref.mon.dpi,
+                state_ref.cfg.theme,
+            );
             if let Some(tb) = &mut state_ref.tab_bar {
                 TABBAR_HWND.store(tb.hwnd() as isize, Ordering::Relaxed);
-                tb.update_data(&state_ref.cfg.sites, 0, false, state_ref.mon.dpi);
+                tb.update_data(
+                    &state_ref.cfg.sites,
+                    0,
+                    false,
+                    state_ref.mon.dpi,
+                    state_ref.cfg.theme,
+                );
             }
             state_ref.register_configured_hotkey();
             state_ref.fg_hook = SetWinEventHook(
@@ -2368,6 +2497,9 @@ fn main() {
         }
 
         drop(Box::from_raw(state_ptr));
+        if gdip_token != 0 {
+            GdiplusShutdown(gdip_token);
+        }
         if !mutex.is_null() {
             CloseHandle(mutex);
         }

@@ -1,4 +1,4 @@
-use crate::config::AnimStyle;
+use crate::config::{AnimStyle, Theme};
 use crate::monitor::{ease_out_cubic, ease_out_expo, PanelGeometry};
 use crate::tabbar::to_wide;
 use std::ptr::null_mut;
@@ -23,7 +23,15 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
-const COL_BG: u32 = 24 | (26 << 8) | (31 << 16);
+const COL_BG_LIGHT: u32 = 243 | (245 << 8) | (248 << 16);
+const COL_BG_DARK: u32 = 24 | (26 << 8) | (31 << 16);
+
+fn theme_bg_color(theme: Theme) -> u32 {
+    match theme {
+        Theme::Light => COL_BG_LIGHT,
+        Theme::Dark => COL_BG_DARK,
+    }
+}
 
 pub struct SiteSnapshot {
     bmp: HBITMAP,
@@ -98,6 +106,7 @@ struct ProxyPaintState {
     tab_w: i32,
     tab_h: i32,
     style: AnimStyle,
+    bg_col: u32,
 }
 
 pub struct AnimProxy {
@@ -129,6 +138,7 @@ impl AnimProxy {
                 tab_w: 0,
                 tab_h: 0,
                 style: AnimStyle::Pop,
+                bg_col: COL_BG_LIGHT,
             });
             let state_ptr = Box::into_raw(state);
 
@@ -200,6 +210,14 @@ impl AnimProxy {
 
     pub fn is_active(&self) -> bool {
         self.active
+    }
+
+    pub fn set_theme(&mut self, theme: Theme) {
+        if !self.state_ptr.is_null() {
+            unsafe {
+                (*self.state_ptr).bg_col = theme_bg_color(theme);
+            }
+        }
     }
 
     pub fn bring_to_top(&self) {
@@ -425,7 +443,7 @@ unsafe extern "system" fn proxy_wnd_proc(
             let bmp = CreateCompatibleBitmap(hdc, w, h);
             let old_bmp = SelectObject(mem_dc, bmp);
 
-            let brush = CreateSolidBrush(COL_BG);
+            let brush = CreateSolidBrush(state.bg_col);
             FillRect(mem_dc, &rc, brush);
             DeleteObject(brush);
 

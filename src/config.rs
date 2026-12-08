@@ -34,6 +34,12 @@ pub enum AnimStyle {
     Reveal,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Theme {
+    Light,
+    Dark,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HotkeySpec {
     pub modifiers: u32,
@@ -49,6 +55,7 @@ pub struct Config {
     pub pos_x: HorizontalPos,
     pub titlebar_crop_dip: i32,
     pub tab_bar_height_dip: i32,
+    pub theme: Theme,
     pub sites: Vec<SiteEntry>,
     pub hot_zone_px: i32,
     pub hot_zone_start_pct: f32,
@@ -79,7 +86,11 @@ PosX=Right
 ; Edge App 顶部标题栏裁剪高度（逻辑像素 DIP，自动按显示器 DPI 缩放；设为 0 则保留标题栏）
 TitleBarCropDip=36
 ; 顶部极简站点切换条高度（逻辑像素 DIP；设为 0 隐藏切换条）
-TabBarHeightDip=36
+TabBarHeightDip=40
+
+[Appearance]
+; 界面主题：light（Win11 浅色原生卡片风，默认）/ dark（深色风）
+Theme=light
 
 [Sites]
 ; 站点列表，格式：序号=显示名称|网址（切换时保持各自页面状态，复用 Edge 登录态）
@@ -130,7 +141,8 @@ impl Default for Config {
             width: Dimension::Percent(24.0),
             pos_x: HorizontalPos::Right,
             titlebar_crop_dip: 36,
-            tab_bar_height_dip: 36,
+            tab_bar_height_dip: 40,
+            theme: Theme::Light,
             sites: vec![
                 SiteEntry {
                     name: "Muse".to_string(),
@@ -324,6 +336,14 @@ pub fn parse_ini(content: &str) -> Config {
                 "edgeprofile" => cfg.edge_profile = val.to_string(),
                 _ => {}
             },
+            "appearance" => match key.to_ascii_lowercase().as_str() {
+                "theme" => match val.trim().to_ascii_lowercase().as_str() {
+                    "light" => cfg.theme = Theme::Light,
+                    "dark" => cfg.theme = Theme::Dark,
+                    _ => {}
+                },
+                _ => {}
+            },
             _ => {}
         }
     }
@@ -394,6 +414,13 @@ pub fn format_dimension(dim: Dimension) -> String {
             }
         }
         Dimension::Pixels(px) => px.to_string(),
+    }
+}
+
+pub fn format_theme(theme: Theme) -> &'static str {
+    match theme {
+        Theme::Light => "light",
+        Theme::Dark => "dark",
     }
 }
 
@@ -780,7 +807,8 @@ mod tests {
         assert_eq!(cfg.width, Dimension::Percent(24.0));
         assert_eq!(cfg.pos_x, HorizontalPos::Right);
         assert_eq!(cfg.titlebar_crop_dip, 36);
-        assert_eq!(cfg.tab_bar_height_dip, 36);
+        assert_eq!(cfg.tab_bar_height_dip, 40);
+        assert_eq!(cfg.theme, Theme::Light);
         assert_eq!(cfg.hot_zone_px, 2);
         assert_eq!(cfg.hot_zone_start_pct, 75.0);
         assert_eq!(cfg.hot_zone_end_pct, 100.0);
@@ -942,5 +970,14 @@ mod tests {
         assert_eq!(cfg.hot_zone_start_pct, 62.5);
         assert_eq!(cfg.hot_zone_end_pct, 90.0);
         assert_eq!(cfg.hot_zone_px, 8);
+    }
+
+    #[test]
+    fn parses_appearance_theme() {
+        assert_eq!(parse_ini("[Appearance]\nTheme=light\n").theme, Theme::Light);
+        assert_eq!(parse_ini("[appearance]\ntheme = DARK\n").theme, Theme::Dark);
+        assert_eq!(parse_ini("[Appearance]\nTheme=unknown\n").theme, Theme::Light);
+        assert_eq!(format_theme(Theme::Light), "light");
+        assert_eq!(format_theme(Theme::Dark), "dark");
     }
 }

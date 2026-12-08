@@ -7,13 +7,12 @@ A lightweight Windows 11 top-hover web panel written in pure Rust + native Win32
 ## Features
 
 - **Native Edge Login State Reuse**: Hosts real Microsoft Edge `--app` windows directly so all sessions, cookies, and extensions are shared seamlessly with your everyday Edge browser.
-- **Borderless Portrait Card**: Defaults to a tall, compact vertical card (`24%` width × `72%` height, anchored top-right) with an opaque top control bar seamlessly covering Edge's native titlebar.
+- **Borderless Portrait Card**: Defaults to a tall, compact vertical card (`24%` width × `72%` height, anchored top-right) styled with Windows 11 rounded corners, `1px` `#D8DEE6` border, and a seamless `#F3F5F8` light top control bar (dark theme optional via `[Appearance] Theme = dark`).
 - **Ultra-Lightweight Footprint**: Pure Rust Win32 message loop + 50ms lightweight polling — no Electron, Tauri, or extra WebView2 host overhead (~0% idle CPU).
 - **Minimalist Top Switcher Bar**:
-  - Instant switching across **Muse / ChatGPT / Gemini** (plus `Tab` / `Shift+Tab` cycling when the panel is open and focused, or while hovering the top bar).
-  - Drag site tabs horizontally to reorder them, or right-click the top bar / any tab to add, edit, or delete URLs (all changes save automatically to `config.ini`).
+  - Segmented pill switcher across **Muse / ChatGPT / Gemini** (`Tab` / `Shift+Tab` cycling supported), draggable tabs to reorder, and right-click menu to add/edit/delete URLs, adjust the trigger zone, or pick width/position presets.
   - Drag the empty bar space to reposition horizontally, and drag the left/right grips or window borders to resize freely (persisted automatically to `config.ini`).
-  - Compact action buttons for narrow (`−`), widen (`+`), refresh (`↻`), pin, and hide (`×`).
+  - Anti-aliased GDI+ vector icons grouped cleanly into Page/Pin (`↻`, Pin) and Window controls (`−`, `+`, `×`) with native Win32 tooltips.
 - **Anti-Misclick & Fullscreen Avoidance**: Triggers only on the rightmost quarter (`75%`–`100%`) of the top screen edge after a 200ms hover, slides smoothly at monitor refresh rate via DWM VSync, automatically focuses the webpage's main input box on reveal/switch, and pauses when a fullscreen game or video is active.
 - **Visual Trigger Zone Editor**: Right-click the top switcher bar or the tray icon and choose **Adjust Trigger Zone...** (`调节触发区域...`) to interactively drag the horizontal trigger range (`HotZoneStartPct`–`HotZoneEndPct`), adjust trigger thickness (`HotZonePx` via mouse wheel or `−`/`+`), or pick presets (`右上 1/4`, `右上 1/2`, `顶部居中`, `整条顶部`, `跟随面板`) directly on the top screen edge (persisted automatically to `config.ini`).
 - **System Tray & Global Hotkey**: Toggle visibility anytime with `Ctrl+Alt+Space`, switch sites, pin, pause triggers, choose width/position presets, or edit and hot-reload `config.ini` from the tray menu.
@@ -33,7 +32,8 @@ A lightweight Windows 11 top-hover web panel written in pure Rust + native Win32
 | `Panel` | `Width` | `24%` | Panel width (`Full`, percentage like `24%`, or pixels; min `16%` / `360px`; saved automatically on resize) |
 | `Panel` | `PosX` | `Right` | Horizontal position when width < `Full`: `Right`, `Center`, `Left`, or percentage (e.g., `70%`); updated on drag |
 | `Panel` | `TitleBarCropDip` | `36` | Edge App titlebar vertical crop offset in DIPs (DPI-scaled; `0` keeps the native titlebar) |
-| `Panel` | `TabBarHeightDip` | `36` | Top switcher bar height in DIPs (matches `TitleBarCropDip` by default; `0` hides the bar) |
+| `Panel` | `TabBarHeightDip` | `40` | Top switcher bar height in DIPs (`40` matches the Win11 light bar; `0` hides the bar) |
+| `Appearance` | `Theme` | `light` | UI theme: `light` (Win11 light native card, default) or `dark` |
 | `Sites` | `1`, `2`, ... | Muse / ChatGPT / Gemini | Site list in `Name\|URL` format; each site preserves its own live page state |
 | `Trigger` | `HotZonePx` | `2` | Top edge trigger band height in physical pixels (visual editor or `1`–`50`) |
 | `Trigger` | `HotZoneStartPct` | `75` | Horizontal start percentage of top trigger zone (`75`–`100` = rightmost quarter; adjustable visually) |

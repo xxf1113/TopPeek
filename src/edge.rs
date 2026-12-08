@@ -1,3 +1,4 @@
+use crate::config::Theme;
 use crate::monitor::PanelGeometry;
 use std::collections::HashSet;
 use std::os::windows::process::CommandExt;
@@ -7,8 +8,9 @@ use std::thread;
 use std::time::Duration;
 use windows_sys::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, MAX_PATH, RECT};
 use windows_sys::Win32::Graphics::Dwm::{
-    DwmFlush, DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_CLOAKED,
-    DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_TRANSITIONS_FORCEDISABLED,
+    DwmFlush, DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWCP_ROUND, DWMWA_BORDER_COLOR,
+    DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_TRANSITIONS_FORCEDISABLED,
+    DWMWA_WINDOW_CORNER_PREFERENCE,
 };
 use windows_sys::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -151,6 +153,7 @@ pub fn spawn_and_capture_app_window(
     initial_w: i32,
     initial_h: i32,
     already_managed: &[HWND],
+    theme: Theme,
 ) -> Option<HWND> {
     let before = snapshot_edge_windows();
     let managed_ids: HashSet<isize> = already_managed.iter().map(|&h| h as isize).collect();
@@ -216,7 +219,7 @@ pub fn spawn_and_capture_app_window(
                     continue;
                 }
             }
-            prepare_panel_window(hwnd);
+            prepare_panel_window(hwnd, theme);
             return Some(hwnd);
         }
     }
@@ -224,7 +227,34 @@ pub fn spawn_and_capture_app_window(
     None
 }
 
-pub fn prepare_panel_window(hwnd: HWND) {
+pub fn apply_edge_window_theme(hwnd: HWND, theme: Theme) {
+    if !is_valid_window(hwnd) {
+        return;
+    }
+    unsafe {
+        let corner_pref: i32 = DWMWCP_ROUND;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+            &corner_pref as *const i32 as *const _,
+            std::mem::size_of::<i32>() as u32,
+        );
+        // DWMWA_BORDER_COLOR uses Win32 COLORREF (0x00BBGGRR):
+        // Light: #D8DEE6 -> 0x00E6DED8, Dark: #303642 -> 0x00423630
+        let border_color: u32 = match theme {
+            Theme::Light => 0x00E6_DED8,
+            Theme::Dark => 0x0042_3630,
+        };
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR as u32,
+            &border_color as *const u32 as *const _,
+            std::mem::size_of::<u32>() as u32,
+        );
+    }
+}
+
+pub fn prepare_panel_window(hwnd: HWND, theme: Theme) {
     unsafe {
         if IsIconic(hwnd) != 0 || IsZoomed(hwnd) != 0 {
             ShowWindow(hwnd, SW_RESTORE);
@@ -237,6 +267,7 @@ pub fn prepare_panel_window(hwnd: HWND) {
             &disable as *const u32 as *const _,
             std::mem::size_of::<u32>() as u32,
         );
+        apply_edge_window_theme(hwnd, theme);
 
         ShowWindow(hwnd, SW_HIDE);
 

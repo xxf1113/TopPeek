@@ -264,8 +264,8 @@ mod tests {
 
         assert_eq!(g100.titlebar_crop_px, 36);
         assert_eq!(g150.titlebar_crop_px, 54);
-        assert_eq!(g100.tab_bar_h, 36);
-        assert_eq!(g150.tab_bar_h, 54);
+        assert_eq!(g100.tab_bar_h, 40);
+        assert_eq!(g150.tab_bar_h, 60);
         assert_eq!(g100.width_pct, 24);
         assert_eq!(g100.vis_w, 614);
         assert_eq!(g100.vis_x, 2560 - 614);

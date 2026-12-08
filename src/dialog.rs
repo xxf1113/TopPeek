@@ -1,10 +1,13 @@
-use crate::config::{infer_site_name, normalize_site_url};
+use crate::config::{infer_site_name, normalize_site_url, Theme};
 use crate::focus::force_foreground_window;
 use crate::monitor::primary_monitor;
 use crate::tabbar::to_wide;
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
+use windows_sys::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMWCP_ROUND, DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DWMWA_WINDOW_CORNER_PREFERENCE,
+};
 use windows_sys::Win32::Graphics::Gdi::{
     CreateFontW, CreateSolidBrush, DeleteObject, InvalidateRect, SetBkColor, SetTextColor,
     CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, FF_SWISS, FW_MEDIUM,
@@ -33,11 +36,17 @@ const fn rgb(r: u8, g: u8, b: u8) -> u32 {
     (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
 }
 
-const COL_BG: u32 = rgb(24, 26, 31);
-const COL_INPUT_BG: u32 = rgb(36, 40, 48);
-const COL_TEXT: u32 = rgb(248, 250, 252);
-const COL_MUTED: u32 = rgb(168, 176, 190);
-const COL_ERROR: u32 = rgb(248, 113, 113);
+const COL_LIGHT_BG: u32 = rgb(243, 245, 248);
+const COL_LIGHT_INPUT_BG: u32 = rgb(255, 255, 255);
+const COL_LIGHT_TEXT: u32 = rgb(31, 35, 40);
+const COL_LIGHT_MUTED: u32 = rgb(95, 99, 104);
+const COL_LIGHT_ERROR: u32 = rgb(217, 48, 37);
+
+const COL_DARK_BG: u32 = rgb(24, 26, 31);
+const COL_DARK_INPUT_BG: u32 = rgb(36, 40, 48);
+const COL_DARK_TEXT: u32 = rgb(248, 250, 252);
+const COL_DARK_MUTED: u32 = rgb(168, 176, 190);
+const COL_DARK_ERROR: u32 = rgb(248, 113, 113);
 
 const ID_URL_EDIT: isize = 201;
 const ID_NAME_EDIT: isize = 202;
@@ -46,6 +55,11 @@ struct DialogState {
     url_edit: HWND,
     name_edit: HWND,
     err_label: HWND,
+    bg_col: u32,
+    input_bg_col: u32,
+    text_col: u32,
+    muted_col: u32,
+    error_col: u32,
     bg_brush: HBRUSH,
     input_brush: HBRUSH,
     done: bool,
@@ -63,8 +77,31 @@ pub fn show_site_dialog(
     anchor_x: i32,
     anchor_y: i32,
     dpi: u32,
+    theme: Theme,
 ) -> Option<SiteDialogResult> {
     unsafe {
+        let (bg_col, input_bg_col, text_col, muted_col, error_col, border_bgr, dark_mode) =
+            match theme {
+                Theme::Light => (
+                    COL_LIGHT_BG,
+                    COL_LIGHT_INPUT_BG,
+                    COL_LIGHT_TEXT,
+                    COL_LIGHT_MUTED,
+                    COL_LIGHT_ERROR,
+                    0x00E6_DED8u32,
+                    0i32,
+                ),
+                Theme::Dark => (
+                    COL_DARK_BG,
+                    COL_DARK_INPUT_BG,
+                    COL_DARK_TEXT,
+                    COL_DARK_MUTED,
+                    COL_DARK_ERROR,
+                    0x0042_3630u32,
+                    1i32,
+                ),
+            };
+
         let hinst = GetModuleHandleW(null_mut());
         let class_name = to_wide("TopHoverPanelSiteDialog");
 
@@ -73,7 +110,7 @@ pub fn show_site_dialog(
         wc.lpfnWndProc = Some(site_dialog_proc);
         wc.hInstance = hinst;
         wc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
-        wc.hbrBackground = CreateSolidBrush(COL_BG);
+        wc.hbrBackground = CreateSolidBrush(bg_col);
         wc.lpszClassName = class_name.as_ptr();
         RegisterClassExW(&wc);
 
@@ -83,12 +120,17 @@ pub fn show_site_dialog(
         let x = anchor_x.clamp(mon.work_left + 8, (mon.work_right - win_w - 8).max(mon.work_left));
         let y = anchor_y.clamp(mon.work_top + 8, (mon.work_bottom - win_h - 8).max(mon.work_top));
 
-        let bg_brush = CreateSolidBrush(COL_BG);
-        let input_brush = CreateSolidBrush(COL_INPUT_BG);
+        let bg_brush = CreateSolidBrush(bg_col);
+        let input_brush = CreateSolidBrush(input_bg_col);
         let state = Box::new(DialogState {
             url_edit: null_mut(),
             name_edit: null_mut(),
             err_label: null_mut(),
+            bg_col,
+            input_bg_col,
+            text_col,
+            muted_col,
+            error_col,
             bg_brush,
             input_brush,
             done: false,
@@ -118,12 +160,24 @@ pub fn show_site_dialog(
             return None;
         }
 
-        let dark: i32 = 1;
         let _ = DwmSetWindowAttribute(
             dlg,
             DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
-            &dark as *const i32 as *const _,
+            &dark_mode as *const i32 as *const _,
             std::mem::size_of::<i32>() as u32,
+        );
+        let corner_pref: i32 = DWMWCP_ROUND;
+        let _ = DwmSetWindowAttribute(
+            dlg,
+            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+            &corner_pref as *const i32 as *const _,
+            std::mem::size_of::<i32>() as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            dlg,
+            DWMWA_BORDER_COLOR as u32,
+            &border_bgr as *const u32 as *const _,
+            std::mem::size_of::<u32>() as u32,
         );
 
         let font = create_dialog_font(dpi);
@@ -322,21 +376,21 @@ unsafe extern "system" fn site_dialog_proc(
         WM_CTLCOLORSTATIC => {
             let hdc = wparam as HDC;
             let ctrl = lparam as HWND;
-            SetBkColor(hdc, COL_BG);
+            SetBkColor(hdc, state.bg_col);
             SetTextColor(
                 hdc,
                 if ctrl == state.err_label {
-                    COL_ERROR
+                    state.error_col
                 } else {
-                    COL_MUTED
+                    state.muted_col
                 },
             );
             state.bg_brush as LRESULT
         }
         WM_CTLCOLOREDIT => {
             let hdc = wparam as HDC;
-            SetBkColor(hdc, COL_INPUT_BG);
-            SetTextColor(hdc, COL_TEXT);
+            SetBkColor(hdc, state.input_bg_col);
+            SetTextColor(hdc, state.text_col);
             state.input_brush as LRESULT
         }
         WM_COMMAND => {
