@@ -22,6 +22,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -82,25 +84,69 @@ jobs:
           }
           $sums | Set-Content -Path "dist\SHA256SUMS.txt" -Encoding UTF8
 
-          $notes = @"
-          ## TopPeek $tag
+          $changelogBlock = ""
+          if (Test-Path "CHANGELOG.md") {
+            $changelogRaw = Get-Content -Path "CHANGELOG.md" -Raw -Encoding UTF8
+            $escapedTag = [regex]::Escape($tag)
+            $m = [regex]::Match($changelogRaw, "(?ms)^##\s+$escapedTag\s*\r?\n(.*?)(?=\r?\n##\s+|\z)")
+            if ($m.Success) {
+              $changelogBlock = $m.Groups[1].Value.Trim()
+            }
+          }
+
+          $prevPref = $ErrorActionPreference
+          $ErrorActionPreference = 'Continue'
+          $prevTag = (git describe --tags --abbrev=0 "$tag^" 2>$null | Select-Object -First 1)
+          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($prevTag)) {
+            $prevTag = ""
+          } else {
+            $prevTag = $prevTag.Trim()
+          }
+
+          if ([string]::IsNullOrWhiteSpace($changelogBlock)) {
+            if (-not [string]::IsNullOrWhiteSpace($prevTag)) {
+              $commits = git log "$prevTag..HEAD" --pretty=format:"- %s (%h)" 2>$null
+            } else {
+              $commits = git log -n 10 --pretty=format:"- %s (%h)" 2>$null
+            }
+            if ($LASTEXITCODE -eq 0 -and $commits) {
+              $filtered = @($commits | Where-Object { $_ -notmatch '^- Bump version to ' })
+              if ($filtered.Count -eq 0) { $filtered = @($commits) }
+              $changelogBlock = ($filtered -join "`n").Trim()
+            }
+          }
+          $ErrorActionPreference = $prevPref
+
+          if ([string]::IsNullOrWhiteSpace($changelogBlock)) {
+            $changelogBlock = "- 维护更新与问题修复"
+          }
+          if (-not [string]::IsNullOrWhiteSpace($prevTag)) {
+            $changelogBlock += "`n- **完整变更记录**：https://github.com/${{ github.repository }}/compare/$prevTag...$tag"
+          }
+
+          $notes = @'
+          ## TopPeek __TAG__
 
           轻量级 Windows 11 顶部悬停网页面板（Rust 原生 Win32 单文件 `< 1 MB`，静态链接 CRT，开箱即用）。
+
+          ### 更新内容
+          __CHANGELOG__
 
           ### 主要特性
           - **零空白快照替身弹出动画**：默认启用 `C2 (Pop)` 微缩放 + 短位移 + 淡入动画，配合不透明替身背后提前唤醒机制消除弹出空白与 DWM 外阴影，支持在 `config.ini` 中配置 `AnimStyle = Pop | Slide | Reveal`。
           - **真实复用 Edge 登录态**：直接托管本机 Microsoft Edge `--app` 窗口，共享登录态、Cookie 与扩展，无需重新登录。
-          - **极简顶部切换条**：统一 `Segoe Fluent Icons` 图标尺寸，支持按住标签拖动调整顺序、右键顶部栏新增/编辑/删除网址，以及无闪烁拖拽移动位置与左右边缘自由调节宽窄（自动保存至 ``config.ini``），聚焦时严格锁住切换条置顶不闪烁。
-          - **弹出即聚焦 & 快捷键切换**：展开或切换站点时自动前置并聚焦网页主输入栏（Muse / ChatGPT / Gemini），展开且聚焦或悬停顶部栏时支持 ``Tab`` / ``Shift+Tab`` 循环切换标签页，支持 ``Ctrl+Alt+Space`` 全局显隐与全屏避让。
+          - **极简顶部切换条**：统一 `Segoe Fluent Icons` 图标尺寸，支持按住标签拖动调整顺序、右键顶部栏新增/编辑/删除网址，以及无闪烁拖拽移动位置与左右边缘自由调节宽窄（自动保存至 `config.ini`），聚焦时严格锁住切换条置顶不闪烁。
+          - **弹出即聚焦 & 快捷键切换**：展开或切换站点时自动前置并聚焦网页主输入栏（Muse / ChatGPT / Gemini），展开且聚焦或悬停顶部栏时支持 `Tab` / `Shift+Tab` 循环切换标签页，支持 `Ctrl+Alt+Space` 全局显隐与全屏避让。
           - **双语文档**：提供英文主 `README.md` 与中文说明 `README.zh-CN.md`。
 
-          > **提示**：首次双击运行 ``TopHoverPanel.exe`` 时会自动在同目录生成默认 ``config.ini``，可直接按需修改或通过托盘菜单「重新加载配置」热更新。
+          > **提示**：首次双击运行 `TopHoverPanel.exe` 时会自动在同目录生成默认 `config.ini`，可直接按需修改或通过托盘菜单「重新加载配置」热更新。
 
           ### 下载说明
-          - ``$zipName``：包含 ``TopHoverPanel.exe`` 与 ``README.md`` 的压缩包
-          - ``TopHoverPanel.exe``：单文件便携版（Windows x64）
-          - ``SHA256SUMS.txt``：文件 SHA-256 校验值
-          "@
+          - `__ZIP_NAME__`：包含 `TopHoverPanel.exe` 与 `README.md` 的压缩包
+          - `TopHoverPanel.exe`：单文件便携版（Windows x64）
+          - `SHA256SUMS.txt`：文件 SHA-256 校验值
+          '@
+          $notes = $notes.Replace('__TAG__', $tag).Replace('__ZIP_NAME__', $zipName).Replace('__CHANGELOG__', $changelogBlock)
           $notes | Set-Content -Path "dist\RELEASE_NOTES.md" -Encoding UTF8
 
       - name: Create or update GitHub Release
