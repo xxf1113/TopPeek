@@ -41,7 +41,7 @@ A lightweight Windows 11 top-hover web panel written in pure Rust + native Win32
 | `Trigger` | `ShowDelayMs` | `200` | Hover dwell delay before sliding in (ms) |
 | `Trigger` | `HideDelayMs` | `300` | Leave delay before sliding out (ms) |
 | `Trigger` | `AnimDurationMs` | `220` | Slide/pop animation duration via DWM VSync (ms; `0` disables animation) |
-| `Trigger` | `AnimStyle` | `Pop` | Animation style: `Pop` (micro-scale + short slide + fade, default), `Slide` (top slide + fade), or `Reveal` (top-down curtain) |
+| `Trigger` | `AnimStyle` | `Pop` | Animation style: `Pop` (20 DIP slide and fade, default), `Slide` (24 DIP slide and fade), or `Reveal` (top-down curtain) |
 | `Trigger` | `BottomTolerancePx` | `8` | Bottom tolerance margin (physical pixels) to prevent accidental hide on edge graze |
 | `Behavior` | `PauseOnFullscreen` | `1` | Pause hot-zone trigger when a fullscreen app/game is active (`1`/`0`) |
 | `Behavior` | `ToggleHotkey` | `Ctrl+Alt+Space` | Global toggle hotkey (`Ctrl+Alt+Space` or `^!Space`) |

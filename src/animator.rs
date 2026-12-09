@@ -1,37 +1,28 @@
-use crate::config::{AnimStyle, Theme};
-use crate::monitor::{ease_out_cubic, ease_out_expo, PanelGeometry};
+use crate::config::AnimStyle;
+use crate::monitor::{ease_out_cubic, PanelGeometry};
 use crate::tabbar::to_wide;
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMNCRP_DISABLED, DWMWCP_DONOTROUND, DWMWA_BORDER_COLOR,
-    DWMWA_NCRENDERING_POLICY, DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DwmSetWindowAttribute, DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_NCRENDERING_POLICY,
+    DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateSolidBrush, DeleteDC,
-    DeleteObject, EndPaint, FillRect, GetDC, InvalidateRect, ReleaseDC, SelectObject,
-    SetBrushOrgEx, SetStretchBltMode, StretchBlt, UpdateWindow, HALFTONE, HBITMAP, PAINTSTRUCT,
-    SRCCOPY,
+    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
+    EndPaint, GetDC, InvalidateRect, ReleaseDC, SelectObject, SetBrushOrgEx, SetStretchBltMode,
+    StretchBlt, UpdateWindow, HALFTONE, HBITMAP, HDC, HGDIOBJ, PAINTSTRUCT, SRCCOPY,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW,
     RegisterClassExW, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow,
     CREATESTRUCTW, GWLP_USERDATA, HTTRANSPARENT, HWND_TOPMOST, LWA_ALPHA, SWP_NOACTIVATE,
-    SWP_NOOWNERZORDER, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, WM_CREATE, WM_ERASEBKGND,
-    WM_NCHITTEST, WM_PAINT, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, WM_CREATE,
+    WM_ERASEBKGND, WM_NCHITTEST, WM_PAINT, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
-const COL_BG_LIGHT: u32 = 243 | (245 << 8) | (248 << 16);
-const COL_BG_DARK: u32 = 24 | (26 << 8) | (31 << 16);
-
-fn theme_bg_color(theme: Theme) -> u32 {
-    match theme {
-        Theme::Light => COL_BG_LIGHT,
-        Theme::Dark => COL_BG_DARK,
-    }
-}
+const OPAQUE_PROGRESS: f32 = 0.8;
 
 pub struct SiteSnapshot {
     bmp: HBITMAP,
@@ -92,29 +83,201 @@ pub fn capture_screen_rect(x: i32, y: i32, w: i32, h: i32) -> Option<SiteSnapsho
 
 pub fn wake_threshold(style: AnimStyle) -> f32 {
     match style {
-        AnimStyle::Pop => 0.50,
-        AnimStyle::Slide => 0.68,
-        AnimStyle::Reveal => 0.75,
+        AnimStyle::Pop | AnimStyle::Slide => 0.9,
+        AnimStyle::Reveal => 0.85,
     }
 }
 
-struct ProxyPaintState {
-    snap_bmp: HBITMAP,
-    snap_w: i32,
-    snap_h: i32,
-    tab_bmp: HBITMAP,
-    tab_w: i32,
-    tab_h: i32,
+pub fn slide_distance(style: AnimStyle, dpi: u32) -> i32 {
+    let dip = if style == AnimStyle::Slide {
+        24.0
+    } else {
+        20.0
+    };
+    (dip * dpi as f64 / 96.0).round() as i32
+}
+
+pub fn animation_progress(from: f32, to: f32, t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    let eased = if to > from {
+        ease_out_cubic(t)
+    } else {
+        t * t * (3.0 - 2.0 * t)
+    };
+    from + (to - from) * eased
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AnimationFrame {
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    alpha: u8,
+}
+
+fn animation_frame(
     style: AnimStyle,
-    bg_col: u32,
+    geom: &PanelGeometry,
+    mon_top: i32,
+    progress: f32,
+) -> AnimationFrame {
+    // Position and opacity share one openness value in both directions.
+    let p = progress.clamp(0.0, 1.0);
+    let mut frame = AnimationFrame {
+        x: geom.vis_x,
+        y: mon_top,
+        width: geom.vis_w,
+        height: geom.vis_h,
+        alpha: (255.0 * (p / OPAQUE_PROGRESS).min(1.0)).round() as u8,
+    };
+    match style {
+        AnimStyle::Pop | AnimStyle::Slide => {
+            frame.y -= (slide_distance(style, geom.dpi) as f32 * (1.0 - p)).round() as i32;
+        }
+        AnimStyle::Reveal => {
+            frame.height = (geom.vis_h as f32 * p)
+                .round()
+                .max(geom.tab_bar_h.max(1) as f32) as i32;
+        }
+    }
+    frame
+}
+
+struct ProxyPaintState {
+    frame_dc: HDC,
+    frame_bmp: HBITMAP,
+    old_bmp: HGDIOBJ,
+    width: i32,
+    height: i32,
+}
+
+impl ProxyPaintState {
+    fn clear_buffer(&mut self) {
+        unsafe {
+            if !self.frame_dc.is_null() {
+                SelectObject(self.frame_dc, self.old_bmp);
+                DeleteObject(self.frame_bmp);
+                DeleteDC(self.frame_dc);
+            }
+        }
+        self.frame_dc = null_mut();
+        self.frame_bmp = null_mut();
+        self.old_bmp = null_mut();
+        self.width = 0;
+        self.height = 0;
+    }
+
+    fn prepare_frame(
+        &mut self,
+        snap: &SiteSnapshot,
+        tab: Option<&SiteSnapshot>,
+        geom: &PanelGeometry,
+    ) -> bool {
+        if snap.bmp.is_null() || geom.vis_w <= 0 || geom.vis_h <= 0 {
+            return false;
+        }
+        unsafe {
+            if self.width != geom.vis_w || self.height != geom.vis_h {
+                let screen_dc = GetDC(null_mut());
+                if screen_dc.is_null() {
+                    return false;
+                }
+                let dc = CreateCompatibleDC(screen_dc);
+                let bmp = CreateCompatibleBitmap(screen_dc, geom.vis_w, geom.vis_h);
+                ReleaseDC(null_mut(), screen_dc);
+                if dc.is_null() || bmp.is_null() {
+                    DeleteObject(bmp);
+                    DeleteDC(dc);
+                    return false;
+                }
+                let old_bmp = SelectObject(dc, bmp);
+                if old_bmp.is_null() {
+                    DeleteObject(bmp);
+                    DeleteDC(dc);
+                    return false;
+                }
+                self.clear_buffer();
+                self.old_bmp = old_bmp;
+                self.frame_dc = dc;
+                self.frame_bmp = bmp;
+                self.width = geom.vis_w;
+                self.height = geom.vis_h;
+            }
+
+            let src_dc = CreateCompatibleDC(self.frame_dc);
+            if src_dc.is_null() {
+                return false;
+            }
+            let old_src = SelectObject(src_dc, snap.bmp);
+            if old_src.is_null() {
+                DeleteDC(src_dc);
+                return false;
+            }
+            let mut ok = if snap.w == self.width && snap.h == self.height {
+                BitBlt(
+                    self.frame_dc,
+                    0,
+                    0,
+                    self.width,
+                    self.height,
+                    src_dc,
+                    0,
+                    0,
+                    SRCCOPY,
+                ) != 0
+            } else {
+                // A cached snapshot can differ by a few pixels after layout rounding.
+                // Resample it once, before any animation frames are presented.
+                SetStretchBltMode(self.frame_dc, HALFTONE as i32);
+                SetBrushOrgEx(self.frame_dc, 0, 0, null_mut());
+                StretchBlt(
+                    self.frame_dc,
+                    0,
+                    0,
+                    self.width,
+                    self.height,
+                    src_dc,
+                    0,
+                    0,
+                    snap.w,
+                    snap.h,
+                    SRCCOPY,
+                ) != 0
+            };
+            if let Some(tab) = tab {
+                ok &= !SelectObject(src_dc, tab.bmp).is_null()
+                    && BitBlt(
+                        self.frame_dc,
+                        0,
+                        0,
+                        self.width.min(tab.w),
+                        self.height.min(tab.h),
+                        src_dc,
+                        0,
+                        0,
+                        SRCCOPY,
+                    ) != 0;
+            }
+            SelectObject(src_dc, old_src);
+            DeleteDC(src_dc);
+            ok
+        }
+    }
+}
+
+impl Drop for ProxyPaintState {
+    fn drop(&mut self) {
+        self.clear_buffer();
+    }
 }
 
 pub struct AnimProxy {
     hwnd: HWND,
     state_ptr: *mut ProxyPaintState,
-    tab_override: Option<SiteSnapshot>,
     active: bool,
-    shown_once: bool,
+    last_frame: Option<AnimationFrame>,
+    needs_paint: bool,
 }
 
 impl AnimProxy {
@@ -131,14 +294,11 @@ impl AnimProxy {
             RegisterClassExW(&wc);
 
             let state = Box::new(ProxyPaintState {
-                snap_bmp: null_mut(),
-                snap_w: 0,
-                snap_h: 0,
-                tab_bmp: null_mut(),
-                tab_w: 0,
-                tab_h: 0,
-                style: AnimStyle::Pop,
-                bg_col: COL_BG_LIGHT,
+                frame_dc: null_mut(),
+                frame_bmp: null_mut(),
+                old_bmp: null_mut(),
+                width: 0,
+                height: 0,
             });
             let state_ptr = Box::into_raw(state);
 
@@ -197,9 +357,9 @@ impl AnimProxy {
             Some(Self {
                 hwnd,
                 state_ptr,
-                tab_override: None,
                 active: false,
-                shown_once: false,
+                last_frame: None,
+                needs_paint: false,
             })
         }
     }
@@ -210,14 +370,6 @@ impl AnimProxy {
 
     pub fn is_active(&self) -> bool {
         self.active
-    }
-
-    pub fn set_theme(&mut self, theme: Theme) {
-        if !self.state_ptr.is_null() {
-            unsafe {
-                (*self.state_ptr).bg_col = theme_bg_color(theme);
-            }
-        }
     }
 
     pub fn bring_to_top(&self) {
@@ -237,19 +389,13 @@ impl AnimProxy {
         }
     }
 
-    pub fn begin(&mut self, snap: &SiteSnapshot) -> bool {
-        unsafe {
-            let state = &mut *self.state_ptr;
-            state.snap_bmp = snap.bmp;
-            state.snap_w = snap.w;
-            state.snap_h = snap.h;
-            state.tab_bmp = null_mut();
-            state.tab_w = 0;
-            state.tab_h = 0;
+    pub fn begin(&mut self, snap: &SiteSnapshot, geom: &PanelGeometry) -> bool {
+        if !unsafe { (*self.state_ptr).prepare_frame(snap, None, geom) } {
+            self.stop();
+            return false;
         }
-        self.tab_override = None;
         self.active = true;
-        self.shown_once = false;
+        self.needs_paint = true;
         true
     }
 
@@ -259,42 +405,15 @@ impl AnimProxy {
         tab_override: Option<SiteSnapshot>,
         geom: &PanelGeometry,
         mon_top: i32,
-    ) {
-        self.tab_override = tab_override;
-        unsafe {
-            let state = &mut *self.state_ptr;
-            state.snap_bmp = body_snap.bmp;
-            state.snap_w = body_snap.w;
-            state.snap_h = body_snap.h;
-            state.style = AnimStyle::Slide;
-            if let Some(tb) = &self.tab_override {
-                state.tab_bmp = tb.bmp;
-                state.tab_w = tb.w;
-                state.tab_h = tb.h;
-            } else {
-                state.tab_bmp = null_mut();
-                state.tab_w = 0;
-                state.tab_h = 0;
-            }
-            self.active = true;
-            SetLayeredWindowAttributes(self.hwnd, 0, 255, LWA_ALPHA);
-            let mut flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER;
-            if !self.shown_once {
-                flags |= SWP_SHOWWINDOW;
-                self.shown_once = true;
-            }
-            SetWindowPos(
-                self.hwnd,
-                HWND_TOPMOST,
-                geom.vis_x,
-                mon_top,
-                geom.vis_w,
-                geom.vis_h,
-                flags,
-            );
-            InvalidateRect(self.hwnd, null_mut(), 0);
-            UpdateWindow(self.hwnd);
+    ) -> bool {
+        if !unsafe { (*self.state_ptr).prepare_frame(body_snap, tab_override.as_ref(), geom) } {
+            self.stop();
+            return false;
         }
+        self.active = true;
+        self.needs_paint = true;
+        self.render_frame(AnimStyle::Slide, geom, mon_top, 1.0);
+        true
     }
 
     pub fn render_frame(
@@ -303,93 +422,124 @@ impl AnimProxy {
         geom: &PanelGeometry,
         mon_top: i32,
         progress: f32,
-        hiding: bool,
     ) {
         if !self.active {
             return;
         }
 
-        unsafe {
-            (*self.state_ptr).style = style;
-        }
-
-        let p = progress.clamp(0.0, 1.0);
-        let (e_pos, e_alpha) = if !hiding {
-            (
-                ease_out_expo(p),
-                ease_out_cubic((p / 0.45).min(1.0)),
-            )
-        } else {
-            let hide_t = 1.0 - p;
-            (
-                1.0 - ease_out_cubic(hide_t),
-                1.0 - ease_out_cubic((hide_t / 0.80).min(1.0)),
-            )
-        };
-        let alpha = (255.0 * e_alpha).round().clamp(0.0, 255.0) as u8;
-
-        let (cur_x, cur_y, cur_w, cur_h) = match style {
-            AnimStyle::Pop => {
-                let drop_px = ((28.0 * geom.dpi as f64) / 96.0).round() as i32;
-                let scale = 0.955 + 0.045 * e_pos;
-                let cur_w = ((geom.vis_w as f32) * scale).round().max(1.0) as i32;
-                let cur_h = ((geom.vis_h as f32) * scale).round().max(1.0) as i32;
-                let cur_x = geom.vis_x + (geom.vis_w - cur_w) / 2;
-                let cur_y = mon_top - ((drop_px as f32) * (1.0 - e_pos)).round() as i32;
-                (cur_x, cur_y, cur_w, cur_h)
-            }
-            AnimStyle::Slide => {
-                let drop_px = ((140.0 * geom.dpi as f64) / 96.0).round() as i32;
-                let cur_y = mon_top - ((drop_px as f32) * (1.0 - e_pos)).round() as i32;
-                (geom.vis_x, cur_y, geom.vis_w, geom.vis_h)
-            }
-            AnimStyle::Reveal => {
-                let min_h = geom.tab_bar_h.max(1) as f32;
-                let cur_h = ((geom.vis_h as f32) * e_pos).round().max(min_h) as i32;
-                (geom.vis_x, mon_top, geom.vis_w, cur_h)
-            }
-        };
+        let frame = animation_frame(style, geom, mon_top, progress);
+        let previous = self.last_frame;
+        let moved = previous.is_none_or(|p| (p.x, p.y) != (frame.x, frame.y));
+        let resized = previous.is_none_or(|p| (p.width, p.height) != (frame.width, frame.height));
+        let alpha_changed = previous.is_none_or(|p| p.alpha != frame.alpha);
 
         unsafe {
-            SetLayeredWindowAttributes(self.hwnd, 0, alpha, LWA_ALPHA);
-
-            let mut flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER;
-            if !self.shown_once {
-                flags |= SWP_SHOWWINDOW;
-                self.shown_once = true;
+            if alpha_changed {
+                SetLayeredWindowAttributes(self.hwnd, 0, frame.alpha, LWA_ALPHA);
             }
-            SetWindowPos(
-                self.hwnd,
-                HWND_TOPMOST,
-                cur_x,
-                cur_y,
-                cur_w,
-                cur_h,
-                flags,
-            );
-            InvalidateRect(self.hwnd, null_mut(), 0);
-            UpdateWindow(self.hwnd);
+            if moved || resized {
+                let mut flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+                if previous.is_none() {
+                    flags |= SWP_SHOWWINDOW;
+                } else {
+                    flags |= SWP_NOZORDER;
+                }
+                if !moved {
+                    flags |= SWP_NOMOVE;
+                }
+                if !resized {
+                    flags |= SWP_NOSIZE;
+                }
+                SetWindowPos(
+                    self.hwnd,
+                    HWND_TOPMOST,
+                    frame.x,
+                    frame.y,
+                    frame.width,
+                    frame.height,
+                    flags,
+                );
+            }
+            if self.needs_paint || resized {
+                InvalidateRect(self.hwnd, null_mut(), 0);
+                UpdateWindow(self.hwnd);
+                self.needs_paint = false;
+            }
         }
+        self.last_frame = Some(frame);
     }
 
     pub fn stop(&mut self) {
         unsafe {
-            if !self.state_ptr.is_null() {
-                let state = &mut *self.state_ptr;
-                state.snap_bmp = null_mut();
-                state.snap_w = 0;
-                state.snap_h = 0;
-                state.tab_bmp = null_mut();
-                state.tab_w = 0;
-                state.tab_h = 0;
-            }
             if !self.hwnd.is_null() {
                 ShowWindow(self.hwnd, SW_HIDE);
             }
         }
-        self.tab_override = None;
         self.active = false;
-        self.shown_once = false;
+        self.last_frame = None;
+        self.needs_paint = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn geometry(dpi: u32) -> PanelGeometry {
+        PanelGeometry {
+            vis_x: 600,
+            vis_y: 0,
+            vis_w: 800,
+            vis_h: 720,
+            tab_bar_h: 40,
+            web_h: 680,
+            titlebar_crop_px: 36,
+            dpi,
+            width_pct: 50,
+        }
+    }
+
+    #[test]
+    fn slide_frames_keep_fixed_size_and_scale_distance_with_dpi() {
+        for dpi in [96, 144, 192] {
+            let geom = geometry(dpi);
+            for style in [AnimStyle::Pop, AnimStyle::Slide] {
+                let hidden = animation_frame(style, &geom, 0, 0.0);
+                assert_eq!(hidden.y, -slide_distance(style, dpi));
+                assert_eq!(hidden.alpha, 0);
+                for step in 0..=100 {
+                    let frame = animation_frame(style, &geom, 0, step as f32 / 100.0);
+                    assert_eq!((frame.x, frame.width, frame.height), (600, 800, 720));
+                }
+                let shown = animation_frame(style, &geom, 0, 1.0);
+                assert_eq!((shown.y, shown.alpha), (0, 255));
+            }
+        }
+    }
+
+    #[test]
+    fn reversing_animation_preserves_position_opacity_and_reveal_height() {
+        let geom = geometry(144);
+        for style in [AnimStyle::Pop, AnimStyle::Slide, AnimStyle::Reveal] {
+            for step in 0..=100 {
+                let p = animation_progress(0.0, 1.0, step as f32 / 100.0);
+                let before = animation_frame(style, &geom, 0, p);
+                let reversed = animation_progress(p, 0.0, 0.0);
+                assert_eq!(before, animation_frame(style, &geom, 0, reversed));
+                let closing = animation_progress(reversed, 0.0, 0.4);
+                let reopened = animation_progress(closing, 1.0, 0.0);
+                assert_eq!(
+                    animation_frame(style, &geom, 0, closing),
+                    animation_frame(style, &geom, 0, reopened)
+                );
+            }
+            let wake_frame = animation_frame(style, &geom, 0, wake_threshold(style));
+            assert_eq!(wake_frame.alpha, 255);
+        }
+        assert_eq!(animation_progress(0.4, 1.0, 1.0), 1.0);
+        assert_eq!(animation_progress(0.4, 0.0, 1.0), 0.0);
+        let half_closed = animation_progress(1.0, 0.0, 0.5);
+        assert!(animation_frame(AnimStyle::Pop, &geom, 0, half_closed).alpha > 80);
     }
 }
 
@@ -439,72 +589,19 @@ unsafe extern "system" fn proxy_wnd_proc(
             let w = (rc.right - rc.left).max(1);
             let h = (rc.bottom - rc.top).max(1);
 
-            let mem_dc = CreateCompatibleDC(hdc);
-            let bmp = CreateCompatibleBitmap(hdc, w, h);
-            let old_bmp = SelectObject(mem_dc, bmp);
-
-            let brush = CreateSolidBrush(state.bg_col);
-            FillRect(mem_dc, &rc, brush);
-            DeleteObject(brush);
-
-            if !state.snap_bmp.is_null() && state.snap_w > 0 && state.snap_h > 0 {
-                let src_dc = CreateCompatibleDC(hdc);
-                let old_src = SelectObject(src_dc, state.snap_bmp);
-                if state.style == AnimStyle::Reveal || (w == state.snap_w && h == state.snap_h) {
-                    BitBlt(
-                        mem_dc,
-                        0,
-                        0,
-                        w.min(state.snap_w),
-                        h.min(state.snap_h),
-                        src_dc,
-                        0,
-                        0,
-                        SRCCOPY,
-                    );
-                } else {
-                    SetStretchBltMode(mem_dc, HALFTONE as i32);
-                    SetBrushOrgEx(mem_dc, 0, 0, null_mut());
-                    StretchBlt(
-                        mem_dc,
-                        0,
-                        0,
-                        w,
-                        h,
-                        src_dc,
-                        0,
-                        0,
-                        state.snap_w,
-                        state.snap_h,
-                        SRCCOPY,
-                    );
-                }
-                SelectObject(src_dc, old_src);
-                DeleteDC(src_dc);
-            }
-
-            if !state.tab_bmp.is_null() && state.tab_w > 0 && state.tab_h > 0 {
-                let tab_dc = CreateCompatibleDC(hdc);
-                let old_tab = SelectObject(tab_dc, state.tab_bmp);
+            if !state.frame_dc.is_null() {
                 BitBlt(
-                    mem_dc,
+                    hdc,
                     0,
                     0,
-                    w.min(state.tab_w),
-                    h.min(state.tab_h),
-                    tab_dc,
+                    w.min(state.width),
+                    h.min(state.height),
+                    state.frame_dc,
                     0,
                     0,
                     SRCCOPY,
                 );
-                SelectObject(tab_dc, old_tab);
-                DeleteDC(tab_dc);
             }
-
-            BitBlt(hdc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY);
-            SelectObject(mem_dc, old_bmp);
-            DeleteObject(bmp);
-            DeleteDC(mem_dc);
             EndPaint(hwnd, &ps);
             0
         }

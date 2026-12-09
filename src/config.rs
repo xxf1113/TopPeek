@@ -111,7 +111,7 @@ ShowDelayMs=200
 HideDelayMs=300
 ; 滑出/收起动画时长（ms，采用 DWM 垂直同步渲染，0 表示无动画瞬间切换）
 AnimDurationMs=220
-; 弹出动画风格：Pop（微缩放+短滑+淡入，默认）/ Slide（中短程下拉+淡入）/ Reveal（顶部卷帘展开）
+; 弹出动画风格：Pop（20 DIP 短滑＋淡入，默认）/ Slide（24 DIP 短滑＋淡入）/ Reveal（顶部卷帘展开）
 AnimStyle=Pop
 ; 面板底部防误收容差带（物理像素）
 BottomTolerancePx=8

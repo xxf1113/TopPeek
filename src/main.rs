@@ -10,7 +10,9 @@ mod monitor;
 mod tabbar;
 mod tray;
 
-use animator::{capture_screen_rect, wake_threshold, AnimProxy, SiteSnapshot};
+use animator::{
+    animation_progress, capture_screen_rect, slide_distance, wake_threshold, AnimProxy, SiteSnapshot,
+};
 use config::{
     config_path, format_dimension, format_horizontal_pos, format_pct_value, format_theme,
     load_or_create_config, normalize_hot_zone, save_ini_sites, update_ini_key, Config, Dimension,
@@ -24,7 +26,7 @@ use edge::{
     spawn_and_capture_app_window, wait_vsync, FrameInsets,
 };
 use monitor::{
-    compute_geometry, ease_out_cubic, ease_out_expo, is_fullscreen_active, is_in_hot_zone,
+    compute_geometry, ease_out_cubic, is_fullscreen_active, is_in_hot_zone,
     is_in_panel_area, primary_monitor, MonitorInfo, PanelGeometry,
 };
 use std::path::PathBuf;
@@ -618,8 +620,8 @@ impl AppState {
                 self.site_snapshots.get(idx).and_then(|s| s.as_ref()),
                 &mut self.anim_proxy,
             ) {
-                if proxy.begin(snap) {
-                    proxy.render_frame(self.cfg.anim_style, &self.geom, self.mon.top, 0.0, false);
+                if proxy.begin(snap, &self.geom) {
+                    proxy.render_frame(self.cfg.anim_style, &self.geom, self.mon.top, 0.0);
                     self.anim_progress = 0.0;
                     self.current_top_y = self.mon.top;
                     self.panel_state = PanelState::Showing {
@@ -637,7 +639,7 @@ impl AppState {
 
         // First reveal (no cached snapshot yet) or window resized while hidden:
         // start partially on-screen so Chromium stays unoccluded and paints immediately.
-        let drop_px = ((140.0 * self.mon.dpi as f64) / 96.0).round() as i32;
+        let drop_px = slide_distance(self.cfg.anim_style, self.mon.dpi);
         let start_y = if reversing {
             self.current_top_y
         } else {
@@ -795,8 +797,8 @@ impl AppState {
             if let (Some(hwnd), Some(snap), Some(proxy)) =
                 (active_hwnd, snap_opt, &mut self.anim_proxy)
             {
-                if proxy.begin(snap) {
-                    proxy.render_frame(self.cfg.anim_style, &self.geom, self.mon.top, 1.0, true);
+                if proxy.begin(snap, &self.geom) {
+                    proxy.render_frame(self.cfg.anim_style, &self.geom, self.mon.top, 1.0);
                     wait_vsync();
                     if let Some(tb) = &self.tab_bar {
                         tb.hide();
@@ -855,11 +857,11 @@ impl AppState {
                     let dur = ((self.cfg.anim_duration_ms as f32) * (1.0 - from_progress).max(0.25))
                         .max(60.0);
                     let raw_t = (start.elapsed().as_secs_f32() * 1000.0 / dur).clamp(0.0, 1.0);
-                    let p = (from_progress + (1.0 - from_progress) * raw_t).clamp(0.0, 1.0);
+                    let p = animation_progress(from_progress, 1.0, raw_t);
                     self.anim_progress = p;
                     let style = self.cfg.anim_style;
                     if let Some(proxy) = &mut self.anim_proxy {
-                        proxy.render_frame(style, &self.geom, self.mon.top, p, false);
+                        proxy.render_frame(style, &self.geom, self.mon.top, p);
                     }
                     if !edge_woken && (p >= wake_threshold(style) || raw_t >= 1.0) {
                         self.wake_real_panel_behind_proxy(hwnd, activate_on_finish);
@@ -921,7 +923,7 @@ impl AppState {
                     let duration = (self.cfg.anim_duration_ms as f32).max(1.0);
                     let elapsed = start.elapsed().as_secs_f32() * 1000.0;
                     let t = (elapsed / duration).clamp(0.0, 1.0);
-                    let eased = ease_out_expo(t);
+                    let eased = ease_out_cubic(t);
                     let top_y =
                         from_y + (((self.mon.top - from_y) as f32) * eased).round() as i32;
 
@@ -962,14 +964,14 @@ impl AppState {
             } => {
                 if use_proxy {
                     let dur =
-                        ((self.cfg.anim_duration_ms as f32) * 0.78 * from_progress.max(0.25))
+                        ((self.cfg.anim_duration_ms as f32) * 0.85 * from_progress.max(0.25))
                             .max(60.0);
                     let raw_t = (start.elapsed().as_secs_f32() * 1000.0 / dur).clamp(0.0, 1.0);
-                    let p = (from_progress * (1.0 - raw_t)).clamp(0.0, 1.0);
+                    let p = animation_progress(from_progress, 0.0, raw_t);
                     self.anim_progress = p;
                     let style = self.cfg.anim_style;
                     if let Some(proxy) = &mut self.anim_proxy {
-                        proxy.render_frame(style, &self.geom, self.mon.top, p, true);
+                        proxy.render_frame(style, &self.geom, self.mon.top, p);
                     }
                     if raw_t >= 1.0 {
                         if let Some(proxy) = &mut self.anim_proxy {
@@ -1759,8 +1761,8 @@ impl AppState {
                     self.site_snapshots.get(body_idx).and_then(|s| s.as_ref()),
                     &mut self.anim_proxy,
                 ) {
-                    proxy.begin_switch(body_snap, fresh_tab, &self.geom, self.mon.top);
-                    proxy_started = true;
+                    proxy_started =
+                        proxy.begin_switch(body_snap, fresh_tab, &self.geom, self.mon.top);
                 }
             } else if let Some(proxy) = &mut self.anim_proxy {
                 proxy.stop();
@@ -1895,9 +1897,6 @@ impl AppState {
             "Theme",
             format_theme(self.cfg.theme),
         );
-        if let Some(proxy) = &mut self.anim_proxy {
-            proxy.set_theme(self.cfg.theme);
-        }
         for slot in &mut self.site_snapshots {
             *slot = None;
         }
@@ -1952,9 +1951,6 @@ impl AppState {
         self.refresh_monitor_geometry();
         self.register_configured_hotkey();
 
-        if let Some(proxy) = &mut self.anim_proxy {
-            proxy.set_theme(self.cfg.theme);
-        }
         for hwnd in self.site_hwnds.iter().flatten().copied() {
             apply_edge_window_theme(hwnd, self.cfg.theme);
         }
@@ -2459,9 +2455,6 @@ fn main() {
             let state_ref = &mut *state_ptr;
             state_ref.tray = TrayIcon::create(hwnd);
             state_ref.anim_proxy = AnimProxy::create();
-            if let Some(proxy) = &mut state_ref.anim_proxy {
-                proxy.set_theme(state_ref.cfg.theme);
-            }
             state_ref.tab_bar = TabBar::create(
                 hwnd,
                 &state_ref.cfg.sites,

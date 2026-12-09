@@ -222,18 +222,6 @@ pub fn ease_out_cubic(t: f32) -> f32 {
     1.0 - inv * inv * inv
 }
 
-pub fn ease_out_expo(t: f32) -> f32 {
-    let x = t.clamp(0.0, 1.0);
-    if x <= 0.0 {
-        0.0
-    } else if x >= 1.0 {
-        1.0
-    } else {
-        const NORM: f32 = 1.0 - 0.0009765625; // 1.0 - 2^(-10)
-        (1.0 - 2.0_f32.powf(-10.0 * x)) / NORM
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -344,8 +332,8 @@ mod tests {
     fn animation_curves_match_endpoints() {
         assert!((ease_out_cubic(0.0) - 0.0).abs() < 1e-6);
         assert!((ease_out_cubic(1.0) - 1.0).abs() < 1e-6);
-        assert!((ease_out_expo(0.0) - 0.0).abs() < 1e-6);
-        assert!((ease_out_expo(1.0) - 1.0).abs() < 1e-6);
-        assert!(ease_out_expo(0.25) > 0.75);
+        assert!((ease_out_cubic(-1.0) - 0.0).abs() < 1e-6);
+        assert!((ease_out_cubic(2.0) - 1.0).abs() < 1e-6);
+        assert!((ease_out_cubic(0.25) - 0.578125).abs() < 1e-6);
     }
 }
