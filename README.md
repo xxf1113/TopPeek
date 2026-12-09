@@ -1,11 +1,8 @@
 # TopPeek
 
 简体中文 | [English](README.en.md)
-![pasted-image.webp · 2124](https://img.cdn1.vip/i/6b18dab4e6281_1796790964.webp)
-![Version](https://img.shields.io/github/v/release/xxf1113/TopPeek?label=version)
-![Platform](https://img.shields.io/badge/platform-Windows%2011%20x64-blue)
-![Runtime](https://img.shields.io/badge/runtime-native%20Win32-5c6bc0)
-![Size](https://img.shields.io/badge/single%20exe-%3C1%20MB-2e7d32)
+
+![pasted-image.gif · 6631](https://img.cdn1.vip/i/6b18dba232192_1796791202.webp)
 
 TopPeek 是一个轻量级 Windows 11 顶部悬停网页面板。程序使用 Rust、原生 Win32、GDI+ 和 Microsoft Edge 应用窗口实现，可以直接复用本机 Edge 的登录状态、Cookie、扩展和自动填充数据，无需在独立浏览器环境中重新登录。
 
