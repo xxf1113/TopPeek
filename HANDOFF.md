@@ -41,7 +41,7 @@
 - `Cargo.toml` / `Cargo.lock`：Rust 依赖与 release LTO/size 优化配置（`opt-level = "z"`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `strip = true`）。
 - `.github/workflows/release.yml`：推送 `v*` 标签或手动 `workflow_dispatch` 时在 `windows-latest` 执行 `cargo test --locked` → `cargo build --release --locked --target x86_64-pc-windows-msvc`（`+crt-static`）→ 从 `CHANGELOG.md` 提取对应版本说明（或回退读取 git log）→ 打包 `TopHoverPanel.exe`、`TopPeek-<tag>-windows-x64.zip`、`SHA256SUMS.txt` 并发布 GitHub Release。
 - `CHANGELOG.md`：按 `## vX.Y.Z` 格式维护中文发布日志（`v0.1.0` ~ `v1.3.0`），CI 发布时会自动读取。
-- `README.md`：单一中文使用文档（会被打包进发布压缩包）。
+- `README.md` / `README.en.md`：中文主文档与英文说明（`README.md` 会被打包进发布压缩包）。
 - `.gitignore`：忽略 `/target/`、`*.exe`、`*.exe.*`、`*.old`、`*.prev`、`*.bak`、`*.pdb`。
 
 ---
@@ -135,7 +135,7 @@ cargo build --release
 当需要发布新版本 `vX.Y.Z` 时，按以下步骤执行：
 1. 更新 `Cargo.toml` 中的 `version = "X.Y.Z"`。
 2. 在 `CHANGELOG.md` 顶部按 `## vX.Y.Z` 格式补充本次中文更新说明。
-3. 如功能特性有较大变化，同步更新 `.github/workflows/release.yml` 中 `### 主要特性` 文案与 `README.md`。
+3. 如功能特性有较大变化，同步更新 `.github/workflows/release.yml` 中 `### 主要特性` 文案与 `README.md` / `README.en.md`。
 4. 运行 `cargo test`（确保 `Cargo.lock` 版本号同步刷新且全部测试通过）。
 5. 只暂存相关源码/版本文件（**跳过 `config.ini`**）并提交推送到 `origin main`。
 6. 打附注标签并推送，由 GitHub Actions 自动完成测试、打包与 Release 创建：
@@ -160,7 +160,7 @@ cargo build --release
 
 1. **`hotzone_editor.rs` 浅色主题适配**：当前 `hotzone_editor.rs` 仍为深色刻度条样式，可按 `Theme::Light | Dark` 同步接入 Win11 浅色面板配色，保持视觉统一。
 2. **`main.rs` 模块拆分重构**：`src/main.rs` 目前已达 2545 行，建议将键盘/前台钩子 (`hooks.rs`)、面板状态机 (`panel_controller.rs` 或 `app.rs`) 从 `main.rs` 拆出，提升可维护性。
-3. **完善 README 与 `release.yml` 对比链接排查**：`README.md` 建议补充当前版本界面截图展示；另可排查 `.github/workflows/release.yml` 在打 Tag 触发时 `git describe --tags --abbrev=0 "$tag^"` 是否受标签检出方式影响导致部分新 Release 未附带 `compare/...` 链接。
+3. **完善 README 与 `release.yml` 对比链接排查**：`README.md` / `README.en.md` 建议补充当前版本界面截图展示；另可排查 `.github/workflows/release.yml` 在打 Tag 触发时 `git describe --tags --abbrev=0 "$tag^"` 是否受标签检出方式影响导致部分新 Release 未附带 `compare/...` 链接。
 4. **多显示器热区与 DPI 热插拔支持**：目前几何与热区只读取 `primary_monitor()`，后续可扩展为基于鼠标所在屏幕或配置指定显示器索引。
 5. **开机自启与配置内一键开关**：当前通过 `shell:startup` 手动创建快捷方式，后续可在托盘菜单或设置弹窗中加入写 `HKCU\...\Run` 注册表的一键「开机自启」勾选框。
 
