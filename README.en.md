@@ -9,7 +9,7 @@
 
 TopPeek is a lightweight Windows 11 top-hover web panel built with Rust, native Win32, GDI+, and Microsoft Edge app windows. It reuses your local Edge login state, cookies, extensions, and autofill data, so your favorite sites open without a separate login flow.
 
-The panel is anchored to the top-right corner by default. Move the pointer to the trigger area along the top edge of the primary monitor to reveal it. Press `Tab` briefly to cycle through sites, or hold `Tab` to open the three-column site switcher.
+The panel is horizontally centered with a default width of `55%`. Move the pointer to the trigger area along the top edge of the primary monitor to reveal it. Press `Tab` briefly to cycle through sites, or hold `Tab` to open the three-column site switcher.
 
 ## Highlights
 
@@ -24,7 +24,7 @@ The panel is anchored to the top-right corner by default. Move the pointer to th
 - **Visual trigger-zone editor.** Adjust the trigger range, thickness, and common presets directly along the top edge of the screen.
 - **Fullscreen awareness and focus handling.** Top-edge activation pauses while a fullscreen app is active. Leaving the panel with `Alt+Tab` triggers the normal auto-hide delay.
 - **Tray controls and a global hotkey.** Use `Ctrl+Alt+Space` to show or hide the panel, reload configuration, change themes, and pause the trigger from the tray.
-- **Single executable.** The current release is about `0.54 MiB`, uses a statically linked CRT, and requires no extra runtime.
+- **Single executable.** The current release is about `0.56 MiB`, uses a statically linked CRT, and requires no extra runtime.
 
 ## Requirements
 
@@ -50,7 +50,7 @@ Get-FileHash .\TopHoverPanel.exe -Algorithm SHA256
 
 ### Show and Hide
 
-Move the pointer to the rightmost area of the primary monitor's top edge. The panel opens after about `200ms`. When the pointer leaves the panel for about `300ms`, it hides automatically.
+Move the pointer to the rightmost area of the primary monitor's top edge. The panel opens after about `200ms`. When the pointer leaves the panel for about `120ms`, it hides automatically.
 
 You can also control the panel in these ways:
 
@@ -115,8 +115,8 @@ The tray menu can:
 [Panel]
 Url=https://chatgpt.com
 Height=72%
-Width=24%
-PosX=Right
+Width=55%
+PosX=Center
 TitleBarCropDip=36
 TabBarHeightDip=40
 
@@ -135,8 +135,8 @@ HotZonePx=2
 HotZoneStartPct=75
 HotZoneEndPct=100
 ShowDelayMs=200
-HideDelayMs=300
-AnimDurationMs=220
+HideDelayMs=120
+AnimDurationMs=160
 AnimStyle=Pop
 BottomTolerancePx=8
 
@@ -156,8 +156,8 @@ EdgeProfile=
 |---|---|---|
 | `Url` | `https://chatgpt.com` | Fallback URL used when `[Sites]` is empty |
 | `Height` | `72%` | Panel height. Accepts a percentage, `Full`, or a pixel value such as `900` |
-| `Width` | `24%` | Panel width. Accepts `Full`, a percentage, or pixels. A minimum of `16%` or `360px` is recommended |
-| `PosX` | `Right` | Horizontal position. Accepts `Right`, `Center`, `Left`, or a percentage |
+| `Width` | `55%` | Panel width. Accepts `Full`, a percentage, or pixels. A minimum of `16%` or `360px` is recommended |
+| `PosX` | `Center` | Horizontal position. Accepts `Center`, `Right`, `Left`, or a percentage |
 | `TitleBarCropDip` | `36` | Edge app title-bar crop height in DIPs. Use `0` to keep the native title bar |
 | `TabBarHeightDip` | `40` | Top switcher height in DIPs. Use `0` to hide it |
 
@@ -187,8 +187,8 @@ Each site keeps its own live page state. You can edit the list in `config.ini` o
 | `HotZoneStartPct` | `75` | Horizontal start position of the trigger as a percentage |
 | `HotZoneEndPct` | `100` | Horizontal end position of the trigger as a percentage |
 | `ShowDelayMs` | `200` | Hover delay before the panel opens |
-| `HideDelayMs` | `300` | Delay before the panel hides after the pointer leaves |
-| `AnimDurationMs` | `220` | Animation duration in milliseconds. Use `0` to disable animation |
+| `HideDelayMs` | `120` | Delay before the panel hides after the pointer leaves |
+| `AnimDurationMs` | `160` | Animation duration in milliseconds. Use `0` to disable animation |
 | `AnimStyle` | `Pop` | Animation style. Accepts `Pop`, `Slide`, or `Reveal` |
 | `BottomTolerancePx` | `8` | Bottom tolerance band used to avoid accidental hiding |
 

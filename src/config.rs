@@ -74,15 +74,20 @@ pub struct Config {
     pub edge_profile: String,
 }
 
+const DEFAULT_HIDE_DELAY_MS: u32 = 120;
+const DEFAULT_ANIM_DURATION_MS: u32 = 160;
+const LEGACY_DEFAULT_HIDE_DELAY_MS: u32 = 300;
+const LEGACY_DEFAULT_ANIM_DURATION_MS: u32 = 220;
+
 pub const DEFAULT_CONFIG_INI: &str = r#"[Panel]
 ; 单站点兜底 URL（仅在 [Sites] 为空时生效）
 Url=https://chatgpt.com
 ; 面板总高度：支持百分比（如 72%）或物理像素（如 640）
 Height=72%
-; 面板宽度：Full（全屏宽）或百分比（如 24%）或像素值；也可通过顶部控制条按钮或边缘拖拽实时调节
-Width=24%
-; 面板水平位置（当宽度小于 Full 时生效）：Right（右上角，默认）/ Center / Left / 百分比（如 70%）
-PosX=Right
+; 面板宽度：Full（全屏宽）或百分比（如 55%）或像素值；也可通过顶部控制条按钮或边缘拖拽实时调节
+Width=55%
+; 面板水平位置（当宽度小于 Full 时生效）：Center（水平居中，默认）/ Right（右上角）/ Left / 百分比（如 70%）
+PosX=Center
 ; Edge App 顶部标题栏裁剪高度（逻辑像素 DIP，自动按显示器 DPI 缩放；设为 0 则保留标题栏）
 TitleBarCropDip=36
 ; 顶部极简站点切换条高度（逻辑像素 DIP；设为 0 隐藏切换条）
@@ -108,9 +113,9 @@ HotZoneEndPct=100
 ; 鼠标停留在顶部热区多久后滑出（ms）
 ShowDelayMs=200
 ; 鼠标移出面板多久后自动收起（ms）
-HideDelayMs=300
+HideDelayMs=120
 ; 滑出/收起动画时长（ms，采用 DWM 垂直同步渲染，0 表示无动画瞬间切换）
-AnimDurationMs=220
+AnimDurationMs=160
 ; 弹出动画风格：Pop（20 DIP 短滑＋淡入，默认）/ Slide（24 DIP 短滑＋淡入）/ Reveal（顶部卷帘展开）
 AnimStyle=Pop
 ; 面板底部防误收容差带（物理像素）
@@ -138,8 +143,8 @@ impl Default for Config {
         Self {
             fallback_url: "https://chatgpt.com".to_string(),
             height: Dimension::Percent(72.0),
-            width: Dimension::Percent(24.0),
-            pos_x: HorizontalPos::Right,
+            width: Dimension::Percent(55.0),
+            pos_x: HorizontalPos::Center,
             titlebar_crop_dip: 36,
             tab_bar_height_dip: 40,
             theme: Theme::Light,
@@ -161,8 +166,8 @@ impl Default for Config {
             hot_zone_start_pct: 75.0,
             hot_zone_end_pct: 100.0,
             show_delay_ms: 200,
-            hide_delay_ms: 300,
-            anim_duration_ms: 220,
+            hide_delay_ms: DEFAULT_HIDE_DELAY_MS,
+            anim_duration_ms: DEFAULT_ANIM_DURATION_MS,
             anim_style: AnimStyle::Pop,
             bottom_tolerance_px: 8,
             pause_on_fullscreen: true,
@@ -187,7 +192,28 @@ pub fn config_path() -> PathBuf {
 
 pub fn load_or_create_config(path: &Path) -> Config {
     match fs::read_to_string(path) {
-        Ok(content) => parse_ini(&content),
+        Ok(content) => {
+            let mut cfg = parse_ini(&content);
+            if cfg.hide_delay_ms == LEGACY_DEFAULT_HIDE_DELAY_MS
+                && cfg.anim_duration_ms == LEGACY_DEFAULT_ANIM_DURATION_MS
+            {
+                cfg.hide_delay_ms = DEFAULT_HIDE_DELAY_MS;
+                cfg.anim_duration_ms = DEFAULT_ANIM_DURATION_MS;
+                let _ = update_ini_key(
+                    path,
+                    "Trigger",
+                    "HideDelayMs",
+                    &DEFAULT_HIDE_DELAY_MS.to_string(),
+                );
+                let _ = update_ini_key(
+                    path,
+                    "Trigger",
+                    "AnimDurationMs",
+                    &DEFAULT_ANIM_DURATION_MS.to_string(),
+                );
+            }
+            cfg
+        }
         Err(_) => {
             let _ = fs::write(path, DEFAULT_CONFIG_INI);
             parse_ini(DEFAULT_CONFIG_INI)
@@ -821,8 +847,8 @@ mod tests {
         assert_eq!(cfg.sites[1].name, "ChatGPT");
         assert_eq!(cfg.sites[2].name, "Gemini");
         assert_eq!(cfg.height, Dimension::Percent(72.0));
-        assert_eq!(cfg.width, Dimension::Percent(24.0));
-        assert_eq!(cfg.pos_x, HorizontalPos::Right);
+        assert_eq!(cfg.width, Dimension::Percent(55.0));
+        assert_eq!(cfg.pos_x, HorizontalPos::Center);
         assert_eq!(cfg.titlebar_crop_dip, 36);
         assert_eq!(cfg.tab_bar_height_dip, 40);
         assert_eq!(cfg.theme, Theme::Light);
@@ -830,8 +856,8 @@ mod tests {
         assert_eq!(cfg.hot_zone_start_pct, 75.0);
         assert_eq!(cfg.hot_zone_end_pct, 100.0);
         assert_eq!(cfg.show_delay_ms, 200);
-        assert_eq!(cfg.hide_delay_ms, 300);
-        assert_eq!(cfg.anim_duration_ms, 220);
+        assert_eq!(cfg.hide_delay_ms, 120);
+        assert_eq!(cfg.anim_duration_ms, 160);
         assert_eq!(cfg.anim_style, AnimStyle::Pop);
         assert!(cfg.pause_on_fullscreen);
         assert!(!cfg.keep_open_when_focused);
@@ -897,6 +923,42 @@ mod tests {
         assert_eq!(legacy.pos_x, HorizontalPos::Center);
         let explicit = parse_ini("[Panel]\nAlign=Center\nPosX=68%\n");
         assert_eq!(explicit.pos_x, HorizontalPos::Percent(68.0));
+    }
+
+    #[test]
+    fn migrates_legacy_default_hide_timing() {
+        let path =
+            std::env::temp_dir().join(format!("tophover_cfg_migration_{}.ini", std::process::id()));
+        let sample = "[Trigger]\nHideDelayMs=300\nAnimDurationMs=220\n\n[Behavior]\nEdgePath=\n";
+        fs::write(&path, sample).unwrap();
+
+        let cfg = load_or_create_config(&path);
+        let saved = fs::read_to_string(&path).unwrap();
+        let _ = fs::remove_file(&path);
+
+        assert_eq!(cfg.hide_delay_ms, 120);
+        assert_eq!(cfg.anim_duration_ms, 160);
+        assert!(saved.contains("HideDelayMs=120"));
+        assert!(saved.contains("AnimDurationMs=160"));
+    }
+
+    #[test]
+    fn preserves_custom_hide_timing() {
+        let path = std::env::temp_dir().join(format!(
+            "tophover_cfg_custom_timing_{}.ini",
+            std::process::id()
+        ));
+        let sample = "[Trigger]\nHideDelayMs=450\nAnimDurationMs=220\n";
+        fs::write(&path, sample).unwrap();
+
+        let cfg = load_or_create_config(&path);
+        let saved = fs::read_to_string(&path).unwrap();
+        let _ = fs::remove_file(&path);
+
+        assert_eq!(cfg.hide_delay_ms, 450);
+        assert_eq!(cfg.anim_duration_ms, 220);
+        assert!(saved.contains("HideDelayMs=450"));
+        assert!(saved.contains("AnimDurationMs=220"));
     }
 
     #[test]

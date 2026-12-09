@@ -6,7 +6,7 @@
 
 TopPeek 是一个轻量级 Windows 11 顶部悬停网页面板。程序使用 Rust、原生 Win32、GDI+ 和 Microsoft Edge 应用窗口实现，可以直接复用本机 Edge 的登录状态、Cookie、扩展和自动填充数据，无需在独立浏览器环境中重新登录。
 
-面板默认停靠在屏幕右上角。将鼠标移动到主显示器顶部边缘的触发区域，即可展开常用站点。短按 `Tab` 快速轮换站点，长按 `Tab` 打开三列站点切换器。
+面板默认水平居中，宽度为屏幕的 `55%`。将鼠标移动到主显示器顶部边缘的触发区域，即可展开常用站点。短按 `Tab` 快速轮换站点，长按 `Tab` 打开三列站点切换器。
 
 ## 主要功能
 
@@ -21,7 +21,7 @@ TopPeek 是一个轻量级 Windows 11 顶部悬停网页面板。程序使用 Ru
 - **可视化触发区域编辑器**。可以在屏幕顶部直接调整触发范围、触发高度和常用预设。
 - **全屏避让与焦点处理**。检测到全屏应用时暂停触发，通过 `Alt+Tab` 离开面板后会按延时自动收起。
 - **系统托盘与全局热键**。默认使用 `Ctrl+Alt+Space` 显示或隐藏面板，并可从托盘重新加载配置、切换主题和暂停触发。
-- **单文件运行**。当前 Release 主程序约 `0.54 MiB`，静态链接 CRT，不需要额外运行库。
+- **单文件运行**。当前 Release 主程序约 `0.56 MiB`，静态链接 CRT，不需要额外运行库。
 
 ## 系统要求
 
@@ -47,7 +47,7 @@ Get-FileHash .\TopHoverPanel.exe -Algorithm SHA256
 
 ### 展开与收起
 
-将鼠标移动到主显示器顶部最右侧区域，停留约 `200ms` 后面板展开。鼠标离开面板约 `300ms` 后，面板自动收起。
+将鼠标移动到主显示器顶部最右侧区域，停留约 `200ms` 后面板展开。鼠标离开面板约 `120ms` 后，面板自动收起。
 
 以下操作也可以控制面板：
 
@@ -112,8 +112,8 @@ Get-FileHash .\TopHoverPanel.exe -Algorithm SHA256
 [Panel]
 Url=https://chatgpt.com
 Height=72%
-Width=24%
-PosX=Right
+Width=55%
+PosX=Center
 TitleBarCropDip=36
 TabBarHeightDip=40
 
@@ -132,8 +132,8 @@ HotZonePx=2
 HotZoneStartPct=75
 HotZoneEndPct=100
 ShowDelayMs=200
-HideDelayMs=300
-AnimDurationMs=220
+HideDelayMs=120
+AnimDurationMs=160
 AnimStyle=Pop
 BottomTolerancePx=8
 
@@ -153,8 +153,8 @@ EdgeProfile=
 |---|---|---|
 | `Url` | `https://chatgpt.com` | `[Sites]` 为空时使用的兜底网址 |
 | `Height` | `72%` | 面板总高度，支持百分比、`Full` 或像素值，例如 `900` |
-| `Width` | `24%` | 面板宽度，支持 `Full`、百分比或像素值，建议最小 `16%` 或 `360px` |
-| `PosX` | `Right` | 水平位置，支持 `Right`、`Center`、`Left` 或百分比 |
+| `Width` | `55%` | 面板宽度，支持 `Full`、百分比或像素值，建议最小 `16%` 或 `360px` |
+| `PosX` | `Center` | 水平位置，支持 `Center`、`Right`、`Left` 或百分比 |
 | `TitleBarCropDip` | `36` | Edge 应用窗口标题栏裁剪高度，单位为 DIP，`0` 表示保留原生标题栏 |
 | `TabBarHeightDip` | `40` | 顶部站点切换条高度，单位为 DIP，`0` 表示隐藏 |
 
@@ -184,8 +184,8 @@ EdgeProfile=
 | `HotZoneStartPct` | `75` | 触发区域水平起点百分比 |
 | `HotZoneEndPct` | `100` | 触发区域水平终点百分比 |
 | `ShowDelayMs` | `200` | 悬停多少毫秒后展开 |
-| `HideDelayMs` | `300` | 鼠标离开多少毫秒后收起 |
-| `AnimDurationMs` | `220` | 动画时长，单位为毫秒，`0` 表示关闭动画 |
+| `HideDelayMs` | `120` | 鼠标离开多少毫秒后收起 |
+| `AnimDurationMs` | `160` | 动画时长，单位为毫秒，`0` 表示关闭动画 |
 | `AnimStyle` | `Pop` | 动画风格，支持 `Pop`、`Slide` 和 `Reveal` |
 | `BottomTolerancePx` | `8` | 底部容差带，减少擦边时误收起 |
 

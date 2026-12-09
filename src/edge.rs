@@ -146,6 +146,27 @@ pub fn snapshot_edge_windows() -> HashSet<isize> {
     set
 }
 
+fn app_window_args(url: &str, profile: &str, initial_w: i32, initial_h: i32) -> Vec<String> {
+    let mut args = vec![
+        format!("--app={url}"),
+        "--no-first-run".to_string(),
+        "--no-default-browser-check".to_string(),
+        "--no-session-restore".to_string(),
+        "--disable-session-crashed-bubble".to_string(),
+        format!(
+            "--window-size={},{}",
+            initial_w.max(320),
+            initial_h.max(240)
+        ),
+    ];
+
+    let prof = profile.trim();
+    if !prof.is_empty() {
+        args.push(format!("--profile-directory={prof}"));
+    }
+    args
+}
+
 pub fn spawn_and_capture_app_window(
     edge_exe: &Path,
     url: &str,
@@ -160,18 +181,7 @@ pub fn spawn_and_capture_app_window(
 
     let mut cmd = Command::new(edge_exe);
     cmd.creation_flags(CREATE_NO_WINDOW)
-        .arg(format!("--app={url}"))
-        .arg("--new-window")
-        .arg(format!(
-            "--window-size={},{}",
-            initial_w.max(320),
-            initial_h.max(240)
-        ));
-
-    let prof = profile.trim();
-    if !prof.is_empty() {
-        cmd.arg(format!("--profile-directory={prof}"));
-    }
+        .args(app_window_args(url, profile, initial_w, initial_h));
 
     if cmd.spawn().is_err() {
         return None;
@@ -545,5 +555,36 @@ pub fn close_edge_window(hwnd: HWND) {
         unsafe {
             PostMessageW(hwnd, WM_CLOSE, 0, 0);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn app_window_args_do_not_request_an_extra_normal_window() {
+        let args = app_window_args("https://example.com", "", 480, 720);
+
+        assert!(args.iter().any(|arg| arg == "--app=https://example.com"));
+        assert!(args.iter().all(|arg| arg != "--new-window"));
+        assert!(args.iter().any(|arg| arg == "--no-session-restore"));
+        assert!(args
+            .iter()
+            .any(|arg| arg == "--disable-session-crashed-bubble"));
+        assert!(args.iter().any(|arg| arg == "--window-size=480,720"));
+        assert!(args
+            .iter()
+            .all(|arg| !arg.starts_with("--profile-directory=")));
+    }
+
+    #[test]
+    fn app_window_args_apply_profile_and_minimum_size() {
+        let args = app_window_args("https://example.com", " Profile 1 ", 100, 120);
+
+        assert!(args
+            .iter()
+            .any(|arg| arg == "--profile-directory=Profile 1"));
+        assert!(args.iter().any(|arg| arg == "--window-size=320,240"));
     }
 }

@@ -99,7 +99,7 @@ pub fn compute_geometry(mon: &MonitorInfo, cfg: &Config) -> PanelGeometry {
     let mon_h = mon.height();
 
     let min_w = ((mon_w as f32) * 0.16).round().max(360.0) as i32;
-    let raw_w = resolve_dimension(cfg.width, mon_w, 24.0);
+    let raw_w = resolve_dimension(cfg.width, mon_w, 55.0);
     let vis_w = raw_w.clamp(min_w.min(mon_w), mon_w);
     let vis_h = resolve_dimension(cfg.height, mon_h, 72.0);
     let raw_x = match cfg.pos_x {
@@ -256,9 +256,9 @@ mod tests {
         assert_eq!(g150.titlebar_crop_px, 54);
         assert_eq!(g100.tab_bar_h, 40);
         assert_eq!(g150.tab_bar_h, 60);
-        assert_eq!(g100.width_pct, 24);
-        assert_eq!(g100.vis_w, 614);
-        assert_eq!(g100.vis_x, 2560 - 614);
+        assert_eq!(g100.width_pct, 55);
+        assert_eq!(g100.vis_w, 1408);
+        assert_eq!(g100.vis_x, (2560 - 1408) / 2);
         assert_eq!(g100.vis_h, g100.web_h + g100.tab_bar_h);
     }
 
