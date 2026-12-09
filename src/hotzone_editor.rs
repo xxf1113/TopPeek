@@ -5,16 +5,16 @@ use crate::tabbar::to_wide;
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMNCRP_DISABLED, DWMWCP_DONOTROUND, DWMWA_NCRENDERING_POLICY,
-    DWMWA_WINDOW_CORNER_PREFERENCE,
+    DwmSetWindowAttribute, DWMNCRP_DISABLED, DWMWA_NCRENDERING_POLICY,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
     CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, InvalidateRect,
     LineTo, MoveToEx, RoundRect, SelectObject, SetBkMode, SetTextColor, UpdateWindow,
     CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_LEFT,
-    DT_SINGLELINE, DT_VCENTER, FF_SWISS, FW_MEDIUM, FW_SEMIBOLD, HDC, HFONT,
-    OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
+    DT_SINGLELINE, DT_VCENTER, FF_SWISS, FW_MEDIUM, FW_SEMIBOLD, HDC, HFONT, OUT_DEFAULT_PRECIS,
+    PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
@@ -59,14 +59,8 @@ enum ControlTarget {
 pub(crate) enum DragMode {
     ResizeLeft,
     ResizeRight,
-    MoveZone {
-        grab_offset_pct: f32,
-        span_pct: f32,
-    },
-    Sweep {
-        anchor_x: i32,
-        activated: bool,
-    },
+    MoveZone { grab_offset_pct: f32, span_pct: f32 },
+    Sweep { anchor_x: i32, activated: bool },
 }
 
 #[derive(Clone)]
@@ -388,8 +382,7 @@ impl EditorState {
                 self.done = true;
             }
             ControlTarget::Confirm => {
-                let (s, e, px) =
-                    normalize_hot_zone(self.start_pct, self.end_pct, self.hot_zone_px);
+                let (s, e, px) = normalize_hot_zone(self.start_pct, self.end_pct, self.hot_zone_px);
                 self.result = Some(HotZoneResult {
                     start_pct: s,
                     end_pct: e,
@@ -500,16 +493,21 @@ pub fn show_hotzone_editor(
         SetFocus(hwnd);
 
         let mut msg: MSG = std::mem::zeroed();
-        while !(*state_ptr).done {
-            let ret = GetMessageW(&mut msg, null_mut(), 0, 0);
-            if ret <= 0 {
-                if ret == 0 {
-                    PostQuitMessage(msg.wParam as i32);
+        if !(*state_ptr).done {
+            loop {
+                let ret = GetMessageW(&mut msg, null_mut(), 0, 0);
+                if ret <= 0 {
+                    if ret == 0 {
+                        PostQuitMessage(msg.wParam as i32);
+                    }
+                    break;
                 }
-                break;
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+                if (*state_ptr).done {
+                    break;
+                }
             }
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
         }
 
         let result = (*state_ptr).result.take();
@@ -603,13 +601,8 @@ unsafe extern "system" fn editor_wnd_proc(
                     }
                 );
                 if active_sweep {
-                    let (ns, ne) = apply_drag_update(
-                        mode,
-                        pt.x,
-                        state.mon_w,
-                        state.start_pct,
-                        state.end_pct,
-                    );
+                    let (ns, ne) =
+                        apply_drag_update(mode, pt.x, state.mon_w, state.start_pct, state.end_pct);
                     if !approx_eq(ns, state.start_pct) || !approx_eq(ne, state.end_pct) {
                         state.start_pct = ns;
                         state.end_pct = ne;
@@ -798,7 +791,7 @@ unsafe fn create_ui_font(dpi: u32, size_dip: i32, bold: bool) -> HFONT {
 
 unsafe fn draw_round_rect(hdc: HDC, r: &RECT, fill_col: u32, border_col: u32, radius: i32) {
     let brush = CreateSolidBrush(fill_col);
-    let pen = CreatePen(PS_SOLID as i32, 1, border_col);
+    let pen = CreatePen(PS_SOLID, 1, border_col);
     let old_b = SelectObject(hdc, brush);
     let old_p = SelectObject(hdc, pen);
     RoundRect(hdc, r.left, r.top, r.right, r.bottom, radius, radius);
@@ -841,8 +834,8 @@ unsafe fn paint_editor(hwnd: HWND, state: &EditorState) {
     SetBkMode(mem_dc, TRANSPARENT as i32);
     SetTextColor(mem_dc, COL_TEXT_MUTED);
 
-    let minor_pen = CreatePen(PS_SOLID as i32, 1, COL_TICK_MINOR);
-    let major_pen = CreatePen(PS_SOLID as i32, 1, COL_TICK_MAJOR);
+    let minor_pen = CreatePen(PS_SOLID, 1, COL_TICK_MINOR);
+    let major_pen = CreatePen(PS_SOLID, 1, COL_TICK_MAJOR);
     for step in (5..100).step_by(5) {
         let tx = ((w as f32) * (step as f32 / 100.0)).round() as i32;
         let is_major = step % 10 == 0;
@@ -921,7 +914,7 @@ unsafe fn paint_editor(hwnd: HWND, state: &EditorState) {
     FillRect(mem_dc, &hot_band_rc, hot_brush);
     DeleteObject(hot_brush);
 
-    let edge_pen = CreatePen(PS_SOLID as i32, 1, COL_HOT_EDGE);
+    let edge_pen = CreatePen(PS_SOLID, 1, COL_HOT_EDGE);
     let old_edge_pen = SelectObject(mem_dc, edge_pen);
     MoveToEx(mem_dc, zx1, hot_h.min(state.track_h - 1), null_mut());
     LineTo(mem_dc, zx2, hot_h.min(state.track_h - 1));
@@ -1002,7 +995,7 @@ unsafe fn paint_editor(hwnd: HWND, state: &EditorState) {
     FillRect(mem_dc, &tb_rc, tb_brush);
     DeleteObject(tb_brush);
 
-    let border_pen = CreatePen(PS_SOLID as i32, 1, COL_BORDER);
+    let border_pen = CreatePen(PS_SOLID, 1, COL_BORDER);
     let old_bp = SelectObject(mem_dc, border_pen);
     MoveToEx(mem_dc, 0, state.track_h, null_mut());
     LineTo(mem_dc, w, state.track_h);

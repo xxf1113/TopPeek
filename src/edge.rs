@@ -8,9 +8,9 @@ use std::thread;
 use std::time::Duration;
 use windows_sys::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, MAX_PATH, RECT};
 use windows_sys::Win32::Graphics::Dwm::{
-    DwmFlush, DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWCP_ROUND, DWMWA_BORDER_COLOR,
-    DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_TRANSITIONS_FORCEDISABLED,
-    DWMWA_WINDOW_CORNER_PREFERENCE,
+    DwmFlush, DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CLOAKED,
+    DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DWMWCP_ROUND,
 };
 use windows_sys::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -418,7 +418,11 @@ pub fn set_edge_topmost(hwnd: HWND, topmost: bool) {
     if !is_valid_window(hwnd) {
         return;
     }
-    let insert_after = if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
+    let insert_after = if topmost {
+        HWND_TOPMOST
+    } else {
+        HWND_NOTOPMOST
+    };
     unsafe {
         SetWindowPos(
             hwnd,
@@ -446,7 +450,15 @@ pub fn resize_edge_no_zorder(
     let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
 
     unsafe {
-        SetWindowPos(edge_hwnd, std::ptr::null_mut(), win_x, win_y, win_w, win_h, flags);
+        SetWindowPos(
+            edge_hwnd,
+            std::ptr::null_mut(),
+            win_x,
+            win_y,
+            win_w,
+            win_h,
+            flags,
+        );
     }
 }
 

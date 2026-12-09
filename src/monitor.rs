@@ -111,7 +111,9 @@ pub fn compute_geometry(mon: &MonitorInfo, cfg: &Config) -> PanelGeometry {
     };
     let vis_x = raw_x.clamp(mon.left, (mon.right - vis_w).max(mon.left));
     let vis_y = mon.top;
-    let width_pct = ((vis_w as f32 / mon_w as f32) * 100.0).round().clamp(1.0, 100.0) as i32;
+    let width_pct = ((vis_w as f32 / mon_w as f32) * 100.0)
+        .round()
+        .clamp(1.0, 100.0) as i32;
 
     let tab_bar_h = if cfg.tab_bar_height_dip > 0 {
         mon.dip_to_px(cfg.tab_bar_height_dip).clamp(24, 96)
@@ -169,7 +171,7 @@ pub fn is_fullscreen_active(mon: &MonitorInfo, ignored_hwnds: &[HWND]) -> bool {
         if fg.is_null() {
             return false;
         }
-        if ignored_hwnds.iter().any(|&h| h == fg) {
+        if ignored_hwnds.contains(&fg) {
             return false;
         }
 
@@ -263,8 +265,10 @@ mod tests {
     #[test]
     fn horizontal_positions_and_clamping_work() {
         let mon = sample_monitor(96);
-        let mut cfg = Config::default();
-        cfg.width = crate::config::Dimension::Percent(25.0);
+        let mut cfg = Config {
+            width: crate::config::Dimension::Percent(25.0),
+            ..Config::default()
+        };
 
         cfg.pos_x = HorizontalPos::Left;
         let gl = compute_geometry(&mon, &cfg);
@@ -296,11 +300,41 @@ mod tests {
         let geom = compute_geometry(&mon, &cfg);
 
         // Rightmost 1/4 of 2560px is [1920, 2560)
-        assert!(!is_in_hot_zone(POINT { x: 100, y: 0 }, &mon, 2, 75.0, 100.0));
-        assert!(!is_in_hot_zone(POINT { x: 1919, y: 0 }, &mon, 2, 75.0, 100.0));
-        assert!(is_in_hot_zone(POINT { x: 1920, y: 0 }, &mon, 2, 75.0, 100.0));
-        assert!(is_in_hot_zone(POINT { x: 2559, y: 1 }, &mon, 2, 75.0, 100.0));
-        assert!(!is_in_hot_zone(POINT { x: 2559, y: 2 }, &mon, 2, 75.0, 100.0));
+        assert!(!is_in_hot_zone(
+            POINT { x: 100, y: 0 },
+            &mon,
+            2,
+            75.0,
+            100.0
+        ));
+        assert!(!is_in_hot_zone(
+            POINT { x: 1919, y: 0 },
+            &mon,
+            2,
+            75.0,
+            100.0
+        ));
+        assert!(is_in_hot_zone(
+            POINT { x: 1920, y: 0 },
+            &mon,
+            2,
+            75.0,
+            100.0
+        ));
+        assert!(is_in_hot_zone(
+            POINT { x: 2559, y: 1 },
+            &mon,
+            2,
+            75.0,
+            100.0
+        ));
+        assert!(!is_in_hot_zone(
+            POINT { x: 2559, y: 2 },
+            &mon,
+            2,
+            75.0,
+            100.0
+        ));
 
         assert!(is_in_panel_area(
             POINT {
@@ -318,14 +352,7 @@ mod tests {
             &geom,
             8
         ));
-        assert!(!is_in_panel_area(
-            POINT {
-                x: 500,
-                y: 200
-            },
-            &geom,
-            8
-        ));
+        assert!(!is_in_panel_area(POINT { x: 500, y: 200 }, &geom, 8));
     }
 
     #[test]

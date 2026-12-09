@@ -4,24 +4,24 @@ use crate::monitor::PanelGeometry;
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMNCRP_DISABLED, DWMWCP_DONOTROUND, DWMWA_NCRENDERING_POLICY,
-    DWMWA_WINDOW_CORNER_PREFERENCE,
+    DwmSetWindowAttribute, DWMNCRP_DISABLED, DWMWA_NCRENDERING_POLICY,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
-    CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC,
-    InvalidateRect, LineTo, MoveToEx, ReleaseDC, SelectObject, SetBkMode, SetTextColor,
-    UpdateWindow, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH,
-    DT_CENTER, DT_END_ELLIPSIS, DT_SINGLELINE, DT_VCENTER, FF_SWISS, FW_NORMAL, FW_SEMIBOLD, HDC,
-    HFONT, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
+    CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC, InvalidateRect,
+    LineTo, MoveToEx, ReleaseDC, SelectObject, SetBkMode, SetTextColor, UpdateWindow,
+    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER,
+    DT_END_ELLIPSIS, DT_SINGLELINE, DT_VCENTER, FF_SWISS, FW_NORMAL, FW_SEMIBOLD, HDC, HFONT,
+    OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
 };
 use windows_sys::Win32::Graphics::GdiPlus::{
     FillModeAlternate, GdipAddPathArc, GdipClosePathFigure, GdipCreateFromHDC, GdipCreatePath,
     GdipCreatePen1, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics, GdipDeletePath,
     GdipDeletePen, GdipDrawArc, GdipDrawLine, GdipDrawPath, GdipDrawPolygon, GdipFillPath,
-    GdipFillPolygon, GdipSetPenEndCap, GdipSetPenLineJoin, GdipSetPenStartCap, GdipSetSmoothingMode,
-    GpBrush, GpGraphics, GpPath, GpPen, GpSolidFill, LineCapRound, LineJoinRound, PointF,
-    SmoothingModeAntiAlias, UnitPixel,
+    GdipFillPolygon, GdipSetPenEndCap, GdipSetPenLineJoin, GdipSetPenStartCap,
+    GdipSetSmoothingMode, GpBrush, GpGraphics, GpPath, GpPen, GpSolidFill, LineCapRound,
+    LineJoinRound, PointF, SmoothingModeAntiAlias, UnitPixel,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::{
@@ -886,10 +886,7 @@ fn hit_test(state: &TabBarState, pt: POINT) -> Option<HitTarget> {
         return Some(HitTarget::ResizeRight);
     }
     state.buttons.iter().find_map(|b| {
-        if pt.x >= b.rect.left
-            && pt.x < b.rect.right
-            && pt.y >= b.rect.top
-            && pt.y < b.rect.bottom
+        if pt.x >= b.rect.left && pt.x < b.rect.right && pt.y >= b.rect.top && pt.y < b.rect.bottom
         {
             Some(b.target)
         } else {
@@ -1007,8 +1004,22 @@ unsafe fn draw_vector_icon(
             let rad = (-75.0_f32).to_radians();
             let ax = cx + r * rad.cos();
             let ay = cy + r * rad.sin();
-            GdipDrawLine(g, pen, ax + 0.1 * s, ay + 0.2 * s, ax + 3.3 * s, ay + 0.2 * s);
-            GdipDrawLine(g, pen, ax + 0.1 * s, ay + 0.2 * s, ax + 0.2 * s, ay + 3.2 * s);
+            GdipDrawLine(
+                g,
+                pen,
+                ax + 0.1 * s,
+                ay + 0.2 * s,
+                ax + 3.3 * s,
+                ay + 0.2 * s,
+            );
+            GdipDrawLine(
+                g,
+                pen,
+                ax + 0.1 * s,
+                ay + 0.2 * s,
+                ax + 0.2 * s,
+                ay + 3.2 * s,
+            );
         }
         HitTarget::Pin => {
             // Geometric 45-degree pushpin centered inside 14x14 DIP
@@ -1109,7 +1120,7 @@ unsafe fn paint_tabbar_into_dc(mem_dc: HDC, w: i32, h: i32, state: &TabBarState)
     DeleteObject(bg_brush);
 
     // Subtle 1px outer top/side outline matching DWMWA_BORDER_COLOR
-    let outer_pen = CreatePen(PS_SOLID as i32, 1, pal.outer_border_bgr);
+    let outer_pen = CreatePen(PS_SOLID, 1, pal.outer_border_bgr);
     let old_pen = SelectObject(mem_dc, outer_pen);
     MoveToEx(mem_dc, 0, h - 1, null_mut());
     LineTo(mem_dc, 0, 0);
@@ -1119,7 +1130,7 @@ unsafe fn paint_tabbar_into_dc(mem_dc: HDC, w: i32, h: i32, state: &TabBarState)
     DeleteObject(outer_pen);
 
     // Bottom 1px divider line separating top bar from webpage below (#E5E8EE)
-    let div_pen = CreatePen(PS_SOLID as i32, 1, pal.bottom_divider_bgr);
+    let div_pen = CreatePen(PS_SOLID, 1, pal.bottom_divider_bgr);
     let old_div_pen = SelectObject(mem_dc, div_pen);
     MoveToEx(mem_dc, 1, h - 1, null_mut());
     LineTo(mem_dc, w - 1, h - 1);
@@ -1133,7 +1144,7 @@ unsafe fn paint_tabbar_into_dc(mem_dc: HDC, w: i32, h: i32, state: &TabBarState)
         } else {
             pal.grip_idle_bgr
         };
-        let grip_pen = CreatePen(PS_SOLID as i32, scale(2, state.dpi).max(1), col);
+        let grip_pen = CreatePen(PS_SOLID, scale(2, state.dpi).max(1), col);
         let op = SelectObject(mem_dc, grip_pen);
         let gy1 = h / 2 - scale(5, state.dpi);
         let gy2 = h / 2 + scale(5, state.dpi);
@@ -1142,7 +1153,10 @@ unsafe fn paint_tabbar_into_dc(mem_dc: HDC, w: i32, h: i32, state: &TabBarState)
         SelectObject(mem_dc, op);
         DeleteObject(grip_pen);
     };
-    draw_grip(scale(4, state.dpi), state.hover == Some(HitTarget::ResizeLeft));
+    draw_grip(
+        scale(4, state.dpi),
+        state.hover == Some(HitTarget::ResizeLeft),
+    );
     draw_grip(
         w - scale(5, state.dpi),
         state.hover == Some(HitTarget::ResizeRight),
@@ -1226,17 +1240,18 @@ unsafe fn paint_tabbar_into_dc(mem_dc: HDC, w: i32, h: i32, state: &TabBarState)
                     } else {
                         pal.icon_stroke_argb
                     };
-                    draw_vector_icon(g, HitTarget::Pin, &btn.rect, stroke, state.pinned, state.dpi);
+                    draw_vector_icon(
+                        g,
+                        HitTarget::Pin,
+                        &btn.rect,
+                        stroke,
+                        state.pinned,
+                        state.dpi,
+                    );
                 }
                 HitTarget::Hide => {
                     if is_hovered {
-                        gdip_round_rect(
-                            g,
-                            &btn.rect,
-                            btn_r,
-                            Some(pal.close_hover_bg_argb),
-                            None,
-                        );
+                        gdip_round_rect(g, &btn.rect, btn_r, Some(pal.close_hover_bg_argb), None);
                     }
                     let stroke = if is_hovered {
                         pal.close_hover_stroke_argb
@@ -1247,13 +1262,7 @@ unsafe fn paint_tabbar_into_dc(mem_dc: HDC, w: i32, h: i32, state: &TabBarState)
                 }
                 HitTarget::Refresh | HitTarget::Narrow | HitTarget::Widen => {
                     if is_hovered {
-                        gdip_round_rect(
-                            g,
-                            &btn.rect,
-                            btn_r,
-                            Some(pal.icon_hover_bg_argb),
-                            None,
-                        );
+                        gdip_round_rect(g, &btn.rect, btn_r, Some(pal.icon_hover_bg_argb), None);
                     }
                     let stroke = if is_hovered {
                         pal.icon_stroke_hover_argb

@@ -315,7 +315,9 @@ pub fn parse_ini(content: &str) -> Config {
                 _ => {}
             },
             "behavior" => match key.to_ascii_lowercase().as_str() {
-                "pauseonfullscreen" => cfg.pause_on_fullscreen = parse_bool(val, cfg.pause_on_fullscreen),
+                "pauseonfullscreen" => {
+                    cfg.pause_on_fullscreen = parse_bool(val, cfg.pause_on_fullscreen)
+                }
                 "togglehotkey" => {
                     if val.is_empty() || val.eq_ignore_ascii_case("none") {
                         cfg.toggle_hotkey = None;
@@ -336,14 +338,13 @@ pub fn parse_ini(content: &str) -> Config {
                 "edgeprofile" => cfg.edge_profile = val.to_string(),
                 _ => {}
             },
-            "appearance" => match key.to_ascii_lowercase().as_str() {
-                "theme" => match val.trim().to_ascii_lowercase().as_str() {
-                    "light" => cfg.theme = Theme::Light,
-                    "dark" => cfg.theme = Theme::Dark,
-                    _ => {}
-                },
-                _ => {}
-            },
+            "appearance" if key.eq_ignore_ascii_case("theme") => {
+                if val.trim().eq_ignore_ascii_case("light") {
+                    cfg.theme = Theme::Light;
+                } else if val.trim().eq_ignore_ascii_case("dark") {
+                    cfg.theme = Theme::Dark;
+                }
+            }
             _ => {}
         }
     }
@@ -382,7 +383,12 @@ fn parse_horizontal_pos(val: &str) -> Option<HorizontalPos> {
         let pct = pct_str.trim().parse::<f32>().ok()?;
         return Some(HorizontalPos::Percent(pct.clamp(0.0, 100.0)));
     }
-    let px = s.strip_suffix("px").unwrap_or(s).trim().parse::<i32>().ok()?;
+    let px = s
+        .strip_suffix("px")
+        .unwrap_or(s)
+        .trim()
+        .parse::<i32>()
+        .ok()?;
     Some(HorizontalPos::Pixels(px))
 }
 
@@ -444,7 +450,12 @@ pub fn normalize_hot_zone(start_pct: f32, end_pct: f32, hot_zone_px: i32) -> (f3
     (start, end, px)
 }
 
-pub fn update_ini_key(path: &Path, target_section: &str, target_key: &str, new_value: &str) -> bool {
+pub fn update_ini_key(
+    path: &Path,
+    target_section: &str,
+    target_key: &str,
+    new_value: &str,
+) -> bool {
     let raw = fs::read_to_string(path).unwrap_or_else(|_| DEFAULT_CONFIG_INI.to_string());
     let eol = if raw.contains("\r\n") { "\r\n" } else { "\n" };
     let clean = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
@@ -605,7 +616,12 @@ pub fn parse_dimension(val: &str) -> Option<Dimension> {
         }
         return None;
     }
-    let px = s.strip_suffix("px").unwrap_or(s).trim().parse::<i32>().ok()?;
+    let px = s
+        .strip_suffix("px")
+        .unwrap_or(s)
+        .trim()
+        .parse::<i32>()
+        .ok()?;
     if px > 0 {
         Some(Dimension::Pixels(px))
     } else {
@@ -656,10 +672,7 @@ fn parse_site_entry(val: &str) -> Option<SiteEntry> {
 }
 
 pub fn infer_site_name(url: &str) -> String {
-    let no_scheme = url
-        .split_once("://")
-        .map(|(_, rest)| rest)
-        .unwrap_or(url);
+    let no_scheme = url.split_once("://").map(|(_, rest)| rest).unwrap_or(url);
     let host = no_scheme.split('/').next().unwrap_or(no_scheme);
     let clean_host = host.strip_prefix("www.").unwrap_or(host);
     clean_host
@@ -681,7 +694,11 @@ pub fn parse_hotkey(spec: &str) -> Option<HotkeySpec> {
     let key_part: String;
 
     if raw.contains('+') && !raw.starts_with('+') {
-        let parts: Vec<&str> = raw.split('+').map(|p| p.trim()).filter(|p| !p.is_empty()).collect();
+        let parts: Vec<&str> = raw
+            .split('+')
+            .map(|p| p.trim())
+            .filter(|p| !p.is_empty())
+            .collect();
         if parts.is_empty() {
             return None;
         }
@@ -837,7 +854,8 @@ mod tests {
 
     #[test]
     fn falls_back_to_panel_url_when_sites_empty() {
-        let ini = "\u{feff}[Panel]\nUrl=https://claude.ai\nHeight=700\nWidth=80%\n[Sites]\n; empty\n";
+        let ini =
+            "\u{feff}[Panel]\nUrl=https://claude.ai\nHeight=700\nWidth=80%\n[Sites]\n; empty\n";
         let cfg = parse_ini(ini);
         assert_eq!(cfg.height, Dimension::Pixels(700));
         assert_eq!(cfg.width, Dimension::Percent(80.0));
@@ -883,13 +901,34 @@ mod tests {
 
     #[test]
     fn parses_anim_styles() {
-        assert_eq!(parse_ini("[Trigger]\nAnimStyle=Pop\n").anim_style, AnimStyle::Pop);
-        assert_eq!(parse_ini("[Trigger]\nAnimStyle=c2\n").anim_style, AnimStyle::Pop);
-        assert_eq!(parse_ini("[Trigger]\nAnimStyle=Slide\n").anim_style, AnimStyle::Slide);
-        assert_eq!(parse_ini("[Trigger]\nAnimStyle=C1\n").anim_style, AnimStyle::Slide);
-        assert_eq!(parse_ini("[Trigger]\nAnimStyle=Reveal\n").anim_style, AnimStyle::Reveal);
-        assert_eq!(parse_ini("[Trigger]\nAnimStyle=c3\n").anim_style, AnimStyle::Reveal);
-        assert_eq!(parse_ini("[Trigger]\nAnimStyle=unknown\n").anim_style, AnimStyle::Pop);
+        assert_eq!(
+            parse_ini("[Trigger]\nAnimStyle=Pop\n").anim_style,
+            AnimStyle::Pop
+        );
+        assert_eq!(
+            parse_ini("[Trigger]\nAnimStyle=c2\n").anim_style,
+            AnimStyle::Pop
+        );
+        assert_eq!(
+            parse_ini("[Trigger]\nAnimStyle=Slide\n").anim_style,
+            AnimStyle::Slide
+        );
+        assert_eq!(
+            parse_ini("[Trigger]\nAnimStyle=C1\n").anim_style,
+            AnimStyle::Slide
+        );
+        assert_eq!(
+            parse_ini("[Trigger]\nAnimStyle=Reveal\n").anim_style,
+            AnimStyle::Reveal
+        );
+        assert_eq!(
+            parse_ini("[Trigger]\nAnimStyle=c3\n").anim_style,
+            AnimStyle::Reveal
+        );
+        assert_eq!(
+            parse_ini("[Trigger]\nAnimStyle=unknown\n").anim_style,
+            AnimStyle::Pop
+        );
     }
 
     #[test]
@@ -976,7 +1015,10 @@ mod tests {
     fn parses_appearance_theme() {
         assert_eq!(parse_ini("[Appearance]\nTheme=light\n").theme, Theme::Light);
         assert_eq!(parse_ini("[appearance]\ntheme = DARK\n").theme, Theme::Dark);
-        assert_eq!(parse_ini("[Appearance]\nTheme=unknown\n").theme, Theme::Light);
+        assert_eq!(
+            parse_ini("[Appearance]\nTheme=unknown\n").theme,
+            Theme::Light
+        );
         assert_eq!(format_theme(Theme::Light), "light");
         assert_eq!(format_theme(Theme::Dark), "dark");
     }

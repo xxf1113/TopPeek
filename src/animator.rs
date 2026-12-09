@@ -229,7 +229,7 @@ impl ProxyPaintState {
             } else {
                 // A cached snapshot can differ by a few pixels after layout rounding.
                 // Resample it once, before any animation frames are presented.
-                SetStretchBltMode(self.frame_dc, HALFTONE as i32);
+                SetStretchBltMode(self.frame_dc, HALFTONE);
                 SetBrushOrgEx(self.frame_dc, 0, 0, null_mut());
                 StretchBlt(
                     self.frame_dc,
@@ -482,6 +482,7 @@ impl AnimProxy {
 }
 
 #[cfg(test)]
+#[allow(clippy::items_after_test_module)]
 mod tests {
     use super::*;
 

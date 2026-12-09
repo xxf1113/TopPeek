@@ -1,10 +1,10 @@
 use std::thread;
 use std::time::Duration;
+use windows::core::VARIANT;
 use windows::Win32::Foundation::HWND as WinHWND;
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
-use windows::core::VARIANT;
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationElement, TreeScope_Descendants,
     UIA_ControlTypePropertyId, UIA_EditControlTypeId, UIA_IsKeyboardFocusablePropertyId,
@@ -49,9 +49,11 @@ pub fn force_foreground_window(hwnd: HWND) {
             0
         };
 
-        let attached_fg = fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, 1) != 0;
-        let attached_target =
-            target_tid != 0 && target_tid != cur_tid && AttachThreadInput(cur_tid, target_tid, 1) != 0;
+        let attached_fg =
+            fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, 1) != 0;
+        let attached_target = target_tid != 0
+            && target_tid != cur_tid
+            && AttachThreadInput(cur_tid, target_tid, 1) != 0;
 
         SetForegroundWindow(hwnd);
 
@@ -80,7 +82,8 @@ fn focus_webpage_input_sync(raw_hwnd: isize, visible_top_y: i32) -> windows::cor
         initialized: hr.is_ok(),
     };
 
-    let uia: IUIAutomation = unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)? };
+    let uia: IUIAutomation =
+        unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)? };
     let win_hwnd = WinHWND(raw_hwnd as *mut core::ffi::c_void);
 
     // If an editable input inside the visible panel already has focus, leave it alone.

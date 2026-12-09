@@ -110,7 +110,12 @@ impl TrayIcon {
             }
 
             AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
-            AppendMenuW(menu, MF_STRING, ID_REFRESH, to_wide("刷新当前网页").as_ptr());
+            AppendMenuW(
+                menu,
+                MF_STRING,
+                ID_REFRESH,
+                to_wide("刷新当前网页").as_ptr(),
+            );
             AppendMenuW(
                 menu,
                 if pinned {
@@ -137,7 +142,12 @@ impl TrayIcon {
                 format_pct_value(cfg.hot_zone_end_pct),
                 cfg.hot_zone_px
             );
-            AppendMenuW(menu, MF_STRING, ID_EDIT_HOTZONE, to_wide(&hz_label).as_ptr());
+            AppendMenuW(
+                menu,
+                MF_STRING,
+                ID_EDIT_HOTZONE,
+                to_wide(&hz_label).as_ptr(),
+            );
             AppendMenuW(
                 menu,
                 if cfg.theme == Theme::Light {

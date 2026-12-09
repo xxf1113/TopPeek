@@ -5,8 +5,8 @@ use crate::tabbar::to_wide;
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWCP_ROUND, DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
-    DWMWA_WINDOW_CORNER_PREFERENCE,
+    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     CreateFontW, CreateSolidBrush, DeleteObject, InvalidateRect, SetBkColor, SetTextColor,
@@ -19,12 +19,12 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
     GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, IsDialogMessageW, LoadCursorW,
-    PostQuitMessage, RegisterClassExW, SendMessageW, SetWindowLongPtrW, SetWindowTextW,
-    ShowWindow, TranslateMessage, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CREATESTRUCTW,
-    ES_AUTOHSCROLL, GWLP_USERDATA, IDCANCEL, IDC_ARROW, IDOK, MSG, SW_SHOW, WM_CLOSE, WM_COMMAND,
-    WM_CREATE, WM_CTLCOLORDLG, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_SETFONT, WNDCLASSEXW,
-    WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_DLGMODALFRAME, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU,
-    WS_TABSTOP, WS_VISIBLE,
+    PostQuitMessage, RegisterClassExW, SendMessageW, SetWindowLongPtrW, SetWindowTextW, ShowWindow,
+    TranslateMessage, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CREATESTRUCTW, ES_AUTOHSCROLL,
+    GWLP_USERDATA, IDCANCEL, IDC_ARROW, IDOK, MSG, SW_SHOW, WM_CLOSE, WM_COMMAND, WM_CREATE,
+    WM_CTLCOLORDLG, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_SETFONT, WNDCLASSEXW, WS_BORDER,
+    WS_CAPTION, WS_CHILD, WS_EX_DLGMODALFRAME, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_TABSTOP,
+    WS_VISIBLE,
 };
 
 pub struct SiteDialogResult {
@@ -117,8 +117,14 @@ pub fn show_site_dialog(
         let win_w = scale(390, dpi);
         let win_h = scale(214, dpi);
         let mon = primary_monitor();
-        let x = anchor_x.clamp(mon.work_left + 8, (mon.work_right - win_w - 8).max(mon.work_left));
-        let y = anchor_y.clamp(mon.work_top + 8, (mon.work_bottom - win_h - 8).max(mon.work_top));
+        let x = anchor_x.clamp(
+            mon.work_left + 8,
+            (mon.work_right - win_w - 8).max(mon.work_left),
+        );
+        let y = anchor_y.clamp(
+            mon.work_top + 8,
+            (mon.work_bottom - win_h - 8).max(mon.work_top),
+        );
 
         let bg_brush = CreateSolidBrush(bg_col);
         let input_brush = CreateSolidBrush(input_bg_col);
@@ -301,13 +307,7 @@ pub fn show_site_dialog(
         );
 
         for ctrl in [
-            lbl_url,
-            url_edit,
-            lbl_name,
-            name_edit,
-            err_label,
-            ok_btn,
-            cancel_btn,
+            lbl_url, url_edit, lbl_name, name_edit, err_label, ok_btn, cancel_btn,
         ] {
             if !ctrl.is_null() {
                 SendMessageW(ctrl, WM_SETFONT, font as usize, 1);
@@ -329,17 +329,22 @@ pub fn show_site_dialog(
         }
 
         let mut msg: MSG = std::mem::zeroed();
-        while !(*state_ptr).done {
-            let ret = GetMessageW(&mut msg, null_mut(), 0, 0);
-            if ret <= 0 {
-                if ret == 0 {
-                    PostQuitMessage(msg.wParam as i32);
+        if !(*state_ptr).done {
+            loop {
+                let ret = GetMessageW(&mut msg, null_mut(), 0, 0);
+                if ret <= 0 {
+                    if ret == 0 {
+                        PostQuitMessage(msg.wParam as i32);
+                    }
+                    break;
                 }
-                break;
-            }
-            if IsDialogMessageW(dlg, &msg) == 0 {
-                TranslateMessage(&msg);
-                DispatchMessageW(&msg);
+                if IsDialogMessageW(dlg, &msg) == 0 {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                if (*state_ptr).done {
+                    break;
+                }
             }
         }
 

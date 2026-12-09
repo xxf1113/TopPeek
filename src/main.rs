@@ -7,11 +7,13 @@ mod edge;
 mod focus;
 mod hotzone_editor;
 mod monitor;
+mod tab_switcher;
 mod tabbar;
 mod tray;
 
 use animator::{
-    animation_progress, capture_screen_rect, slide_distance, wake_threshold, AnimProxy, SiteSnapshot,
+    animation_progress, capture_screen_rect, slide_distance, wake_threshold, AnimProxy,
+    SiteSnapshot,
 };
 use config::{
     config_path, format_dimension, format_horizontal_pos, format_pct_value, format_theme,
@@ -26,29 +28,28 @@ use edge::{
     spawn_and_capture_app_window, wait_vsync, FrameInsets,
 };
 use monitor::{
-    compute_geometry, ease_out_cubic, is_fullscreen_active, is_in_hot_zone,
-    is_in_panel_area, primary_monitor, MonitorInfo, PanelGeometry,
+    compute_geometry, ease_out_cubic, is_fullscreen_active, is_in_hot_zone, is_in_panel_area,
+    primary_monitor, MonitorInfo, PanelGeometry,
 };
 use std::path::PathBuf;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::time::Instant;
+use tab_switcher::{TabSwitcher, WM_SWITCHER_PICK};
 use tabbar::{
     to_wide, TabBar, WM_TAB_BEGIN_DRAG, WM_TAB_BEGIN_REORDER, WM_TAB_CONTEXT_MENU, WM_TAB_HIDE_NOW,
     WM_TAB_NARROW, WM_TAB_REFRESH, WM_TAB_SWITCH_SITE, WM_TAB_TOGGLE_PIN, WM_TAB_WIDEN,
 };
 use tray::{
-    append_width_pos_submenu, TrayIcon, ID_EDIT_HOTZONE, ID_EXIT, ID_OPEN_CONFIG, ID_PAUSE,
-    ID_PIN, ID_POS_CENTER, ID_POS_LEFT, ID_POS_RIGHT, ID_REFRESH, ID_RELOAD_CONFIG, ID_SITE_BASE,
+    append_width_pos_submenu, TrayIcon, ID_EDIT_HOTZONE, ID_EXIT, ID_OPEN_CONFIG, ID_PAUSE, ID_PIN,
+    ID_POS_CENTER, ID_POS_LEFT, ID_POS_RIGHT, ID_REFRESH, ID_RELOAD_CONFIG, ID_SITE_BASE,
     ID_TOGGLE, ID_TOGGLE_THEME, ID_WIDTH_100, ID_WIDTH_24, ID_WIDTH_35, ID_WIDTH_50, ID_WIDTH_75,
     WM_APP_TRAY,
 };
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM,
 };
-use windows_sys::Win32::Graphics::GdiPlus::{
-    GdiplusShutdown, GdiplusStartup, GdiplusStartupInput,
-};
+use windows_sys::Win32::Graphics::GdiPlus::{GdiplusShutdown, GdiplusStartup, GdiplusStartupInput};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
@@ -59,30 +60,35 @@ use windows_sys::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, VK_CONTROL, VK_ESCAPE, VK_LBUTTON,
-    VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_TAB,
+    GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LBUTTON,
+    VK_LEFT, VK_LWIN, VK_MENU, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_TAB, VK_UP,
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CallNextHookEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
     DestroyWindow, DispatchMessageW, GetCursorPos, GetForegroundWindow, GetMessageW,
     GetWindowLongPtrW, KillTimer, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW,
-    SetForegroundWindow, SetWindowLongPtrW, SetTimer, SetWindowsHookExW, TrackPopupMenu,
-    TranslateMessage, UnhookWindowsHookEx, WindowFromPoint, CREATESTRUCTW,
-    EVENT_SYSTEM_FOREGROUND, GWLP_USERDATA, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MF_GRAYED,
-    MF_SEPARATOR, MF_STRING, MSG, PM_REMOVE, SW_SHOWNORMAL, TPM_LEFTALIGN, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, TPM_TOPALIGN, WH_KEYBOARD_LL, WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLOSE,
-    WM_COMMAND, WM_CREATE, WM_DESTROY, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONUP, WM_NULL,
-    WM_QUIT, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW,
+    SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowsHookExW, TrackPopupMenu,
+    TranslateMessage, UnhookWindowsHookEx, WindowFromPoint, CREATESTRUCTW, EVENT_SYSTEM_FOREGROUND,
+    GWLP_USERDATA, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG,
+    PM_REMOVE, SW_SHOWNORMAL, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TPM_TOPALIGN,
+    WH_KEYBOARD_LL, WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY,
+    WM_DISPLAYCHANGE, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONUP, WM_NULL, WM_QUIT,
+    WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW,
 };
 
 const TIMER_POLL: usize = 1;
 const TIMER_PRELOAD: usize = 3;
+const TIMER_TAB_HOLD: usize = 4;
 
 const POLL_INTERVAL_MS: u32 = 50;
+const TAB_HOLD_DELAY_MS: u32 = 180;
 const HOTKEY_ID: i32 = 1;
 const WM_APP_FOREGROUND_CHANGED: u32 = WM_APP + 30;
-const WM_APP_CYCLE_SITE: u32 = WM_APP + 31;
+const WM_APP_TAB_HOLD_DOWN: u32 = WM_APP + 31;
+const WM_APP_TAB_HOLD_UP: u32 = WM_APP + 32;
+const WM_APP_SWITCHER_NAV: u32 = WM_APP + 33;
+const WM_APP_SWITCHER_CANCEL: u32 = WM_APP + 34;
 
 static CONTROLLER_HWND: AtomicIsize = AtomicIsize::new(0);
 static ACTIVE_EDGE_HWND: AtomicIsize = AtomicIsize::new(0);
@@ -90,6 +96,10 @@ static TABBAR_HWND: AtomicIsize = AtomicIsize::new(0);
 static ENABLE_TAB_CYCLE: AtomicBool = AtomicBool::new(false);
 static SWALLOWED_TAB_DOWN: AtomicBool = AtomicBool::new(false);
 static SWALLOWED_ESC_DOWN: AtomicBool = AtomicBool::new(false);
+static TAB_IS_HELD: AtomicBool = AtomicBool::new(false);
+static TAB_FORWARD: AtomicBool = AtomicBool::new(true);
+static TAB_SWITCHER_OPEN: AtomicBool = AtomicBool::new(false);
+static TAB_HOLD_DONE: AtomicBool = AtomicBool::new(false);
 
 fn is_left_mouse_down() -> bool {
     unsafe { (GetAsyncKeyState(VK_LBUTTON as i32) as u16 & 0x8000) != 0 }
@@ -125,8 +135,27 @@ unsafe extern "system" fn keyboard_hook_proc(
         let kb = &*(lparam as *const KBDLLHOOKSTRUCT);
         let msg = wparam as u32;
         if (kb.flags & LLKHF_INJECTED) == 0 {
-            if kb.vkCode == VK_TAB as u32 && ENABLE_TAB_CYCLE.load(Ordering::Relaxed) {
-                if msg == WM_KEYDOWN {
+            if kb.vkCode == VK_TAB as u32 {
+                if msg == WM_KEYUP && SWALLOWED_TAB_DOWN.swap(false, Ordering::Relaxed) {
+                    let held = TAB_IS_HELD.swap(false, Ordering::Relaxed);
+                    let done = TAB_HOLD_DONE.swap(false, Ordering::Relaxed);
+                    if held && !done {
+                        let ctrl = CONTROLLER_HWND.load(Ordering::Relaxed);
+                        if ctrl != 0 {
+                            PostMessageW(
+                                ctrl as HWND,
+                                WM_APP_TAB_HOLD_UP,
+                                usize::from(TAB_FORWARD.load(Ordering::Relaxed)),
+                                0,
+                            );
+                        }
+                    }
+                    return 1;
+                }
+                if msg == WM_KEYDOWN && SWALLOWED_TAB_DOWN.load(Ordering::Relaxed) {
+                    return 1;
+                }
+                if msg == WM_KEYDOWN && ENABLE_TAB_CYCLE.load(Ordering::Relaxed) {
                     let active_edge = ACTIVE_EDGE_HWND.load(Ordering::Relaxed) as HWND;
                     if !active_edge.is_null() {
                         let alt_down = (GetAsyncKeyState(VK_MENU as i32) as u16 & 0x8000) != 0;
@@ -143,23 +172,56 @@ unsafe extern "system" fn keyboard_hook_proc(
 
                             if fg_on_panel || over_tabbar {
                                 let ctrl = CONTROLLER_HWND.load(Ordering::Relaxed);
-                                if ctrl != 0 {
+                                if ctrl != 0 && !TAB_IS_HELD.swap(true, Ordering::Relaxed) {
                                     let shift_down =
                                         (GetAsyncKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0;
+                                    let forward = !shift_down;
+                                    TAB_FORWARD.store(forward, Ordering::Relaxed);
+                                    TAB_HOLD_DONE.store(false, Ordering::Relaxed);
                                     SWALLOWED_TAB_DOWN.store(true, Ordering::Relaxed);
                                     PostMessageW(
                                         ctrl as HWND,
-                                        WM_APP_CYCLE_SITE,
-                                        if shift_down { 0 } else { 1 },
+                                        WM_APP_TAB_HOLD_DOWN,
+                                        usize::from(forward),
                                         0,
                                     );
+                                }
+                                if ctrl != 0 {
                                     return 1;
                                 }
                             }
                         }
                     }
-                } else if msg == WM_KEYUP && SWALLOWED_TAB_DOWN.swap(false, Ordering::Relaxed) {
-                    return 1;
+                }
+            } else if TAB_SWITCHER_OPEN.load(Ordering::Relaxed) {
+                let action = match kb.vkCode {
+                    code if code == VK_LEFT as u32
+                        || code == VK_RIGHT as u32
+                        || code == VK_UP as u32
+                        || code == VK_DOWN as u32 =>
+                    {
+                        Some((WM_APP_SWITCHER_NAV, kb.vkCode as usize, false))
+                    }
+                    code if (0x31..=0x39).contains(&code) => {
+                        Some((WM_SWITCHER_PICK, (code - 0x31) as usize, true))
+                    }
+                    code if code == VK_RETURN as u32 => Some((WM_APP_TAB_HOLD_UP, 1, true)),
+                    code if code == VK_ESCAPE as u32 => Some((WM_APP_SWITCHER_CANCEL, 0, true)),
+                    _ => None,
+                };
+                if let Some((message, value, finishes_hold)) = action {
+                    if msg == WM_KEYDOWN {
+                        if finishes_hold {
+                            TAB_HOLD_DONE.store(true, Ordering::Relaxed);
+                        }
+                        let ctrl = CONTROLLER_HWND.load(Ordering::Relaxed);
+                        if ctrl != 0 {
+                            PostMessageW(ctrl as HWND, message, value, 0);
+                        }
+                    }
+                    if msg == WM_KEYDOWN || msg == WM_KEYUP {
+                        return 1;
+                    }
                 }
             } else if kb.vkCode == VK_ESCAPE as u32 {
                 if msg == WM_KEYDOWN {
@@ -263,6 +325,7 @@ struct AppState {
     mon: MonitorInfo,
     geom: PanelGeometry,
     tab_bar: Option<TabBar>,
+    tab_switcher: Option<TabSwitcher>,
     anim_proxy: Option<AnimProxy>,
     tray: Option<TrayIcon>,
     fg_hook: HWINEVENTHOOK,
@@ -271,7 +334,6 @@ struct AppState {
     tab_reorder: Option<TabReorderDrag>,
     modal_open: bool,
     external_resize_dirty: bool,
-    last_tab_switch: Option<Instant>,
     hotkey_registered: bool,
     spawning: bool,
 }
@@ -308,6 +370,7 @@ impl AppState {
             mon,
             geom,
             tab_bar: None,
+            tab_switcher: None,
             anim_proxy: None,
             tray: None,
             fg_hook: null_mut(),
@@ -316,7 +379,6 @@ impl AppState {
             tab_reorder: None,
             modal_open: false,
             external_resize_dirty: false,
-            last_tab_switch: None,
             hotkey_registered: false,
             spawning: false,
         }
@@ -329,7 +391,30 @@ impl AppState {
             .map(|tb| tb.hwnd())
     }
 
+    fn close_tab_switcher(&mut self) {
+        if let Some(switcher) = &self.tab_switcher {
+            switcher.hide();
+        }
+        TAB_SWITCHER_OPEN.store(false, Ordering::Relaxed);
+        TAB_HOLD_DONE.store(true, Ordering::Relaxed);
+        unsafe {
+            KillTimer(self.controller_hwnd, TIMER_TAB_HOLD);
+        }
+    }
+
+    fn reset_tab_hold(&mut self) {
+        self.close_tab_switcher();
+        TAB_IS_HELD.store(false, Ordering::Relaxed);
+        TAB_HOLD_DONE.store(false, Ordering::Relaxed);
+    }
+
     fn install_keyboard_hook(&mut self, edge_hwnd: HWND, enable_tab_cycle: bool) {
+        let tab_down = unsafe { (GetAsyncKeyState(VK_TAB as i32) as u16 & 0x8000) != 0 };
+        if !tab_down {
+            SWALLOWED_TAB_DOWN.store(false, Ordering::Relaxed);
+            TAB_IS_HELD.store(false, Ordering::Relaxed);
+            TAB_HOLD_DONE.store(false, Ordering::Relaxed);
+        }
         ACTIVE_EDGE_HWND.store(edge_hwnd as isize, Ordering::Relaxed);
         ENABLE_TAB_CYCLE.store(enable_tab_cycle, Ordering::Relaxed);
         if self.kb_hook.is_null() {
@@ -343,7 +428,7 @@ impl AppState {
     fn uninstall_keyboard_hook(&mut self) {
         ACTIVE_EDGE_HWND.store(0, Ordering::Relaxed);
         ENABLE_TAB_CYCLE.store(false, Ordering::Relaxed);
-        SWALLOWED_TAB_DOWN.store(false, Ordering::Relaxed);
+        self.reset_tab_hold();
         SWALLOWED_ESC_DOWN.store(false, Ordering::Relaxed);
         if !self.kb_hook.is_null() {
             unsafe {
@@ -581,7 +666,13 @@ impl AppState {
 
         if self.cfg.anim_duration_ms == 0 {
             if let Some(tb) = &mut self.tab_bar {
-                tb.update_data(&self.cfg.sites, idx, self.pinned, self.mon.dpi, self.cfg.theme);
+                tb.update_data(
+                    &self.cfg.sites,
+                    idx,
+                    self.pinned,
+                    self.mon.dpi,
+                    self.cfg.theme,
+                );
                 tb.position(&self.geom, self.mon.top, true);
             }
             let tb_hwnd = self.visible_tabbar_hwnd();
@@ -655,7 +746,13 @@ impl AppState {
 
         if !reversing {
             if let Some(tb) = &mut self.tab_bar {
-                tb.update_data(&self.cfg.sites, idx, self.pinned, self.mon.dpi, self.cfg.theme);
+                tb.update_data(
+                    &self.cfg.sites,
+                    idx,
+                    self.pinned,
+                    self.mon.dpi,
+                    self.cfg.theme,
+                );
                 tb.position(&self.geom, start_y, true);
             }
             let tb_hwnd = self.visible_tabbar_hwnd();
@@ -684,13 +781,7 @@ impl AppState {
                         self.insets = Some(measured);
                         insets = measured;
                         position_edge_window(
-                            hwnd,
-                            &self.geom,
-                            start_y,
-                            insets,
-                            false,
-                            false,
-                            tb_hwnd,
+                            hwnd, &self.geom, start_y, insets, false, false, tb_hwnd,
                         );
                     }
                 }
@@ -710,6 +801,7 @@ impl AppState {
     }
 
     fn start_slide_out(&mut self) {
+        self.reset_tab_hold();
         if matches!(
             self.panel_state,
             PanelState::Hidden | PanelState::Hiding { .. }
@@ -862,8 +954,9 @@ impl AppState {
                     return;
                 };
                 if use_proxy {
-                    let dur = ((self.cfg.anim_duration_ms as f32) * (1.0 - from_progress).max(0.25))
-                        .max(60.0);
+                    let dur = ((self.cfg.anim_duration_ms as f32)
+                        * (1.0 - from_progress).max(0.25))
+                    .max(60.0);
                     let raw_t = (start.elapsed().as_secs_f32() * 1000.0 / dur).clamp(0.0, 1.0);
                     let p = animation_progress(from_progress, 1.0, raw_t);
                     self.anim_progress = p;
@@ -932,8 +1025,7 @@ impl AppState {
                     let elapsed = start.elapsed().as_secs_f32() * 1000.0;
                     let t = (elapsed / duration).clamp(0.0, 1.0);
                     let eased = ease_out_cubic(t);
-                    let top_y =
-                        from_y + (((self.mon.top - from_y) as f32) * eased).round() as i32;
+                    let top_y = from_y + (((self.mon.top - from_y) as f32) * eased).round() as i32;
 
                     let is_done = t >= 1.0;
                     let target_y = if is_done { self.mon.top } else { top_y };
@@ -971,9 +1063,8 @@ impl AppState {
                 use_proxy,
             } => {
                 if use_proxy {
-                    let dur =
-                        ((self.cfg.anim_duration_ms as f32) * 0.85 * from_progress.max(0.25))
-                            .max(60.0);
+                    let dur = ((self.cfg.anim_duration_ms as f32) * 0.85 * from_progress.max(0.25))
+                        .max(60.0);
                     let raw_t = (start.elapsed().as_secs_f32() * 1000.0 / dur).clamp(0.0, 1.0);
                     let p = animation_progress(from_progress, 0.0, raw_t);
                     self.anim_progress = p;
@@ -996,8 +1087,7 @@ impl AppState {
                     let t = (elapsed / duration).clamp(0.0, 1.0);
                     let eased = ease_out_cubic(t);
                     let offscreen_y = self.mon.top - self.geom.vis_h - 80;
-                    let top_y =
-                        from_y + (((offscreen_y - from_y) as f32) * eased).round() as i32;
+                    let top_y = from_y + (((offscreen_y - from_y) as f32) * eased).round() as i32;
 
                     let is_done = t >= 1.0;
                     let target_y = if is_done { offscreen_y } else { top_y };
@@ -1093,6 +1183,7 @@ impl AppState {
     }
 
     fn apply_layout_live(&mut self) {
+        self.close_tab_switcher();
         self.refresh_monitor_geometry();
         if let Some(tb) = &mut self.tab_bar {
             tb.update_data(
@@ -1157,6 +1248,7 @@ impl AppState {
     }
 
     fn apply_drag_x_w(&mut self, new_x: i32, new_w: i32, commit: bool) {
+        self.close_tab_switcher();
         let mon_w = self.mon.width().max(400);
         let min_w = ((mon_w as f32) * 0.16).round().max(360.0) as i32;
         let w = new_w.clamp(min_w.min(mon_w), mon_w);
@@ -1202,7 +1294,9 @@ impl AppState {
             let width_changed = w != self.geom.vis_w;
             self.geom.vis_x = x;
             self.geom.vis_w = w;
-            self.geom.width_pct = ((w as f32 / mon_w as f32) * 100.0).round().clamp(1.0, 100.0) as i32;
+            self.geom.width_pct = ((w as f32 / mon_w as f32) * 100.0)
+                .round()
+                .clamp(1.0, 100.0) as i32;
 
             if matches!(self.panel_state, PanelState::Shown) {
                 if let Some(edge_hwnd) = self
@@ -1284,7 +1378,10 @@ impl AppState {
             // Move horizontally while keeping width fixed
             0 => {
                 let raw_x = drag.start_x + (pt.x - drag.start_cursor_x);
-                let clamped_x = raw_x.clamp(self.mon.left, (self.mon.right - drag.start_w).max(self.mon.left));
+                let clamped_x = raw_x.clamp(
+                    self.mon.left,
+                    (self.mon.right - drag.start_w).max(self.mon.left),
+                );
                 (clamped_x, drag.start_w)
             }
             // Resize left edge (right edge fixed)
@@ -1458,6 +1555,7 @@ impl AppState {
         if !matches!(self.panel_state, PanelState::Shown) || self.modal_open || self.spawning {
             return;
         }
+        self.close_tab_switcher();
         let valid_site_idx = site_idx.filter(|&i| i < self.cfg.sites.len());
         self.modal_open = true;
         self.away_since = None;
@@ -1590,7 +1688,13 @@ impl AppState {
                         if url_changed && idx == self.active_site {
                             if let Some(new_hwnd) = self.ensure_site_window(idx) {
                                 let insets = self.current_insets();
-                                show_edge_notopmost(new_hwnd, &self.geom, self.mon.top, insets, true);
+                                show_edge_notopmost(
+                                    new_hwnd,
+                                    &self.geom,
+                                    self.mon.top,
+                                    insets,
+                                    true,
+                                );
                                 self.activate_and_focus(new_hwnd);
                             } else {
                                 self.finish_hide_cleanup();
@@ -1628,7 +1732,13 @@ impl AppState {
                         if deleting_active {
                             if let Some(new_hwnd) = self.ensure_site_window(self.active_site) {
                                 let insets = self.current_insets();
-                                show_edge_notopmost(new_hwnd, &self.geom, self.mon.top, insets, true);
+                                show_edge_notopmost(
+                                    new_hwnd,
+                                    &self.geom,
+                                    self.mon.top,
+                                    insets,
+                                    true,
+                                );
                                 self.activate_and_focus(new_hwnd);
                             } else {
                                 self.finish_hide_cleanup();
@@ -1672,8 +1782,18 @@ impl AppState {
             self.cfg.hot_zone_start_pct = s;
             self.cfg.hot_zone_end_pct = e;
             self.cfg.hot_zone_px = px;
-            update_ini_key(&self.cfg_path, "Trigger", "HotZoneStartPct", &format_pct_value(s));
-            update_ini_key(&self.cfg_path, "Trigger", "HotZoneEndPct", &format_pct_value(e));
+            update_ini_key(
+                &self.cfg_path,
+                "Trigger",
+                "HotZoneStartPct",
+                &format_pct_value(s),
+            );
+            update_ini_key(
+                &self.cfg_path,
+                "Trigger",
+                "HotZoneEndPct",
+                &format_pct_value(e),
+            );
             update_ini_key(&self.cfg_path, "Trigger", "HotZonePx", &px.to_string());
         }
     }
@@ -1682,6 +1802,7 @@ impl AppState {
         if self.modal_open || self.spawning {
             return;
         }
+        self.close_tab_switcher();
         self.modal_open = true;
         self.hot_since = None;
         self.away_since = None;
@@ -1700,6 +1821,89 @@ impl AppState {
         self.sync_keyboard_hook();
     }
 
+    fn open_tab_switcher(&mut self, forward: bool) {
+        if !TAB_IS_HELD.load(Ordering::Relaxed)
+            || !matches!(self.panel_state, PanelState::Shown)
+            || self.modal_open
+            || self.cfg.sites.len() <= 1
+        {
+            self.reset_tab_hold();
+            return;
+        }
+
+        let len = self.cfg.sites.len();
+        let selected = if forward {
+            (self.active_site + 1) % len
+        } else {
+            (self.active_site + len - 1) % len
+        };
+        let Some(switcher) = &mut self.tab_switcher else {
+            self.reset_tab_hold();
+            return;
+        };
+        switcher.show(
+            &self.cfg.sites,
+            selected,
+            &self.geom,
+            self.mon.top,
+            self.cfg.theme,
+        );
+        TAB_HOLD_DONE.store(false, Ordering::Relaxed);
+        TAB_SWITCHER_OPEN.store(true, Ordering::Relaxed);
+    }
+
+    fn cancel_tab_switcher(&mut self) {
+        self.close_tab_switcher();
+    }
+
+    fn confirm_tab_switcher(&mut self) {
+        let selected = self
+            .tab_switcher
+            .as_ref()
+            .filter(|switcher| switcher.is_visible())
+            .map(TabSwitcher::selected_index);
+        self.close_tab_switcher();
+        if let Some(index) = selected {
+            self.switch_site(index, false);
+        }
+    }
+
+    fn confirm_tab_switcher_index(&mut self, index: usize) {
+        if !TAB_SWITCHER_OPEN.load(Ordering::Relaxed) || index >= self.cfg.sites.len() {
+            return;
+        }
+        self.close_tab_switcher();
+        self.switch_site(index, false);
+    }
+
+    fn move_tab_switcher_selection(&mut self, key: usize) {
+        if !TAB_SWITCHER_OPEN.load(Ordering::Relaxed) {
+            return;
+        }
+        let (dx, dy) = match key as u32 {
+            code if code == VK_LEFT as u32 => (-1, 0),
+            code if code == VK_RIGHT as u32 => (1, 0),
+            code if code == VK_UP as u32 => (0, -1),
+            code if code == VK_DOWN as u32 => (0, 1),
+            _ => return,
+        };
+        if let Some(switcher) = &mut self.tab_switcher {
+            switcher.move_selection(dx, dy);
+        }
+    }
+
+    fn finish_tab_hold(&mut self, forward: bool) {
+        unsafe {
+            KillTimer(self.controller_hwnd, TIMER_TAB_HOLD);
+        }
+        if TAB_SWITCHER_OPEN.load(Ordering::Relaxed) {
+            self.confirm_tab_switcher();
+        } else {
+            self.close_tab_switcher();
+            self.cycle_site(forward);
+        }
+    }
+
     fn cycle_site(&mut self, forward: bool) {
         if !matches!(
             self.panel_state,
@@ -1709,13 +1913,6 @@ impl AppState {
         {
             return;
         }
-        if self
-            .last_tab_switch
-            .is_some_and(|t| t.elapsed().as_millis() < 160)
-        {
-            return;
-        }
-        self.last_tab_switch = Some(Instant::now());
         let len = self.cfg.sites.len();
         let next = if forward {
             (self.active_site + 1) % len
@@ -1755,7 +1952,13 @@ impl AppState {
             PanelState::Shown | PanelState::Showing { .. } | PanelState::Switching { .. }
         ) {
             if let Some(tb) = &mut self.tab_bar {
-                tb.update_data(&self.cfg.sites, idx, self.pinned, self.mon.dpi, self.cfg.theme);
+                tb.update_data(
+                    &self.cfg.sites,
+                    idx,
+                    self.pinned,
+                    self.mon.dpi,
+                    self.cfg.theme,
+                );
                 if was_shown {
                     tb.paint_now();
                 }
@@ -1835,7 +2038,13 @@ impl AppState {
                     };
                 } else {
                     if let Some(tb) = &mut self.tab_bar {
-                        tb.update_data(&self.cfg.sites, idx, self.pinned, self.mon.dpi, self.cfg.theme);
+                        tb.update_data(
+                            &self.cfg.sites,
+                            idx,
+                            self.pinned,
+                            self.mon.dpi,
+                            self.cfg.theme,
+                        );
                         tb.position(&self.geom, self.mon.top, true);
                         tb.bring_to_top();
                     }
@@ -1865,7 +2074,13 @@ impl AppState {
             }
         } else {
             if let Some(tb) = &mut self.tab_bar {
-                tb.update_data(&self.cfg.sites, idx, self.pinned, self.mon.dpi, self.cfg.theme);
+                tb.update_data(
+                    &self.cfg.sites,
+                    idx,
+                    self.pinned,
+                    self.mon.dpi,
+                    self.cfg.theme,
+                );
             }
             if show_if_hidden {
                 self.start_slide_in(true);
@@ -1923,6 +2138,7 @@ impl AppState {
     }
 
     fn toggle_theme(&mut self) {
+        self.close_tab_switcher();
         self.cfg.theme = match self.cfg.theme {
             Theme::Light => Theme::Dark,
             Theme::Dark => Theme::Light,
@@ -1952,6 +2168,7 @@ impl AppState {
     }
 
     fn reload_config(&mut self) {
+        self.close_tab_switcher();
         let new_cfg = load_or_create_config(&self.cfg_path);
         let new_urls: Vec<String> = new_cfg.sites.iter().map(|s| s.url.clone()).collect();
         let mut new_hwnds: Vec<Option<HWND>> = vec![None; new_urls.len()];
@@ -1968,7 +2185,8 @@ impl AppState {
                     .map(|(ni, _)| ni)
                 {
                     new_hwnds[new_idx] = Some(hwnd);
-                    new_snapshots[new_idx] = self.site_snapshots.get_mut(old_idx).and_then(|s| s.take());
+                    new_snapshots[new_idx] =
+                        self.site_snapshots.get_mut(old_idx).and_then(|s| s.take());
                 } else {
                     close_edge_window(hwnd);
                 }
@@ -2020,7 +2238,15 @@ impl AppState {
                 if !fg.is_null() && is_owned_by_edge(fg, hwnd) {
                     show_edge_notopmost(hwnd, &self.geom, self.mon.top, insets, true);
                 } else {
-                    position_edge_window(hwnd, &self.geom, self.mon.top, insets, false, true, tb_hwnd);
+                    position_edge_window(
+                        hwnd,
+                        &self.geom,
+                        self.mon.top,
+                        insets,
+                        false,
+                        true,
+                        tb_hwnd,
+                    );
                 }
                 if let Some(tb) = &self.tab_bar {
                     tb.bring_to_top();
@@ -2035,6 +2261,11 @@ impl AppState {
     }
 
     fn poll(&mut self) {
+        if TAB_SWITCHER_OPEN.load(Ordering::Relaxed) {
+            self.focus_lost_since = None;
+            self.away_since = None;
+            return;
+        }
         let mut pt: POINT = unsafe { std::mem::zeroed() };
         if unsafe { GetCursorPos(&mut pt) } == 0 {
             return;
@@ -2134,9 +2365,10 @@ impl AppState {
                             self.geom.vis_w = rw;
                             self.geom.web_h = rh;
                             self.geom.vis_h = rh + self.geom.tab_bar_h;
-                            self.geom.width_pct =
-                                ((rw as f32 / mon_w as f32) * 100.0).round().clamp(1.0, 100.0)
-                                    as i32;
+                            self.geom.width_pct = ((rw as f32 / mon_w as f32) * 100.0)
+                                .round()
+                                .clamp(1.0, 100.0)
+                                as i32;
                             if let Some(tb) = &mut self.tab_bar {
                                 tb.position(&self.geom, self.mon.top, false);
                                 tb.bring_to_top();
@@ -2198,8 +2430,7 @@ impl AppState {
                 }
 
                 if !fg.is_null() {
-                    let is_owned_popup =
-                        fg != hwnd && is_owned_by_edge(fg, hwnd);
+                    let is_owned_popup = fg != hwnd && is_owned_by_edge(fg, hwnd);
                     let keep_focused =
                         self.cfg.keep_open_when_focused && is_owned_by_edge(fg, hwnd);
                     if is_owned_popup || keep_focused {
@@ -2214,7 +2445,9 @@ impl AppState {
                     self.start_slide_out();
                 }
             }
-            PanelState::Showing { .. } | PanelState::Switching { .. } | PanelState::Hiding { .. } => {}
+            PanelState::Showing { .. }
+            | PanelState::Switching { .. }
+            | PanelState::Hiding { .. } => {}
         }
     }
 
@@ -2251,6 +2484,7 @@ impl AppState {
         }
         self.tray.take();
         self.anim_proxy.take();
+        self.tab_switcher.take();
         self.site_snapshots.clear();
         self.tab_bar.take();
         for slot in &mut self.site_hwnds {
@@ -2289,6 +2523,12 @@ unsafe extern "system" fn controller_wnd_proc(
                     KillTimer(hwnd, TIMER_PRELOAD);
                     if state.cfg.preload_default_site && !state.cfg.sites.is_empty() {
                         let _ = state.ensure_site_window(state.active_site);
+                    }
+                }
+                TIMER_TAB_HOLD => {
+                    KillTimer(hwnd, TIMER_TAB_HOLD);
+                    if TAB_IS_HELD.load(Ordering::Relaxed) {
+                        state.open_tab_switcher(TAB_FORWARD.load(Ordering::Relaxed));
                     }
                 }
                 _ => {}
@@ -2398,12 +2638,34 @@ unsafe extern "system" fn controller_wnd_proc(
             state.show_tabbar_context_menu(site_idx);
             0
         }
-        WM_APP_CYCLE_SITE => {
-            state.cycle_site(wparam != 0);
+        WM_APP_TAB_HOLD_DOWN => {
+            TAB_FORWARD.store(wparam != 0, Ordering::Relaxed);
+            if TAB_IS_HELD.load(Ordering::Relaxed) {
+                SetTimer(hwnd, TIMER_TAB_HOLD, TAB_HOLD_DELAY_MS, None);
+            }
+            0
+        }
+        WM_APP_TAB_HOLD_UP => {
+            state.finish_tab_hold(wparam != 0);
+            0
+        }
+        WM_APP_SWITCHER_NAV => {
+            state.move_tab_switcher_selection(wparam);
+            0
+        }
+        WM_APP_SWITCHER_CANCEL => {
+            state.cancel_tab_switcher();
+            0
+        }
+        WM_SWITCHER_PICK => {
+            state.confirm_tab_switcher_index(wparam);
             0
         }
         WM_APP_FOREGROUND_CHANGED => {
-            if !state.modal_open && !matches!(state.panel_state, PanelState::Hidden) {
+            if !state.modal_open
+                && !TAB_SWITCHER_OPEN.load(Ordering::Relaxed)
+                && !matches!(state.panel_state, PanelState::Hidden)
+            {
                 let fg_hwnd = wparam as HWND;
                 if let Some(edge_hwnd) = state.site_hwnds.get(state.active_site).and_then(|&h| h) {
                     if !fg_hwnd.is_null() && is_owned_by_edge(fg_hwnd, edge_hwnd) {
@@ -2451,6 +2713,15 @@ unsafe extern "system" fn controller_wnd_proc(
             }
             0
         }
+        WM_DISPLAYCHANGE => {
+            state.close_tab_switcher();
+            if matches!(state.panel_state, PanelState::Hidden) {
+                state.refresh_monitor_geometry();
+            } else {
+                state.apply_layout_live();
+            }
+            0
+        }
         WM_CLOSE => {
             DestroyWindow(hwnd);
             0
@@ -2465,6 +2736,7 @@ unsafe extern "system" fn controller_wnd_proc(
 }
 
 #[cfg(test)]
+#[allow(clippy::items_after_test_module)]
 mod tests {
     use super::*;
     use std::time::Duration;
@@ -2566,6 +2838,7 @@ fn main() {
                 state_ref.mon.dpi,
                 state_ref.cfg.theme,
             );
+            state_ref.tab_switcher = TabSwitcher::create(hwnd);
             if let Some(tb) = &mut state_ref.tab_bar {
                 TABBAR_HWND.store(tb.hwnd() as isize, Ordering::Relaxed);
                 tb.update_data(
