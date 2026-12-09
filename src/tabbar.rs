@@ -1002,13 +1002,13 @@ unsafe fn draw_vector_icon(
     match target {
         HitTarget::Refresh => {
             let r = 4.6 * s;
-            GdipDrawArc(g, pen, cx - r, cy - r, r * 2.0, r * 2.0, -35.0, 290.0);
-            // Arrowhead at top-right arc endpoint (-35 deg)
-            let rad = (-35.0_f32).to_radians();
+            GdipDrawArc(g, pen, cx - r, cy - r, r * 2.0, r * 2.0, 285.0, 290.0);
+            // Counter-clockwise arrowhead at the top-right arc endpoint.
+            let rad = (-75.0_f32).to_radians();
             let ax = cx + r * rad.cos();
             let ay = cy + r * rad.sin();
-            GdipDrawLine(g, pen, ax - 3.3 * s, ay - 0.1 * s, ax + 0.1 * s, ay + 0.2 * s);
-            GdipDrawLine(g, pen, ax - 0.2 * s, ay - 3.2 * s, ax + 0.1 * s, ay + 0.2 * s);
+            GdipDrawLine(g, pen, ax + 0.1 * s, ay + 0.2 * s, ax + 3.3 * s, ay + 0.2 * s);
+            GdipDrawLine(g, pen, ax + 0.1 * s, ay + 0.2 * s, ax + 0.2 * s, ay + 3.2 * s);
         }
         HitTarget::Pin => {
             // Geometric 45-degree pushpin centered inside 14x14 DIP
@@ -1063,13 +1063,26 @@ unsafe fn draw_vector_icon(
             );
         }
         HitTarget::Narrow => {
-            let half = 4.6 * s;
-            GdipDrawLine(g, pen, cx - half, cy, cx + half, cy);
+            let half = 5.2 * s;
+            let gap = 1.1 * s;
+            let wing = 1.8 * s;
+            GdipDrawLine(g, pen, cx - half, cy, cx - gap, cy);
+            GdipDrawLine(g, pen, cx - gap, cy, cx - gap - wing, cy - wing);
+            GdipDrawLine(g, pen, cx - gap, cy, cx - gap - wing, cy + wing);
+            GdipDrawLine(g, pen, cx + gap, cy, cx + half, cy);
+            GdipDrawLine(g, pen, cx + gap, cy, cx + gap + wing, cy - wing);
+            GdipDrawLine(g, pen, cx + gap, cy, cx + gap + wing, cy + wing);
         }
         HitTarget::Widen => {
-            let half = 4.6 * s;
-            GdipDrawLine(g, pen, cx - half, cy, cx + half, cy);
-            GdipDrawLine(g, pen, cx, cy - half, cx, cy + half);
+            let half = 5.2 * s;
+            let gap = 1.1 * s;
+            let wing = 1.8 * s;
+            GdipDrawLine(g, pen, cx - gap, cy, cx - half, cy);
+            GdipDrawLine(g, pen, cx - half, cy, cx - half + wing, cy - wing);
+            GdipDrawLine(g, pen, cx - half, cy, cx - half + wing, cy + wing);
+            GdipDrawLine(g, pen, cx + gap, cy, cx + half, cy);
+            GdipDrawLine(g, pen, cx + half, cy, cx + half - wing, cy - wing);
+            GdipDrawLine(g, pen, cx + half, cy, cx + half - wing, cy + wing);
         }
         HitTarget::Hide => {
             let half = 4.0 * s;
