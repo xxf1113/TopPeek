@@ -95,6 +95,10 @@ fn is_left_mouse_down() -> bool {
     unsafe { (GetAsyncKeyState(VK_LBUTTON as i32) as u16 & 0x8000) != 0 }
 }
 
+fn focus_loss_timeout_reached(since: Option<Instant>, now: Instant, delay_ms: u32) -> bool {
+    since.is_some_and(|started| now.duration_since(started).as_millis() >= delay_ms as u128)
+}
+
 unsafe extern "system" fn win_event_proc(
     _hook: HWINEVENTHOOK,
     event: u32,
@@ -253,6 +257,7 @@ struct AppState {
     anim_progress: f32,
     hot_since: Option<Instant>,
     away_since: Option<Instant>,
+    focus_lost_since: Option<Instant>,
     shown_at: Option<Instant>,
     cursor_entered_panel: bool,
     mon: MonitorInfo,
@@ -297,6 +302,7 @@ impl AppState {
             anim_progress: 0.0,
             hot_since: None,
             away_since: None,
+            focus_lost_since: None,
             shown_at: None,
             cursor_entered_panel: false,
             mon,
@@ -537,6 +543,7 @@ impl AppState {
         if self.cfg.sites.is_empty() {
             return;
         }
+        self.focus_lost_since = None;
         let reversing_proxy = matches!(
             self.panel_state,
             PanelState::Hiding {
@@ -711,6 +718,7 @@ impl AppState {
         }
         self.hot_since = None;
         self.away_since = None;
+        self.focus_lost_since = None;
         self.uninstall_keyboard_hook();
 
         if self.cfg.anim_duration_ms == 0 {
@@ -1072,6 +1080,18 @@ impl AppState {
         }
     }
 
+    fn hide_panel_immediately(&mut self) {
+        if let Some(hwnd) = self
+            .site_hwnds
+            .get(self.active_site)
+            .and_then(|&h| h)
+            .filter(|&h| is_valid_window(h))
+        {
+            hide_edge_window(hwnd);
+        }
+        self.finish_hide_cleanup();
+    }
+
     fn apply_layout_live(&mut self) {
         self.refresh_monitor_geometry();
         if let Some(tb) = &mut self.tab_bar {
@@ -1307,6 +1327,7 @@ impl AppState {
         self.panel_state = PanelState::Hidden;
         self.hot_since = None;
         self.away_since = None;
+        self.focus_lost_since = None;
         self.shown_at = None;
         self.cursor_entered_panel = false;
         self.active_drag = None;
@@ -1860,6 +1881,15 @@ impl AppState {
     fn toggle_pin(&mut self) {
         self.pinned = !self.pinned;
         self.away_since = None;
+        self.focus_lost_since = None;
+        if !self.pinned && matches!(self.panel_state, PanelState::Shown) {
+            if let Some(hwnd) = self.site_hwnds.get(self.active_site).and_then(|&h| h) {
+                let fg = unsafe { GetForegroundWindow() };
+                if fg.is_null() || !is_owned_by_edge(fg, hwnd) {
+                    self.focus_lost_since = Some(Instant::now());
+                }
+            }
+        }
         if let Some(tb) = &mut self.tab_bar {
             tb.update_data(
                 &self.cfg.sites,
@@ -2047,6 +2077,32 @@ impl AppState {
                     return;
                 };
 
+                let fg = unsafe { GetForegroundWindow() };
+                let edge_focused = !fg.is_null() && is_owned_by_edge(fg, hwnd);
+                if edge_focused {
+                    self.focus_lost_since = None;
+                } else if !self.modal_open
+                    && self.active_drag.is_none()
+                    && self.tab_reorder.is_none()
+                {
+                    if self.cfg.pause_on_fullscreen
+                        && is_fullscreen_active(&self.mon, &self.managed_hwnds())
+                    {
+                        self.hide_panel_immediately();
+                        return;
+                    }
+                    if !self.pinned
+                        && focus_loss_timeout_reached(
+                            self.focus_lost_since,
+                            Instant::now(),
+                            self.cfg.hide_delay_ms,
+                        )
+                    {
+                        self.start_slide_out();
+                        return;
+                    }
+                }
+
                 if !self.modal_open && self.geom.tab_bar_h > 0 {
                     if let Some(tb) = &self.tab_bar {
                         if !is_window_above(tb.hwnd(), hwnd) {
@@ -2134,7 +2190,6 @@ impl AppState {
                     }
                 }
 
-                let fg = unsafe { GetForegroundWindow() };
                 if !fg.is_null() {
                     let is_owned_popup =
                         fg != hwnd && is_owned_by_edge(fg, hwnd);
@@ -2341,15 +2396,11 @@ unsafe extern "system" fn controller_wnd_proc(
             0
         }
         WM_APP_FOREGROUND_CHANGED => {
-            if !state.modal_open
-                && matches!(
-                    state.panel_state,
-                    PanelState::Shown | PanelState::Showing { .. } | PanelState::Switching { .. }
-                )
-            {
+            if !state.modal_open && !matches!(state.panel_state, PanelState::Hidden) {
                 let fg_hwnd = wparam as HWND;
                 if let Some(edge_hwnd) = state.site_hwnds.get(state.active_site).and_then(|&h| h) {
                     if !fg_hwnd.is_null() && is_owned_by_edge(fg_hwnd, edge_hwnd) {
+                        state.focus_lost_since = None;
                         set_edge_topmost(edge_hwnd, false);
                         if state.anim_proxy.as_ref().is_some_and(|p| p.is_active()) {
                             if let Some(proxy) = &state.anim_proxy {
@@ -2362,10 +2413,28 @@ unsafe extern "system" fn controller_wnd_proc(
                         } else if let Some(tb) = &state.tab_bar {
                             tb.bring_to_top();
                         }
-                    } else if state.pinned && matches!(state.panel_state, PanelState::Shown) {
-                        set_edge_topmost(edge_hwnd, true);
-                        if let Some(tb) = &state.tab_bar {
-                            tb.bring_to_top();
+                    } else {
+                        if state.cfg.pause_on_fullscreen
+                            && is_fullscreen_active(&state.mon, &state.managed_hwnds())
+                        {
+                            state.hide_panel_immediately();
+                        } else {
+                            if !state.pinned
+                                && matches!(
+                                    state.panel_state,
+                                    PanelState::Shown
+                                        | PanelState::Showing { .. }
+                                        | PanelState::Switching { .. }
+                                )
+                            {
+                                state.focus_lost_since.get_or_insert(Instant::now());
+                            }
+                            if state.pinned && matches!(state.panel_state, PanelState::Shown) {
+                                set_edge_topmost(edge_hwnd, true);
+                                if let Some(tb) = &state.tab_bar {
+                                    tb.bring_to_top();
+                                }
+                            }
                         }
                     }
                 }
@@ -2382,6 +2451,32 @@ unsafe extern "system" fn controller_wnd_proc(
             0
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn focus_loss_waits_for_hide_delay() {
+        let started = Instant::now();
+        assert!(!focus_loss_timeout_reached(
+            Some(started),
+            started + Duration::from_millis(299),
+            300
+        ));
+        assert!(focus_loss_timeout_reached(
+            Some(started),
+            started + Duration::from_millis(300),
+            300
+        ));
+        assert!(!focus_loss_timeout_reached(
+            None,
+            started + Duration::from_millis(300),
+            300
+        ));
     }
 }
 
