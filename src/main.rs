@@ -1253,6 +1253,7 @@ impl AppState {
             last_w: self.geom.vis_w,
         });
         self.away_since = None;
+        self.focus_lost_since = None;
     }
 
     fn step_drag(&mut self) {
@@ -1261,6 +1262,8 @@ impl AppState {
         };
         if !is_left_mouse_down() {
             self.active_drag = None;
+            self.away_since = None;
+            self.focus_lost_since = None;
             self.apply_drag_x_w(drag.last_x, drag.last_w, true);
             if let Some(tb) = &self.tab_bar {
                 tb.bring_to_top();
@@ -1388,6 +1391,7 @@ impl AppState {
             changed: false,
         });
         self.away_since = None;
+        self.focus_lost_since = None;
     }
 
     fn step_tab_reorder(&mut self) {
@@ -1396,6 +1400,8 @@ impl AppState {
         };
         if !is_left_mouse_down() {
             self.tab_reorder = None;
+            self.away_since = None;
+            self.focus_lost_since = None;
             if let Some(tb) = &mut self.tab_bar {
                 tb.set_dragging_site(None);
             }
@@ -2084,6 +2090,7 @@ impl AppState {
                 } else if !self.modal_open
                     && self.active_drag.is_none()
                     && self.tab_reorder.is_none()
+                    && !is_left_mouse_down()
                 {
                     if self.cfg.pause_on_fullscreen
                         && is_fullscreen_active(&self.mon, &self.managed_hwnds())
@@ -2420,6 +2427,9 @@ unsafe extern "system" fn controller_wnd_proc(
                             state.hide_panel_immediately();
                         } else {
                             if !state.pinned
+                                && state.active_drag.is_none()
+                                && state.tab_reorder.is_none()
+                                && !is_left_mouse_down()
                                 && matches!(
                                     state.panel_state,
                                     PanelState::Shown
