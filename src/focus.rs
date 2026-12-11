@@ -29,17 +29,17 @@ impl Drop for ComGuard {
     }
 }
 
-pub fn force_foreground_window(hwnd: HWND) {
+pub fn force_foreground_window(hwnd: HWND) -> bool {
     if hwnd.is_null() {
-        return;
+        return false;
     }
     unsafe {
         if IsWindow(hwnd) == 0 {
-            return;
+            return false;
         }
         let fg = GetForegroundWindow();
         if fg == hwnd {
-            return;
+            return true;
         }
         let cur_tid = GetCurrentThreadId();
         let target_tid = GetWindowThreadProcessId(hwnd, std::ptr::null_mut());
@@ -63,6 +63,7 @@ pub fn force_foreground_window(hwnd: HWND) {
         if attached_fg {
             AttachThreadInput(cur_tid, fg_tid, 0);
         }
+        GetForegroundWindow() == hwnd
     }
 }
 

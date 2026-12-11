@@ -83,6 +83,7 @@ const TIMER_TAB_HOLD: usize = 4;
 
 const POLL_INTERVAL_MS: u32 = 50;
 const TAB_HOLD_DELAY_MS: u32 = 180;
+const FOCUS_STABLE_MS: u128 = 300;
 const HOTKEY_ID: i32 = 1;
 const WM_APP_FOREGROUND_CHANGED: u32 = WM_APP + 30;
 const WM_APP_TAB_HOLD_DOWN: u32 = WM_APP + 31;
@@ -319,7 +320,10 @@ struct AppState {
     anim_progress: f32,
     hot_since: Option<Instant>,
     away_since: Option<Instant>,
+    edge_focused_since: Option<Instant>,
     focus_lost_since: Option<Instant>,
+    focus_acquired_since_show: bool,
+    hot_rearm_required: bool,
     shown_at: Option<Instant>,
     cursor_entered_panel: bool,
     mon: MonitorInfo,
@@ -364,7 +368,10 @@ impl AppState {
             anim_progress: 0.0,
             hot_since: None,
             away_since: None,
+            edge_focused_since: None,
             focus_lost_since: None,
+            focus_acquired_since_show: false,
+            hot_rearm_required: false,
             shown_at: None,
             cursor_entered_panel: false,
             mon,
@@ -591,11 +598,7 @@ impl AppState {
                     show_edge_notopmost(hwnd, &self.geom, self.mon.top, insets, false);
                 }
             }
-            if self.cfg.auto_focus_on_show {
-                focus::force_foreground_window(hwnd);
-            } else {
-                activate_edge_window(hwnd);
-            }
+            self.focus_shown_edge(hwnd);
         } else {
             position_edge_window(
                 hwnd,
@@ -628,6 +631,11 @@ impl AppState {
         if self.cfg.sites.is_empty() {
             return;
         }
+        if matches!(self.panel_state, PanelState::Hidden) {
+            self.focus_acquired_since_show = false;
+            self.edge_focused_since = None;
+        }
+        self.hot_rearm_required = false;
         self.focus_lost_since = None;
         let reversing_proxy = matches!(
             self.panel_state,
@@ -766,11 +774,7 @@ impl AppState {
                         show_edge_notopmost(hwnd, &self.geom, start_y, insets, false);
                     }
                 }
-                if self.cfg.auto_focus_on_show {
-                    focus::force_foreground_window(hwnd);
-                } else {
-                    activate_edge_window(hwnd);
-                }
+                self.focus_shown_edge(hwnd);
                 if let Some(tb) = &self.tab_bar {
                     tb.bring_to_top();
                 }
@@ -810,6 +814,7 @@ impl AppState {
         }
         self.hot_since = None;
         self.away_since = None;
+        self.edge_focused_since = None;
         self.focus_lost_since = None;
         self.uninstall_keyboard_hook();
 
@@ -924,6 +929,11 @@ impl AppState {
             from_y: self.current_top_y,
             use_proxy,
         };
+    }
+
+    fn start_slide_out_from_focus_loss(&mut self) {
+        self.hot_rearm_required = true;
+        self.start_slide_out();
     }
 
     fn toggle_panel(&mut self) {
@@ -1159,14 +1169,24 @@ impl AppState {
 
     fn activate_and_focus(&self, hwnd: HWND) {
         set_edge_topmost(hwnd, false);
+        self.focus_shown_edge(hwnd);
+        if let Some(tb) = &self.tab_bar {
+            tb.bring_to_top();
+        }
+    }
+
+    fn focus_shown_edge(&self, hwnd: HWND) {
         if self.cfg.auto_focus_on_show {
-            focus::force_foreground_window(hwnd);
+            if !focus::force_foreground_window(hwnd) {
+                set_edge_topmost(hwnd, true);
+            }
             focus::focus_webpage_input_async(hwnd, self.mon.top + self.geom.tab_bar_h);
         } else {
             activate_edge_window(hwnd);
-        }
-        if let Some(tb) = &self.tab_bar {
-            tb.bring_to_top();
+            let fg = unsafe { GetForegroundWindow() };
+            if fg.is_null() || !is_owned_by_edge(fg, hwnd) {
+                set_edge_topmost(hwnd, true);
+            }
         }
     }
 
@@ -1427,7 +1447,9 @@ impl AppState {
         self.panel_state = PanelState::Hidden;
         self.hot_since = None;
         self.away_since = None;
+        self.edge_focused_since = None;
         self.focus_lost_since = None;
+        self.focus_acquired_since_show = false;
         self.shown_at = None;
         self.cursor_entered_panel = false;
         self.active_drag = None;
@@ -2025,11 +2047,7 @@ impl AppState {
                         }
                     }
                     show_edge_notopmost(new_hwnd, &self.geom, self.mon.top, insets, true);
-                    if self.cfg.auto_focus_on_show {
-                        focus::force_foreground_window(new_hwnd);
-                    } else {
-                        activate_edge_window(new_hwnd);
-                    }
+                    self.focus_shown_edge(new_hwnd);
                     self.current_top_y = self.mon.top;
                     self.anim_progress = 1.0;
                     self.panel_state = PanelState::Switching {
@@ -2049,11 +2067,7 @@ impl AppState {
                         tb.bring_to_top();
                     }
                     show_edge_notopmost(new_hwnd, &self.geom, self.mon.top, insets, true);
-                    if self.cfg.auto_focus_on_show {
-                        focus::force_foreground_window(new_hwnd);
-                    } else {
-                        activate_edge_window(new_hwnd);
-                    }
+                    self.focus_shown_edge(new_hwnd);
                     if let Some(tb) = &self.tab_bar {
                         tb.bring_to_top();
                     }
@@ -2277,13 +2291,21 @@ impl AppState {
                     self.hot_since = None;
                     return;
                 }
-                if is_in_hot_zone(
+                let in_hot_zone = is_in_hot_zone(
                     pt,
                     &self.mon,
                     self.cfg.hot_zone_px,
                     self.cfg.hot_zone_start_pct,
                     self.cfg.hot_zone_end_pct,
-                ) {
+                );
+                if self.hot_rearm_required {
+                    if in_hot_zone {
+                        self.hot_since = None;
+                        return;
+                    }
+                    self.hot_rearm_required = false;
+                }
+                if in_hot_zone {
                     if self.cfg.pause_on_fullscreen {
                         let ignored = self.managed_hwnds();
                         if is_fullscreen_active(&self.mon, &ignored) {
@@ -2316,7 +2338,20 @@ impl AppState {
 
                 let fg = unsafe { GetForegroundWindow() };
                 let edge_focused = !fg.is_null() && is_owned_by_edge(fg, hwnd);
+                if !edge_focused {
+                    self.edge_focused_since = None;
+                }
                 if edge_focused {
+                    let now = Instant::now();
+                    let since = *self.edge_focused_since.get_or_insert(now);
+                    // Electron custom-titlebar apps can briefly bounce focus back and forth
+                    // while the panel is opening. Only a stable handoff enables focus-loss hide.
+                    if !self.focus_acquired_since_show
+                        && now.duration_since(since).as_millis() >= FOCUS_STABLE_MS
+                    {
+                        self.focus_acquired_since_show = true;
+                        set_edge_topmost(hwnd, false);
+                    }
                     self.focus_lost_since = None;
                 } else if !self.modal_open
                     && self.active_drag.is_none()
@@ -2329,14 +2364,20 @@ impl AppState {
                         self.hide_panel_immediately();
                         return;
                     }
+                    if self.focus_acquired_since_show {
+                        self.focus_lost_since.get_or_insert_with(Instant::now);
+                    } else {
+                        self.focus_lost_since = None;
+                    }
                     if !self.pinned
+                        && self.focus_acquired_since_show
                         && focus_loss_timeout_reached(
                             self.focus_lost_since,
                             Instant::now(),
                             self.cfg.hide_delay_ms,
                         )
                     {
-                        self.start_slide_out();
+                        self.start_slide_out_from_focus_loss();
                         return;
                     }
                 }
@@ -2669,8 +2710,8 @@ unsafe extern "system" fn controller_wnd_proc(
                 let fg_hwnd = wparam as HWND;
                 if let Some(edge_hwnd) = state.site_hwnds.get(state.active_site).and_then(|&h| h) {
                     if !fg_hwnd.is_null() && is_owned_by_edge(fg_hwnd, edge_hwnd) {
+                        state.edge_focused_since.get_or_insert_with(Instant::now);
                         state.focus_lost_since = None;
-                        set_edge_topmost(edge_hwnd, false);
                         if state.anim_proxy.as_ref().is_some_and(|p| p.is_active()) {
                             if let Some(proxy) = &state.anim_proxy {
                                 proxy.bring_to_top();
@@ -2683,12 +2724,14 @@ unsafe extern "system" fn controller_wnd_proc(
                             tb.bring_to_top();
                         }
                     } else {
+                        state.edge_focused_since = None;
                         if state.cfg.pause_on_fullscreen
                             && is_fullscreen_active(&state.mon, &state.managed_hwnds())
                         {
                             state.hide_panel_immediately();
                         } else {
                             if !state.pinned
+                                && state.focus_acquired_since_show
                                 && state.active_drag.is_none()
                                 && state.tab_reorder.is_none()
                                 && !is_left_mouse_down()
