@@ -13,7 +13,7 @@ TopPeek 是一个轻量级 Windows 11 顶部悬停网页面板。程序使用 Ru
 - **复用 Edge 登录状态**。通过 Edge `--app` 窗口加载站点，与日常使用的 Edge 共享账号、Cookie 和扩展。
 - **顶部悬停触发**。默认只在主显示器顶部最右侧四分之一区域响应，减少误触。
 - **长按 Tab 站点切换器**。短按 `Tab` / `Shift+Tab` 立即切换站点，长按约 `180ms` 打开三列磁贴网格。
-- **品牌图标**。内置 Muse、Gemini、ChatGPT、DeepSeek 和 Telegram 图标，未知站点自动使用首字母徽章。
+- **品牌图标**。内置 Muse、Gemini、ChatGPT、DeepSeek、Telegram、Todoist 和 LiteMonitor 图标，未知站点自动使用首字母徽章。
 - **多种选择方式**。切换器支持方向键、数字键 `1` 至 `9`、`Enter`、鼠标悬停和点击选择。
 - **浅色与深色主题**。支持 Win11 原生圆角、DWM 边框颜色、Per-Monitor DPI 和 GDI+ 双缓冲绘制。
 - **顶部控制条**。支持站点切换、拖动排序、增删改网址、刷新、置顶、缩小、放大和收起。
@@ -274,7 +274,7 @@ TopPeek 会复用受管的 Edge 应用窗口。关闭受管窗口或退出全部
 - 顶部热区检测只作用于主显示器顶部边缘。
 - 网页自定义的浮层如果超出面板边界，会被窗口范围裁剪。原生 `<select>` 下拉框等系统控件不受影响。
 - 受管页面运行在 Microsoft Edge 进程中，因此会与 Edge 的进程生命周期联动。
-- 品牌图标目前内置 Muse、Gemini、ChatGPT、DeepSeek 和 Telegram，其他站点使用首字母徽章。
+- 品牌图标目前内置 Muse、Gemini、ChatGPT、DeepSeek、Telegram、Todoist 和 LiteMonitor，其他站点使用首字母徽章。
 
 ## 反馈与贡献
 

@@ -16,7 +16,7 @@ The panel is horizontally centered with a default width of `55%`. Move the point
 - **Reuse the Edge session.** Sites run in Microsoft Edge `--app` windows and share accounts, cookies, and extensions with your normal Edge profile.
 - **Top-edge hover trigger.** The default trigger covers only the rightmost quarter of the primary monitor's top edge to reduce accidental activation.
 - **Long-press Tab switcher.** A short `Tab` or `Shift+Tab` press switches sites immediately. Holding `Tab` for about `180ms` opens a three-column tile grid.
-- **Branded site icons.** Muse, Gemini, ChatGPT, DeepSeek, and Telegram use embedded brand artwork. Unknown sites fall back to an initial badge.
+- **Branded site icons.** Muse, Gemini, ChatGPT, DeepSeek, Telegram, Todoist, and LiteMonitor use embedded brand artwork. Unknown sites fall back to an initial badge.
 - **Multiple selection methods.** Use the arrow keys, number keys `1` through `9`, `Enter`, mouse hover, or mouse click.
 - **Light and dark themes.** The UI supports Windows 11 rounded corners, DWM border colors, per-monitor DPI, and double-buffered GDI+ rendering.
 - **Top control bar.** Switch sites, reorder tabs, add or edit URLs, refresh, pin, resize, and hide the panel.
@@ -277,7 +277,7 @@ TopPeek manages Edge app windows. If you close a managed window or exit every Ed
 - Top-edge detection currently uses only the primary monitor.
 - Web-rendered popovers that extend beyond the panel boundary are clipped by the window. Native `<select>` menus are not affected.
 - Managed pages run inside Microsoft Edge processes and follow Edge's process lifecycle.
-- Branded artwork is currently embedded for Muse, Gemini, ChatGPT, DeepSeek, and Telegram. Other sites use an initial badge.
+- Branded artwork is currently embedded for Muse, Gemini, ChatGPT, DeepSeek, Telegram, Todoist, and LiteMonitor. Other sites use an initial badge.
 
 ## Feedback
 

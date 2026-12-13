@@ -1,5 +1,8 @@
 # 更新日志 (Changelog)
 
+## v1.3.3
+- **新增站点图标**：长按 `Tab` 切换器新增 Todoist 与 LiteMonitor 图标，分别匹配 `todoist` 名称或 `todoist.com` 域名，以及 `LiteMonitor` / `Lite Monitor` 站点名称。
+
 ## v1.3.2
 - **Obsidian 触发循环与透明面板修复**：当 Edge 面板从自定义标题栏应用（如 Obsidian）前台触发时，避免短暂焦点抖动误触发自动收起；仅在 Edge 连续稳定获得焦点 `300ms` 后才启用失焦收起。自动聚焦失败时保持真实页面置顶，并且失焦收起的同一次悬停不会再次打开面板，鼠标离开热区后才会重新允许触发。
 

@@ -45,6 +45,8 @@ const GEMINI_ICON: &[u8] = include_bytes!("../assets/site-icons/gemini.bgra");
 const CHATGPT_ICON: &[u8] = include_bytes!("../assets/site-icons/chatgpt.bgra");
 const DEEPSEEK_ICON: &[u8] = include_bytes!("../assets/site-icons/deepseek.bgra");
 const TELEGRAM_ICON: &[u8] = include_bytes!("../assets/site-icons/telegram.bgra");
+const TODOIST_ICON: &[u8] = include_bytes!("../assets/site-icons/todoist.bgra");
+const LITEMONITOR_ICON: &[u8] = include_bytes!("../assets/site-icons/litemonitor.bgra");
 
 const BADGE_COLORS: [u32; 8] = [
     argb(0xFF, 0xE0, 0x7A, 0x4F),
@@ -223,6 +225,8 @@ enum SiteIcon {
     ChatGpt,
     DeepSeek,
     Telegram,
+    Todoist,
+    LiteMonitor,
     Initial,
 }
 
@@ -260,6 +264,10 @@ fn site_icon(site: &SiteEntry) -> SiteIcon {
         SiteIcon::DeepSeek
     } else if name.contains("muse") || host_has_label(&host, "muse") {
         SiteIcon::Muse
+    } else if name.contains("todoist") || host_has_label(&host, "todoist") {
+        SiteIcon::Todoist
+    } else if name.contains("litemonitor") || name.contains("lite monitor") {
+        SiteIcon::LiteMonitor
     } else {
         SiteIcon::Initial
     }
@@ -289,6 +297,8 @@ fn site_icon_bytes(icon: SiteIcon) -> Option<&'static [u8]> {
         SiteIcon::ChatGpt => Some(CHATGPT_ICON),
         SiteIcon::DeepSeek => Some(DEEPSEEK_ICON),
         SiteIcon::Telegram => Some(TELEGRAM_ICON),
+        SiteIcon::Todoist => Some(TODOIST_ICON),
+        SiteIcon::LiteMonitor => Some(LITEMONITOR_ICON),
         SiteIcon::Initial => None,
     }
 }
@@ -852,6 +862,22 @@ mod tests {
             SiteIcon::Telegram
         );
         assert_eq!(
+            site_icon(&site("Tasks", "https://app.todoist.com/app/today")),
+            SiteIcon::Todoist
+        );
+        assert_eq!(
+            site_icon(&site("Todoist", "http://localhost")),
+            SiteIcon::Todoist
+        );
+        assert_eq!(
+            site_icon(&site("Lite Monitor", "http://192.168.10.14:9180")),
+            SiteIcon::LiteMonitor
+        );
+        assert_eq!(
+            site_icon(&site("LiteMonitor", "http://localhost")),
+            SiteIcon::LiteMonitor
+        );
+        assert_eq!(
             site_icon(&site("Unknown", "https://example.com")),
             SiteIcon::Initial
         );
@@ -865,6 +891,8 @@ mod tests {
             SiteIcon::ChatGpt,
             SiteIcon::DeepSeek,
             SiteIcon::Telegram,
+            SiteIcon::Todoist,
+            SiteIcon::LiteMonitor,
         ] {
             assert_eq!(
                 site_icon_bytes(icon).map(<[u8]>::len),
