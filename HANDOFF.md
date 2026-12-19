@@ -369,6 +369,7 @@ Tab 功能依赖键盘低级钩子和控制器定时器配合。钩子明确忽�
 - 画面沿用 `src/tray.rs` 托盘图标的视觉：竖向渐变 `#2563EB → #1D4ED8` 的圆角方块，白色顶部触发条、白色面板卡片和向下箭头；小于 32 px 的帧使用更粗的箭头以免缩小后糊掉。
 - `tools/make_app_icon.py` 是生成脚本（依赖 Pillow，只在改图时运行，构建不依赖它）。`--preview 目录` 可输出各尺寸 PNG 和明暗背景对照图。
 - `build.rs` 不引入任何 crate，自行把 ICO 转成链接器输入：MSVC 目标写出 `.res`（`link.exe` 直接识别，CI 走这条）；GNU 目标写出带 `.rsrc` 段的 COFF 目标文件（rustup 的 MinGW 工具链没有 `windres`，所以脚本自己按 windres 的布局生成，仅支持 x86_64）。两者都通过 `cargo:rustc-link-arg` 交给链接器。
+- MSVC 的 `.res` 必须与 `rc.exe` 的输出一致，否则 `link.exe` 会报 `LNK1136: invalid or corrupt file`：文件以一个 32 字节空哨兵条目开头（DataSize 0、HeaderSize 32、类型和名称都是序数 0）；`MemoryFlags` 按类型取 `0x1010`（RT_ICON）、`0x1030`（RT_GROUP_ICON）、`0x0030`（RT_VERSION）；`VERSIONINFO` 文本值的 `wValueLength` 是含结尾 NUL 的 UTF-16 字符数而非字节数，StringTable 键为小写 `040904b0`。已用微软 `rc.exe` 对同一 ICO 生成基准并逐条目比对，图标、图标组与版本块的载荷字节完全一致（版本资源使用数字 ID 1，rc 生成的基准使用命名资源 `VS_VERSION_INFO`，两者均合法）。
 - 目录项偏移在 `.rsrc` 段内是相对偏移，不参与重定位；只有 `IMAGE_RESOURCE_DATA_ENTRY.OffsetToData` 是 RVA，用 `IMAGE_REL_AMD64_ADDR32NB` 重定位。把目录偏移当 RVA 重定位会让高位置位后溢出、资源树错位。
 - 校验方式：构建后用 `PrivateExtractIcons` 或 `System.Drawing.Icon.ExtractAssociatedIcon` 读取 EXE 图标；资源树中应出现 `RT_ICON` 1–9、`RT_GROUP_ICON` 1 与 `RT_VERSION` 1。
 - 图标资源 ID 固定为 1（组）和 1…N（各尺寸帧）。Explorer 依赖 `RT_GROUP_ICON`；托盘图标仍是运行时自绘，与本资源无关。
