@@ -47,6 +47,12 @@ pub struct HotkeySpec {
     pub display: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowMode {
+    Tabs,
+    App,
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub fallback_url: String,
@@ -73,6 +79,7 @@ pub struct Config {
     pub auto_focus_on_show: bool,
     pub edge_path: String,
     pub edge_profile: String,
+    pub window_mode: WindowMode,
 }
 
 const DEFAULT_HIDE_DELAY_MS: u32 = 120;
@@ -139,6 +146,8 @@ AutoFocusOnShow=1
 EdgePath=
 ; Edge 配置文件目录名（留空使用 Edge 默认配置，如 Default 或 Profile 1）
 EdgeProfile=
+; 窗口托管模式：tabs（推荐，单窗口多标签，切换网址零弹窗且保留页面状态）/ app（每站点独立 Edge 应用窗口）
+WindowMode=tabs
 "#;
 
 impl Default for Config {
@@ -181,6 +190,7 @@ impl Default for Config {
             auto_focus_on_show: true,
             edge_path: String::new(),
             edge_profile: String::new(),
+            window_mode: WindowMode::Tabs,
         }
     }
 }
@@ -369,6 +379,7 @@ pub fn parse_ini(content: &str) -> Config {
                 }
                 "edgepath" => cfg.edge_path = val.to_string(),
                 "edgeprofile" => cfg.edge_profile = val.to_string(),
+                "windowmode" => cfg.window_mode = parse_window_mode(val),
                 _ => {}
             },
             "appearance" if key.eq_ignore_ascii_case("theme") => {
@@ -453,6 +464,13 @@ pub fn format_dimension(dim: Dimension) -> String {
             }
         }
         Dimension::Pixels(px) => px.to_string(),
+    }
+}
+
+pub fn parse_window_mode(s: &str) -> WindowMode {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "app" | "multi" | "popup" | "separate" => WindowMode::App,
+        _ => WindowMode::Tabs,
     }
 }
 
@@ -954,6 +972,24 @@ mod tests {
         assert!(cfg.preload_default_site);
         assert!(!cfg.preload_all_sites);
         assert!(cfg.auto_focus_on_show);
+        assert_eq!(cfg.window_mode, WindowMode::Tabs);
+    }
+
+    #[test]
+    fn parses_window_mode_with_tabs_default() {
+        assert_eq!(parse_ini("[Behavior]\n").window_mode, WindowMode::Tabs);
+        assert_eq!(
+            parse_ini("[Behavior]\nWindowMode=tabs\n").window_mode,
+            WindowMode::Tabs
+        );
+        assert_eq!(
+            parse_ini("[Behavior]\nWindowMode=app\n").window_mode,
+            WindowMode::App
+        );
+        assert_eq!(
+            parse_ini("[Behavior]\nWindowMode=MULTI\n").window_mode,
+            WindowMode::App
+        );
     }
 
     #[test]

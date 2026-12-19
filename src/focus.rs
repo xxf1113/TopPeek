@@ -1,18 +1,24 @@
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::Duration;
-use windows::core::VARIANT;
+use windows::core::{BSTR, VARIANT};
 use windows::Win32::Foundation::HWND as WinHWND;
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationElement, TreeScope_Descendants,
-    UIA_ControlTypePropertyId, UIA_EditControlTypeId, UIA_IsKeyboardFocusablePropertyId,
+    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationSelectionItemPattern,
+    IUIAutomationValuePattern, TreeScope_Descendants, UIA_ControlTypePropertyId,
+    UIA_EditControlTypeId, UIA_IsKeyboardFocusablePropertyId, UIA_SelectionItemPatternId,
+    UIA_TabItemControlTypeId, UIA_ValuePatternId,
 };
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_CONTROL, VK_RETURN,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowThreadProcessId, IsWindow, SetForegroundWindow,
+    GetForegroundWindow, GetWindowThreadProcessId, IsWindow, PostMessageW, SetForegroundWindow,
 };
 
 struct ComGuard {
@@ -189,4 +195,291 @@ fn focus_webpage_input_sync(raw_hwnd: isize, visible_top_y: i32) -> windows::cor
     }
 
     Ok(())
+}
+
+static TAB_SELECT_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Asynchronously select the N-th tab inside a reparented `WS_CHILD` Edge window so the
+/// controller UI thread never blocks on cross-process UIA calls (avoids `SetParent` deadlocks).
+/// Skips stale requests when rapid switches happen back-to-back, and posts `done_msg` with
+/// `(req_id, success)` back to `controller_hwnd` on completion.
+pub fn select_edge_tab_async(
+    edge_hwnd: HWND,
+    tab_index: usize,
+    controller_hwnd: HWND,
+    done_msg: u32,
+) -> u64 {
+    let req_id = TAB_SELECT_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
+    if edge_hwnd.is_null() || unsafe { IsWindow(edge_hwnd) == 0 } {
+        return req_id;
+    }
+    let raw_edge = edge_hwnd as isize;
+    let raw_ctrl = controller_hwnd as isize;
+    thread::spawn(move || {
+        if TAB_SELECT_SEQ.load(Ordering::Relaxed) != req_id {
+            return;
+        }
+        let ok = select_edge_tab_inner(raw_edge, tab_index).unwrap_or(false);
+        if raw_ctrl != 0 && TAB_SELECT_SEQ.load(Ordering::Relaxed) == req_id {
+            unsafe {
+                PostMessageW(
+                    raw_ctrl as HWND,
+                    done_msg,
+                    req_id as usize,
+                    if ok { 1 } else { 0 },
+                );
+            }
+        }
+    });
+    req_id
+}
+
+/// Select the N-th tab inside a hosted multi-tab Edge window via UI Automation.
+/// Works even while the Edge window is hidden, without global keyboard shortcuts.
+pub fn select_edge_tab(edge_hwnd: HWND, tab_index: usize) -> bool {
+    if edge_hwnd.is_null() || unsafe { IsWindow(edge_hwnd) == 0 } {
+        return false;
+    }
+    select_edge_tab_inner(edge_hwnd as isize, tab_index).unwrap_or(false)
+}
+
+fn select_edge_tab_inner(raw_hwnd: isize, tab_index: usize) -> windows::core::Result<bool> {
+    let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let _guard = ComGuard {
+        initialized: hr.is_ok(),
+    };
+    let uia: IUIAutomation =
+        unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)? };
+    let root = unsafe { uia.ElementFromHandle(WinHWND(raw_hwnd as *mut core::ffi::c_void))? };
+    let cond = unsafe {
+        uia.CreatePropertyCondition(
+            UIA_ControlTypePropertyId,
+            &VARIANT::from(UIA_TabItemControlTypeId.0),
+        )?
+    };
+    let arr = unsafe { root.FindAll(TreeScope_Descendants, &cond)? };
+    let len = unsafe { arr.Length()? };
+    if len <= 0 || tab_index >= len as usize {
+        return Ok(false);
+    }
+    let item = unsafe { arr.GetElement(tab_index as i32)? };
+    let pat: IUIAutomationSelectionItemPattern =
+        unsafe { item.GetCurrentPatternAs(UIA_SelectionItemPatternId)? };
+    unsafe {
+        pat.Select()?;
+    }
+    Ok(true)
+}
+
+pub fn count_edge_tabs(edge_hwnd: HWND) -> Option<usize> {
+    if edge_hwnd.is_null() || unsafe { IsWindow(edge_hwnd) == 0 } {
+        return None;
+    }
+    count_edge_tabs_inner(edge_hwnd as isize).ok()
+}
+
+fn count_edge_tabs_inner(raw_hwnd: isize) -> windows::core::Result<usize> {
+    let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let _guard = ComGuard {
+        initialized: hr.is_ok(),
+    };
+    let uia: IUIAutomation =
+        unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)? };
+    let root = unsafe { uia.ElementFromHandle(WinHWND(raw_hwnd as *mut core::ffi::c_void))? };
+    let cond = unsafe {
+        uia.CreatePropertyCondition(
+            UIA_ControlTypePropertyId,
+            &VARIANT::from(UIA_TabItemControlTypeId.0),
+        )?
+    };
+    let arr = unsafe { root.FindAll(TreeScope_Descendants, &cond)? };
+    let len = unsafe { arr.Length()? };
+    Ok(len.max(0) as usize)
+}
+
+fn send_key_inputs(inputs: &[INPUT]) {
+    unsafe {
+        SendInput(
+            inputs.len() as u32,
+            inputs.as_ptr(),
+            std::mem::size_of::<INPUT>() as i32,
+        );
+    }
+}
+
+fn kbd_input(vk: u16, flags: u32) -> INPUT {
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                wScan: 0,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
+}
+
+fn find_address_bar(
+    uia: &IUIAutomation,
+    root: &IUIAutomationElement,
+) -> windows::core::Result<Option<IUIAutomationElement>> {
+    let cond = unsafe {
+        uia.CreatePropertyCondition(
+            UIA_ControlTypePropertyId,
+            &VARIANT::from(UIA_EditControlTypeId.0),
+        )?
+    };
+    let arr = unsafe { root.FindAll(TreeScope_Descendants, &cond)? };
+    let len = unsafe { arr.Length()? };
+    let mut best: Option<(i32, IUIAutomationElement)> = None;
+    for i in 0..len {
+        let Ok(el) = (unsafe { arr.GetElement(i) }) else {
+            continue;
+        };
+        let Ok(rect) = (unsafe { el.CurrentBoundingRectangle() }) else {
+            continue;
+        };
+        if (rect.right - rect.left) < 120 || (rect.bottom - rect.top) < 16 {
+            continue;
+        }
+        if unsafe {
+            el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                .is_err()
+        } {
+            continue;
+        }
+        let replace = best
+            .as_ref()
+            .is_none_or(|(best_top, _)| rect.top < *best_top);
+        if replace {
+            best = Some((rect.top, el));
+        }
+    }
+    Ok(best.map(|(_, el)| el))
+}
+
+/// Navigate the active tab of a hosted Edge window to `url` via the address bar.
+/// Requires the Edge window to be focused (or focuses it temporarily) so Enter commits.
+pub fn navigate_active_edge_tab(edge_hwnd: HWND, url: &str) -> bool {
+    if edge_hwnd.is_null() || unsafe { IsWindow(edge_hwnd) == 0 } {
+        return false;
+    }
+    let prev_fg = unsafe { GetForegroundWindow() };
+    let _ = force_foreground_window(edge_hwnd);
+    let ok = navigate_active_edge_tab_inner(edge_hwnd as isize, url).unwrap_or(false);
+    if !prev_fg.is_null() && prev_fg != edge_hwnd && unsafe { IsWindow(prev_fg) != 0 } {
+        unsafe {
+            SetForegroundWindow(prev_fg);
+        }
+    }
+    ok
+}
+
+fn navigate_active_edge_tab_inner(raw_hwnd: isize, url: &str) -> windows::core::Result<bool> {
+    let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let _guard = ComGuard {
+        initialized: hr.is_ok(),
+    };
+    let uia: IUIAutomation =
+        unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)? };
+    let root = unsafe { uia.ElementFromHandle(WinHWND(raw_hwnd as *mut core::ffi::c_void))? };
+    let Some(bar) = find_address_bar(&uia, &root)? else {
+        return Ok(false);
+    };
+    let val_pat: IUIAutomationValuePattern =
+        unsafe { bar.GetCurrentPatternAs(UIA_ValuePatternId)? };
+    unsafe {
+        bar.SetFocus()?;
+        val_pat.SetValue(&BSTR::from(url))?;
+    }
+    send_key_inputs(&[
+        kbd_input(VK_RETURN, 0),
+        kbd_input(VK_RETURN, KEYEVENTF_KEYUP),
+    ]);
+    Ok(true)
+}
+
+/// Open a new tab inside the hosted Edge window and navigate it to `url`.
+/// Returns the new tab index on success (or `None` if opening failed).
+pub fn open_edge_tab_with_url(edge_hwnd: HWND, url: &str) -> Option<usize> {
+    if edge_hwnd.is_null() || unsafe { IsWindow(edge_hwnd) == 0 } {
+        return None;
+    }
+    let before = count_edge_tabs(edge_hwnd)?;
+    let prev_fg = unsafe { GetForegroundWindow() };
+    let _ = force_foreground_window(edge_hwnd);
+    send_key_inputs(&[
+        kbd_input(VK_CONTROL, 0),
+        kbd_input(b'T' as u16, 0),
+        kbd_input(b'T' as u16, KEYEVENTF_KEYUP),
+        kbd_input(VK_CONTROL, KEYEVENTF_KEYUP),
+    ]);
+    let mut after = before;
+    for _ in 0..40 {
+        thread::sleep(Duration::from_millis(20));
+        if let Some(c) = count_edge_tabs(edge_hwnd) {
+            if c > before {
+                after = c;
+                break;
+            }
+        }
+    }
+    if after <= before {
+        if !prev_fg.is_null() && prev_fg != edge_hwnd && unsafe { IsWindow(prev_fg) != 0 } {
+            unsafe {
+                SetForegroundWindow(prev_fg);
+            }
+        }
+        return None;
+    }
+    let _ = navigate_active_edge_tab_inner(edge_hwnd as isize, url);
+    if !prev_fg.is_null() && prev_fg != edge_hwnd && unsafe { IsWindow(prev_fg) != 0 } {
+        unsafe {
+            SetForegroundWindow(prev_fg);
+        }
+    }
+    Some(after - 1)
+}
+
+/// Close the given tab inside the hosted Edge window via Ctrl+W.
+pub fn close_edge_tab(edge_hwnd: HWND, tab_index: usize) -> bool {
+    if edge_hwnd.is_null() || unsafe { IsWindow(edge_hwnd) == 0 } {
+        return false;
+    }
+    let Some(before) = count_edge_tabs(edge_hwnd) else {
+        return false;
+    };
+    if before <= 1 || tab_index >= before {
+        return false;
+    }
+    if !select_edge_tab(edge_hwnd, tab_index) {
+        return false;
+    }
+    let prev_fg = unsafe { GetForegroundWindow() };
+    let _ = force_foreground_window(edge_hwnd);
+    send_key_inputs(&[
+        kbd_input(VK_CONTROL, 0),
+        kbd_input(b'W' as u16, 0),
+        kbd_input(b'W' as u16, KEYEVENTF_KEYUP),
+        kbd_input(VK_CONTROL, KEYEVENTF_KEYUP),
+    ]);
+    let mut closed = false;
+    for _ in 0..30 {
+        thread::sleep(Duration::from_millis(15));
+        if let Some(c) = count_edge_tabs(edge_hwnd) {
+            if c < before {
+                closed = true;
+                break;
+            }
+        }
+    }
+    if !prev_fg.is_null() && prev_fg != edge_hwnd && unsafe { IsWindow(prev_fg) != 0 } {
+        unsafe {
+            SetForegroundWindow(prev_fg);
+        }
+    }
+    closed
 }

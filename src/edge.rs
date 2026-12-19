@@ -12,6 +12,7 @@ use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_WINDOW_CORNER_PREFERENCE,
     DWMWCP_ROUND,
 };
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
 };
@@ -19,17 +20,19 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_CONTROL,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
-    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW,
-    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE,
-    GW_HWNDPREV, GW_OWNER, HWND_NOTOPMOST, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE,
-    WM_CLOSE, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_THICKFRAME,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, EnumChildWindows, EnumWindows, GetClassNameW,
+    GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
+    IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW, RegisterClassExW,
+    SetForegroundWindow, SetParent, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE,
+    GWL_STYLE, GW_HWNDPREV, GW_OWNER, HWND_NOTOPMOST, HWND_TOPMOST, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SW_HIDE, SW_RESTORE, WM_CLOSE, WNDCLASSEXW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN,
+    WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_POPUP, WS_THICKFRAME, WS_VISIBLE,
 };
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FrameInsets {
     pub left: i32,
     pub top: i32,
@@ -38,11 +41,29 @@ pub struct FrameInsets {
 }
 
 impl FrameInsets {
+    pub const ZERO: Self = Self {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+
     pub fn default_for_dpi(dpi: u32) -> Self {
         let side = ((7.0 * dpi as f64 / 96.0).round() as i32).max(4);
         Self {
             left: side,
             top: 0,
+            right: side,
+            bottom: side,
+        }
+    }
+
+    pub fn default_tabs_for_dpi(dpi: u32) -> Self {
+        let side = ((7.0 * dpi as f64 / 96.0).round() as i32).max(4);
+        let top = ((92.0 * dpi as f64 / 96.0).round() as i32).max(64);
+        Self {
+            left: side,
+            top,
             right: side,
             bottom: side,
         }
@@ -195,8 +216,40 @@ fn app_window_args(
     args
 }
 
+fn tabs_window_args(
+    urls: &[String],
+    profile: &str,
+    initial_w: i32,
+    initial_h: i32,
+    offscreen: bool,
+) -> Vec<String> {
+    let mut args = vec![
+        "--new-window".to_string(),
+        "--no-first-run".to_string(),
+        "--no-default-browser-check".to_string(),
+        "--no-session-restore".to_string(),
+        "--disable-session-crashed-bubble".to_string(),
+        format!(
+            "--window-size={},{}",
+            initial_w.max(320),
+            initial_h.max(240)
+        ),
+    ];
+    if offscreen {
+        args.push("--window-position=-32000,-32000".to_string());
+    }
+    let prof = profile.trim();
+    if !prof.is_empty() {
+        args.push(format!("--profile-directory={prof}"));
+    }
+    for url in urls {
+        args.push(url.clone());
+    }
+    args
+}
+
 /// Work-thread half of the spawn pipeline: starts Edge and returns the raw window
-/// handle as soon as the new app window exists. It touches no `AppState`/UI state,
+/// handle as soon as the new window exists. It touches no `AppState`/UI state,
 /// takes plain integer handles so it is `Send`, and leaves all window preparation
 /// (`prepare_panel_window`, positioning) to the controller thread.
 pub fn spawn_and_find_app_window(
@@ -208,13 +261,34 @@ pub fn spawn_and_find_app_window(
     already_managed: &[isize],
     offscreen: bool,
 ) -> Option<HWND> {
+    let args = app_window_args(url, profile, initial_w, initial_h, offscreen);
+    spawn_and_find_window_with_args(edge_exe, &args, already_managed)
+}
+
+/// Spawn a single Edge window hosting all configured site URLs as native tabs.
+pub fn spawn_and_find_tabs_window(
+    edge_exe: &Path,
+    urls: &[String],
+    profile: &str,
+    initial_w: i32,
+    initial_h: i32,
+    already_managed: &[isize],
+    offscreen: bool,
+) -> Option<HWND> {
+    let args = tabs_window_args(urls, profile, initial_w, initial_h, offscreen);
+    spawn_and_find_window_with_args(edge_exe, &args, already_managed)
+}
+
+fn spawn_and_find_window_with_args(
+    edge_exe: &Path,
+    args: &[String],
+    already_managed: &[isize],
+) -> Option<HWND> {
     let before = snapshot_edge_windows();
     let managed_ids: HashSet<isize> = already_managed.iter().copied().collect();
 
     let mut cmd = Command::new(edge_exe);
-    cmd.creation_flags(CREATE_NO_WINDOW).args(app_window_args(
-        url, profile, initial_w, initial_h, offscreen,
-    ));
+    cmd.creation_flags(CREATE_NO_WINDOW).args(args);
 
     if cmd.spawn().is_err() {
         return None;
@@ -374,6 +448,235 @@ pub fn measure_frame_insets(hwnd: HWND) -> Option<FrameInsets> {
             right: (wr.right - dr.right).clamp(0, 32),
             bottom: (wr.bottom - dr.bottom).clamp(0, 32),
         })
+    }
+}
+
+struct RwhSearch {
+    rect: Option<RECT>,
+}
+
+unsafe extern "system" fn find_visible_rwh_proc(child: HWND, lparam: LPARAM) -> BOOL {
+    let search = &mut *(lparam as *mut RwhSearch);
+    let mut class_buf = [0u16; 64];
+    let len = GetClassNameW(child, class_buf.as_mut_ptr(), class_buf.len() as i32);
+    if len <= 0 {
+        return 1;
+    }
+    let class_name = String::from_utf16_lossy(&class_buf[..len as usize]);
+    if class_name != "Chrome_RenderWidgetHostHWND" {
+        return 1;
+    }
+    let style = GetWindowLongPtrW(child, GWL_STYLE) as u32;
+    if (style & WS_VISIBLE) == 0 {
+        return 1;
+    }
+    let mut cr: RECT = std::mem::zeroed();
+    if GetWindowRect(child, &mut cr) == 0 {
+        return 1;
+    }
+    if (cr.right - cr.left) >= 200 && (cr.bottom - cr.top) >= 150 {
+        search.rect = Some(cr);
+        return 0;
+    }
+    1
+}
+
+/// Measure exact chrome margins (vertical/horizontal tabs, title bar, address bar,
+/// bookmarks bar, window borders) around the active `Chrome_RenderWidgetHostHWND`.
+pub fn measure_tabs_crop(hwnd: HWND) -> Option<FrameInsets> {
+    if !is_valid_window(hwnd) {
+        return None;
+    }
+    unsafe {
+        let mut wr: RECT = std::mem::zeroed();
+        if GetWindowRect(hwnd, &mut wr) == 0 || wr.right <= wr.left || wr.bottom <= wr.top {
+            return None;
+        }
+        let mut search = RwhSearch { rect: None };
+        EnumChildWindows(
+            hwnd,
+            Some(find_visible_rwh_proc),
+            &mut search as *mut RwhSearch as LPARAM,
+        );
+        let cr = search.rect?;
+        let left = cr.left - wr.left;
+        let top = cr.top - wr.top;
+        let right = wr.right - cr.right;
+        let bottom = wr.bottom - cr.bottom;
+        if !(0..=480).contains(&left)
+            || !(20..=360).contains(&top)
+            || !(0..=64).contains(&right)
+            || !(0..=64).contains(&bottom)
+        {
+            return None;
+        }
+        Some(FrameInsets {
+            left,
+            top,
+            right,
+            bottom,
+        })
+    }
+}
+
+/// Borderless popup container that reparents a single multi-tab Edge window as a
+/// `WS_CHILD`. Windows 11 DWM always clips `WS_CHILD` DirectComposition visuals to
+/// the parent's exact client rect, completely eliminating vertical/horizontal tab strips,
+/// address bar, bookmarks bar, and themed side borders with zero overhang.
+pub struct ClipHost {
+    hwnd: HWND,
+    child: HWND,
+    orig_style: isize,
+    orig_ex_style: isize,
+}
+
+unsafe extern "system" fn clip_host_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: windows_sys::Win32::Foundation::WPARAM,
+    lparam: LPARAM,
+) -> windows_sys::Win32::Foundation::LRESULT {
+    DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+fn ensure_clip_host_class() -> Vec<u16> {
+    let class_name: Vec<u16> = "TopHoverPanelClipHost\0".encode_utf16().collect();
+    static REGISTERED: std::sync::Once = std::sync::Once::new();
+    REGISTERED.call_once(|| unsafe {
+        let mut wc: WNDCLASSEXW = std::mem::zeroed();
+        wc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
+        wc.lpfnWndProc = Some(clip_host_wnd_proc);
+        wc.hInstance = GetModuleHandleW(std::ptr::null());
+        wc.lpszClassName = class_name.as_ptr();
+        RegisterClassExW(&wc);
+    });
+    class_name
+}
+
+impl ClipHost {
+    #[allow(clippy::too_many_arguments)]
+    pub fn attach(
+        edge_hwnd: HWND,
+        theme: Theme,
+        x: i32,
+        y: i32,
+        vis_w: i32,
+        web_h: i32,
+        crop: FrameInsets,
+    ) -> Option<Self> {
+        if !is_valid_window(edge_hwnd) {
+            return None;
+        }
+        let class_name = ensure_clip_host_class();
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                class_name.as_ptr(),
+                std::ptr::null(),
+                WS_POPUP | WS_CLIPCHILDREN,
+                x,
+                y,
+                vis_w.max(100),
+                web_h.max(100),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                GetModuleHandleW(std::ptr::null()),
+                std::ptr::null_mut(),
+            )
+        };
+        if hwnd.is_null() {
+            return None;
+        }
+
+        unsafe {
+            let disable: u32 = 1;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_TRANSITIONS_FORCEDISABLED as u32,
+                &disable as *const u32 as *const _,
+                std::mem::size_of::<u32>() as u32,
+            );
+            apply_edge_window_theme(hwnd, theme);
+
+            // Clear maximize/minimize and prepare as WS_CHILD before reparenting.
+            ShowWindow(edge_hwnd, SW_HIDE);
+            let orig_style = GetWindowLongPtrW(edge_hwnd, GWL_STYLE);
+            let orig_ex_style = GetWindowLongPtrW(edge_hwnd, GWL_EXSTYLE);
+            const WS_MAXIMIZE_BIT: isize = 0x0100_0000;
+            const WS_MINIMIZE_BIT: isize = 0x2000_0000;
+            let child_style = (orig_style
+                & !(WS_POPUP as isize
+                    | WS_CAPTION as isize
+                    | WS_THICKFRAME as isize
+                    | WS_MAXIMIZE_BIT
+                    | WS_MINIMIZE_BIT))
+                | (WS_CHILD as isize)
+                | (WS_VISIBLE as isize);
+            SetParent(edge_hwnd, hwnd);
+            SetWindowLongPtrW(edge_hwnd, GWL_STYLE, child_style);
+            SetWindowLongPtrW(
+                edge_hwnd,
+                GWL_EXSTYLE,
+                (orig_ex_style & !(WS_EX_APPWINDOW as isize)) | (WS_EX_TOOLWINDOW as isize),
+            );
+            let host = Self {
+                hwnd,
+                child: edge_hwnd,
+                orig_style,
+                orig_ex_style,
+            };
+            host.fit_child(vis_w, web_h, crop);
+            Some(host)
+        }
+    }
+
+    pub fn hwnd(&self) -> HWND {
+        self.hwnd
+    }
+
+    pub fn child(&self) -> HWND {
+        self.child
+    }
+
+    pub fn fit_child(&self, vis_w: i32, web_h: i32, crop: FrameInsets) {
+        if !is_valid_window(self.child) {
+            return;
+        }
+        unsafe {
+            SetWindowPos(
+                self.child,
+                std::ptr::null_mut(),
+                -crop.left,
+                -crop.top,
+                vis_w.max(100) + crop.left + crop.right,
+                web_h.max(100) + crop.top + crop.bottom,
+                SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOZORDER,
+            );
+        }
+    }
+
+    pub fn apply_theme(&self, theme: Theme) {
+        apply_edge_window_theme(self.hwnd, theme);
+    }
+
+    /// Safely detach the Edge child window before destroying the host so Edge shuts down cleanly.
+    pub fn detach_and_close(self) {
+        unsafe {
+            if is_valid_window(self.hwnd) {
+                ShowWindow(self.hwnd, SW_HIDE);
+            }
+            if is_valid_window(self.child) {
+                ShowWindow(self.child, SW_HIDE);
+                SetParent(self.child, std::ptr::null_mut());
+                let hidden_orig = self.orig_style & !(WS_VISIBLE as isize);
+                SetWindowLongPtrW(self.child, GWL_STYLE, hidden_orig);
+                SetWindowLongPtrW(self.child, GWL_EXSTYLE, self.orig_ex_style);
+                PostMessageW(self.child, WM_CLOSE, 0, 0);
+            }
+            if is_valid_window(self.hwnd) {
+                DestroyWindow(self.hwnd);
+            }
+        }
     }
 }
 
@@ -648,5 +951,21 @@ mod tests {
             .iter()
             .any(|arg| arg == "--profile-directory=Profile 1"));
         assert!(args.iter().any(|arg| arg == "--window-size=320,240"));
+    }
+
+    #[test]
+    fn tabs_window_args_open_all_sites_in_one_window() {
+        let urls = vec![
+            "https://a.example".to_string(),
+            "https://b.example".to_string(),
+        ];
+        let args = tabs_window_args(&urls, "Default", 960, 720, true);
+        assert!(args.iter().any(|arg| arg == "--new-window"));
+        assert!(args.iter().all(|arg| !arg.starts_with("--app=")));
+        assert!(args
+            .iter()
+            .any(|arg| arg == "--window-position=-32000,-32000"));
+        assert!(args.iter().any(|arg| arg == "--profile-directory=Default"));
+        assert_eq!(&args[args.len() - 2..], urls.as_slice());
     }
 }
