@@ -576,6 +576,15 @@ pub fn normalize_site_url(raw: &str) -> Option<String> {
     }
 }
 
+pub fn sanitize_site_name(name: &str) -> String {
+    name.chars()
+        .filter(|&c| c != '\r' && c != '\n')
+        .map(|c| if c == '|' { '/' } else { c })
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
 pub fn save_ini_sites(path: &Path, sites: &[SiteEntry]) -> bool {
     let raw = fs::read_to_string(path).unwrap_or_else(|_| DEFAULT_CONFIG_INI.to_string());
     let eol = if raw.contains("\r\n") { "\r\n" } else { "\n" };
@@ -591,7 +600,13 @@ pub fn save_ini_sites(path: &Path, sites: &[SiteEntry]) -> bool {
 
     let append_site_lines = |dst: &mut Vec<String>| {
         for (idx, site) in sites.iter().enumerate() {
-            dst.push(format!("{}={}|{}", idx + 1, site.name, site.url));
+            let safe_name = sanitize_site_name(&site.name);
+            let safe_name = if safe_name.is_empty() {
+                infer_site_name(&site.url)
+            } else {
+                safe_name
+            };
+            dst.push(format!("{}={}|{}", idx + 1, safe_name, site.url));
         }
     };
 
@@ -1234,6 +1249,26 @@ mod tests {
 
         let reparsed = parse_ini(&saved);
         assert_eq!(reparsed.sites, reordered);
+    }
+
+    #[test]
+    fn sanitizes_delimiters_and_newlines_in_saved_site_names() {
+        assert_eq!(sanitize_site_name("Foo|Bar\r\nBaz"), "Foo/BarBaz");
+        let dir =
+            std::env::temp_dir().join(format!("tophover_sanitize_{}.ini", std::process::id()));
+        let sample = "[Sites]\r\n1=Old|https://old.example\r\n";
+        fs::write(&dir, sample).unwrap();
+        let sites = vec![SiteEntry {
+            name: "AI|Chat\r\n2=Evil".to_string(),
+            url: "https://chat.example".to_string(),
+        }];
+        assert!(save_ini_sites(&dir, &sites));
+        let saved = fs::read_to_string(&dir).unwrap();
+        let _ = fs::remove_file(&dir);
+        let reparsed = parse_ini(&saved);
+        assert_eq!(reparsed.sites.len(), 1);
+        assert_eq!(reparsed.sites[0].name, "AI/Chat2=Evil");
+        assert_eq!(reparsed.sites[0].url, "https://chat.example");
     }
 
     #[test]

@@ -7,20 +7,22 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationSelectionItemPattern,
-    IUIAutomationValuePattern, TreeScope_Descendants, UIA_ControlTypePropertyId,
-    UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_IsKeyboardFocusablePropertyId,
+    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern,
+    IUIAutomationSelectionItemPattern, IUIAutomationValuePattern, TreeScope_Descendants,
+    UIA_ClassNamePropertyId, UIA_ControlTypePropertyId, UIA_DocumentControlTypeId,
+    UIA_EditControlTypeId, UIA_InvokePatternId, UIA_IsKeyboardFocusablePropertyId,
     UIA_SelectionItemPatternId, UIA_TabItemControlTypeId, UIA_ValuePatternId,
 };
-use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
+use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
 use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, SetFocus, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_CONTROL,
     VK_RETURN,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, GetAncestor, GetClassNameW, GetForegroundWindow, GetWindowThreadProcessId,
-    IsWindow, IsWindowVisible, PostMessageW, SetForegroundWindow, GA_ROOT,
+    EnumChildWindows, GetAncestor, GetClassNameW, GetForegroundWindow, GetWindowRect,
+    GetWindowThreadProcessId, IsWindow, IsWindowVisible, PostMessageW, SetForegroundWindow,
+    GA_ROOT,
 };
 
 struct ComGuard {
@@ -76,17 +78,74 @@ pub fn force_foreground_window(hwnd: HWND) -> bool {
     }
 }
 
+static FOCUS_INPUT_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Cancel any in-flight `focus_webpage_input_async` worker so hiding the panel,
+/// switching tabs, or reloading config never steals focus later.
+pub fn cancel_pending_webpage_focus() {
+    FOCUS_INPUT_SEQ.fetch_add(1, Ordering::Relaxed);
+}
+
+fn is_hwnd_or_ancestor_foreground(hwnd: HWND) -> bool {
+    if hwnd.is_null() {
+        return false;
+    }
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.is_null() {
+            return false;
+        }
+        let root = root_window(hwnd);
+        fg == hwnd || fg == root || GetAncestor(fg, GA_ROOT) == root
+    }
+}
+
+fn root_window(hwnd: HWND) -> HWND {
+    if hwnd.is_null() {
+        return hwnd;
+    }
+    let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+    if root.is_null() {
+        hwnd
+    } else {
+        root
+    }
+}
+
+fn rect_inside_window(el_rect: &windows::Win32::Foundation::RECT, win_rect: &RECT) -> bool {
+    el_rect.right > win_rect.left
+        && el_rect.left < win_rect.right
+        && el_rect.bottom > win_rect.top
+        && el_rect.top < win_rect.bottom
+}
+
 pub fn focus_webpage_input_async(edge_hwnd: HWND, visible_top_y: i32) {
+    let seq = FOCUS_INPUT_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
     if edge_hwnd.is_null() {
         return;
     }
     let raw_hwnd = edge_hwnd as isize;
     thread::spawn(move || {
-        let _ = focus_webpage_input_sync(raw_hwnd, visible_top_y);
+        if FOCUS_INPUT_SEQ.load(Ordering::Relaxed) != seq {
+            return;
+        }
+        let _ = focus_webpage_input_sync(raw_hwnd, visible_top_y, seq);
     });
 }
 
-fn focus_webpage_input_sync(raw_hwnd: isize, visible_top_y: i32) -> windows::core::Result<()> {
+fn focus_webpage_input_sync(
+    raw_hwnd: isize,
+    visible_top_y: i32,
+    seq: u64,
+) -> windows::core::Result<()> {
+    let hwnd = raw_hwnd as HWND;
+    if unsafe { IsWindow(hwnd) == 0 || IsWindowVisible(hwnd) == 0 } {
+        return Ok(());
+    }
+    if !is_hwnd_or_ancestor_foreground(hwnd) {
+        return Ok(());
+    }
+
     let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
     let _guard = ComGuard {
         initialized: hr.is_ok(),
@@ -96,19 +155,32 @@ fn focus_webpage_input_sync(raw_hwnd: isize, visible_top_y: i32) -> windows::cor
         unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)? };
     let win_hwnd = WinHWND(raw_hwnd as *mut core::ffi::c_void);
 
-    // If an editable input inside the visible panel already has focus, leave it alone.
+    let mut win_rect: RECT = unsafe { std::mem::zeroed() };
+    if unsafe { GetWindowRect(hwnd, &mut win_rect) } == 0 {
+        return Ok(());
+    }
+
+    // If an editable input inside this panel already has focus, leave it alone.
     if let Ok(focused) = unsafe { uia.GetFocusedElement() } {
         if let Ok(ct) = unsafe { focused.CurrentControlType() } {
             if ct == UIA_EditControlTypeId {
                 if let Ok(rect) = unsafe { focused.CurrentBoundingRectangle() } {
                     let w = rect.right - rect.left;
                     let h = rect.bottom - rect.top;
-                    if rect.top >= visible_top_y && w >= 40 && h >= 14 {
+                    if rect.top >= visible_top_y
+                        && w >= 40
+                        && h >= 14
+                        && rect_inside_window(&rect, &win_rect)
+                    {
                         return Ok(());
                     }
                 }
             }
         }
+    }
+
+    if FOCUS_INPUT_SEQ.load(Ordering::Relaxed) != seq {
+        return Ok(());
     }
 
     let root = unsafe { uia.ElementFromHandle(win_hwnd)? };
@@ -130,7 +202,17 @@ fn focus_webpage_input_sync(raw_hwnd: isize, visible_top_y: i32) -> windows::cor
         .unwrap_or(true);
     if empty {
         thread::sleep(Duration::from_millis(80));
+        if FOCUS_INPUT_SEQ.load(Ordering::Relaxed) != seq
+            || unsafe { IsWindow(hwnd) == 0 || IsWindowVisible(hwnd) == 0 }
+            || !is_hwnd_or_ancestor_foreground(hwnd)
+        {
+            return Ok(());
+        }
         found = unsafe { root.FindAll(TreeScope_Descendants, &cond) };
+    }
+
+    if FOCUS_INPUT_SEQ.load(Ordering::Relaxed) != seq {
+        return Ok(());
     }
 
     let arr = found?;
@@ -155,7 +237,8 @@ fn focus_webpage_input_sync(raw_hwnd: isize, visible_top_y: i32) -> windows::cor
         };
         let w = (rect.right - rect.left) as f64;
         let h = (rect.bottom - rect.top) as f64;
-        if w < 40.0 || h < 14.0 || rect.top < visible_top_y {
+        if w < 40.0 || h < 14.0 || rect.top < visible_top_y || !rect_inside_window(&rect, &win_rect)
+        {
             continue;
         }
 
@@ -192,6 +275,12 @@ fn focus_webpage_input_sync(raw_hwnd: isize, visible_top_y: i32) -> windows::cor
     }
 
     if let Some((_, target)) = best {
+        if FOCUS_INPUT_SEQ.load(Ordering::Relaxed) != seq
+            || unsafe { IsWindow(hwnd) == 0 || IsWindowVisible(hwnd) == 0 }
+            || !is_hwnd_or_ancestor_foreground(hwnd)
+        {
+            return Ok(());
+        }
         unsafe {
             let _ = target.SetFocus();
         }
@@ -222,7 +311,7 @@ pub fn select_edge_tab_async(
         if TAB_SELECT_SEQ.load(Ordering::Relaxed) != req_id {
             return;
         }
-        let ok = select_edge_tab_inner(raw_edge, tab_index).unwrap_or(false);
+        let ok = select_edge_tab_inner(raw_edge, tab_index, Some(req_id)).unwrap_or(false);
         if raw_ctrl != 0 && TAB_SELECT_SEQ.load(Ordering::Relaxed) == req_id {
             unsafe {
                 PostMessageW(
@@ -243,7 +332,7 @@ pub fn select_edge_tab(edge_hwnd: HWND, tab_index: usize) -> bool {
     if edge_hwnd.is_null() || unsafe { IsWindow(edge_hwnd) == 0 } {
         return false;
     }
-    select_edge_tab_inner(edge_hwnd as isize, tab_index).unwrap_or(false)
+    select_edge_tab_inner(edge_hwnd as isize, tab_index, None).unwrap_or(false)
 }
 
 fn find_edge_tabs(
@@ -279,7 +368,62 @@ fn find_edge_tabs(
     }
 }
 
-fn select_edge_tab_inner(raw_hwnd: isize, tab_index: usize) -> windows::core::Result<bool> {
+fn vertical_tab_container_width(uia: &IUIAutomation, root: &IUIAutomationElement) -> Option<i32> {
+    let cond = unsafe {
+        uia.CreatePropertyCondition(
+            UIA_ClassNamePropertyId,
+            &VARIANT::from(BSTR::from("EdgeVerticalTabContainerView")),
+        )
+        .ok()?
+    };
+    let el = unsafe { root.FindFirst(TreeScope_Descendants, &cond).ok()? };
+    let rect = unsafe { el.CurrentBoundingRectangle().ok()? };
+    Some(rect.right - rect.left)
+}
+
+fn focus_document_fallback(uia: &IUIAutomation, root: &IUIAutomationElement) {
+    if let Ok(doc_cond) = unsafe {
+        uia.CreatePropertyCondition(
+            UIA_ControlTypePropertyId,
+            &VARIANT::from(UIA_DocumentControlTypeId.0),
+        )
+    } {
+        if let Ok(doc) = unsafe { root.FindFirst(TreeScope_Descendants, &doc_cond) } {
+            unsafe {
+                let _ = doc.SetFocus();
+            }
+        }
+    }
+}
+
+fn focus_element_by_class(
+    uia: &IUIAutomation,
+    root: &IUIAutomationElement,
+    class_name: &str,
+) -> bool {
+    let Ok(cond) = (unsafe {
+        uia.CreatePropertyCondition(
+            UIA_ClassNamePropertyId,
+            &VARIANT::from(BSTR::from(class_name)),
+        )
+    }) else {
+        return false;
+    };
+    let Ok(el) = (unsafe { root.FindFirst(TreeScope_Descendants, &cond) }) else {
+        return false;
+    };
+    unsafe { el.SetFocus().is_ok() }
+}
+
+fn select_edge_tab_inner(
+    raw_hwnd: isize,
+    tab_index: usize,
+    req_id: Option<u64>,
+) -> windows::core::Result<bool> {
+    let is_stale = || req_id.is_some_and(|id| TAB_SELECT_SEQ.load(Ordering::Relaxed) != id);
+    if is_stale() {
+        return Ok(false);
+    }
     let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
     let _guard = ComGuard {
         initialized: hr.is_ok(),
@@ -291,28 +435,74 @@ fn select_edge_tab_inner(raw_hwnd: isize, tab_index: usize) -> windows::core::Re
     let Some(item) = tabs.get(tab_index) else {
         return Ok(false);
     };
+    if is_stale() {
+        return Ok(false);
+    }
+    let edge_hwnd = raw_hwnd as HWND;
+    let prev_rwh = find_visible_render_widget(edge_hwnd);
     let pat: IUIAutomationSelectionItemPattern =
         unsafe { item.GetCurrentPatternAs(UIA_SelectionItemPatternId)? };
     unsafe {
         pat.Select()?;
     }
-    // Wait briefly for the newly selected tab's Chrome_RenderWidgetHostHWND to become
-    // visible, then focus it directly so Edge's collapsed vertical tab strip never stays
-    // expanded over the left side of the webpage.
-    thread::sleep(Duration::from_millis(40));
-    if !focus_visible_render_widget(raw_hwnd as HWND) {
-        if let Ok(doc_cond) = unsafe {
-            uia.CreatePropertyCondition(
-                UIA_ControlTypePropertyId,
-                &VARIANT::from(UIA_DocumentControlTypeId.0),
-            )
-        } {
-            if let Ok(doc) = unsafe { root.FindFirst(TreeScope_Descendants, &doc_cond) } {
-                unsafe {
-                    let _ = doc.SetFocus();
-                }
+    // UIA EdgeTab.Select() places Edge's internal Views FocusManager inside the collapsed
+    // vertical tab strip, which expands EdgeVerticalTabContainerView (62px -> 386px) as an
+    // overlay over the webpage. Win32 SetFocus(rwh) does NOT exit Views focus, whereas
+    // moving UIA focus to OmniboxViewViews (cropped off-screen inside ClipHost) immediately
+    // collapses the strip back to 62px. Only do this while the panel owns foreground so a
+    // hidden background switch never steals focus from another app.
+    let owns_fg = is_hwnd_or_ancestor_foreground(edge_hwnd);
+    if owns_fg {
+        let _ = focus_element_by_class(&uia, &root, "OmniboxViewViews");
+    }
+    // Wait until the newly selected tab's Chrome_RenderWidgetHostHWND swaps in (up to 240ms),
+    // then focus it directly so keyboard input lands inside the webpage.
+    let mut rwh_swapped = false;
+    for step in 0..12 {
+        thread::sleep(Duration::from_millis(20));
+        if is_stale() {
+            return Ok(false);
+        }
+        let cur_rwh = find_visible_render_widget(edge_hwnd);
+        if cur_rwh != 0 && cur_rwh != prev_rwh {
+            rwh_swapped = true;
+            break;
+        }
+        if step >= 3 && cur_rwh != 0 && prev_rwh == 0 {
+            break;
+        }
+    }
+    if !rwh_swapped && is_stale() {
+        return Ok(false);
+    }
+    if owns_fg {
+        if let Some(vt_w) = vertical_tab_container_width(&uia, &root) {
+            if vt_w > 120 {
+                let _ = focus_element_by_class(&uia, &root, "OmniboxViewViews");
+                thread::sleep(Duration::from_millis(40));
             }
         }
+    }
+    if !focus_visible_render_widget(edge_hwnd) {
+        focus_document_fallback(&uia, &root);
+    }
+    // Re-check once more in case a heavy tab expanded the strip slightly after swapping in.
+    for _ in 0..3 {
+        if is_stale() || !is_hwnd_or_ancestor_foreground(edge_hwnd) {
+            break;
+        }
+        let Some(vt_w) = vertical_tab_container_width(&uia, &root) else {
+            break;
+        };
+        if vt_w <= 120 {
+            break;
+        }
+        let _ = focus_element_by_class(&uia, &root, "OmniboxViewViews");
+        thread::sleep(Duration::from_millis(50));
+        if is_stale() {
+            return Ok(false);
+        }
+        let _ = focus_visible_render_widget(edge_hwnd);
     }
     Ok(true)
 }
@@ -326,15 +516,21 @@ unsafe extern "system" fn find_visible_rwh_proc(child: HWND, lparam: LPARAM) -> 
     }
     let class_name = String::from_utf16_lossy(&class_buf[..len as usize]);
     if class_name == "Chrome_RenderWidgetHostHWND" && IsWindowVisible(child) != 0 {
-        *out = child as isize;
-        return 0;
+        let mut rc: RECT = std::mem::zeroed();
+        if GetWindowRect(child, &mut rc) != 0
+            && (rc.right - rc.left) >= 200
+            && (rc.bottom - rc.top) >= 150
+        {
+            *out = child as isize;
+            return 0;
+        }
     }
     1
 }
 
-fn focus_visible_render_widget(edge_hwnd: HWND) -> bool {
+fn find_visible_render_widget(edge_hwnd: HWND) -> isize {
     if edge_hwnd.is_null() {
-        return false;
+        return 0;
     }
     let mut rwh_raw: isize = 0;
     unsafe {
@@ -344,6 +540,11 @@ fn focus_visible_render_widget(edge_hwnd: HWND) -> bool {
             &mut rwh_raw as *mut isize as LPARAM,
         );
     }
+    rwh_raw
+}
+
+fn focus_visible_render_widget(edge_hwnd: HWND) -> bool {
+    let rwh_raw = find_visible_render_widget(edge_hwnd);
     if rwh_raw == 0 {
         return false;
     }
@@ -360,6 +561,61 @@ fn focus_visible_render_widget(edge_hwnd: HWND) -> bool {
         }
     }
     true
+}
+
+fn invoke_by_class_name(
+    uia: &IUIAutomation,
+    root: &IUIAutomationElement,
+    class_name: &str,
+) -> bool {
+    let Ok(cond) = (unsafe {
+        uia.CreatePropertyCondition(
+            UIA_ClassNamePropertyId,
+            &VARIANT::from(BSTR::from(class_name)),
+        )
+    }) else {
+        return false;
+    };
+    let Ok(el) = (unsafe { root.FindFirst(TreeScope_Descendants, &cond) }) else {
+        return false;
+    };
+    let Ok(pat) =
+        (unsafe { el.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) })
+    else {
+        return false;
+    };
+    unsafe { pat.Invoke().is_ok() }
+}
+
+/// Asynchronously reload the active tab in a reparented `ClipHost` Edge window via UIA
+/// `ReloadButton` `InvokePattern`, avoiding `SendInput(Ctrl+R)` failures and controller
+/// thread deadlocks.
+pub fn reload_edge_tab_async(edge_hwnd: HWND) {
+    if edge_hwnd.is_null() || unsafe { IsWindow(edge_hwnd) == 0 } {
+        return;
+    }
+    let raw_hwnd = edge_hwnd as isize;
+    thread::spawn(move || {
+        let _ = reload_edge_tab(raw_hwnd as HWND);
+    });
+}
+
+pub fn reload_edge_tab(edge_hwnd: HWND) -> bool {
+    if edge_hwnd.is_null() || unsafe { IsWindow(edge_hwnd) == 0 } {
+        return false;
+    }
+    reload_edge_tab_inner(edge_hwnd as isize).unwrap_or(false)
+}
+
+fn reload_edge_tab_inner(raw_hwnd: isize) -> windows::core::Result<bool> {
+    let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let _guard = ComGuard {
+        initialized: hr.is_ok(),
+    };
+    let uia: IUIAutomation =
+        unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)? };
+    let root = unsafe { uia.ElementFromHandle(WinHWND(raw_hwnd as *mut core::ffi::c_void))? };
+    Ok(invoke_by_class_name(&uia, &root, "ReloadButton"))
 }
 
 pub fn count_edge_tabs(edge_hwnd: HWND) -> Option<usize> {
@@ -446,15 +702,16 @@ fn find_address_bar(
 }
 
 /// Navigate the active tab of a hosted Edge window to `url` via the address bar.
-/// Requires the Edge window to be focused (or focuses it temporarily) so Enter commits.
+/// Focuses the owning top-level window (ClipHost in `tabs` mode) temporarily so Enter commits.
 pub fn navigate_active_edge_tab(edge_hwnd: HWND, url: &str) -> bool {
     if edge_hwnd.is_null() || unsafe { IsWindow(edge_hwnd) == 0 } {
         return false;
     }
+    let fg_target = root_window(edge_hwnd);
     let prev_fg = unsafe { GetForegroundWindow() };
-    let _ = force_foreground_window(edge_hwnd);
+    let _ = force_foreground_window(fg_target);
     let ok = navigate_active_edge_tab_inner(edge_hwnd as isize, url).unwrap_or(false);
-    if !prev_fg.is_null() && prev_fg != edge_hwnd && unsafe { IsWindow(prev_fg) != 0 } {
+    if !prev_fg.is_null() && prev_fg != fg_target && unsafe { IsWindow(prev_fg) != 0 } {
         unsafe {
             SetForegroundWindow(prev_fg);
         }
@@ -486,21 +743,67 @@ fn navigate_active_edge_tab_inner(raw_hwnd: isize, url: &str) -> windows::core::
     Ok(true)
 }
 
+fn invoke_new_tab_button(raw_hwnd: isize) -> bool {
+    let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let _guard = ComGuard {
+        initialized: hr.is_ok(),
+    };
+    let Ok(uia) = (unsafe {
+        CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
+    }) else {
+        return false;
+    };
+    let Ok(root) = (unsafe { uia.ElementFromHandle(WinHWND(raw_hwnd as *mut core::ffi::c_void)) })
+    else {
+        return false;
+    };
+    invoke_by_class_name(&uia, &root, "EdgeNewTabButton")
+}
+
+fn invoke_tab_close_button(raw_hwnd: isize, tab_index: usize) -> bool {
+    let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let _guard = ComGuard {
+        initialized: hr.is_ok(),
+    };
+    let Ok(uia) = (unsafe {
+        CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
+    }) else {
+        return false;
+    };
+    let Ok(root) = (unsafe { uia.ElementFromHandle(WinHWND(raw_hwnd as *mut core::ffi::c_void)) })
+    else {
+        return false;
+    };
+    let Ok(tabs) = find_edge_tabs(&uia, &root) else {
+        return false;
+    };
+    let Some(item) = tabs.get(tab_index) else {
+        return false;
+    };
+    invoke_by_class_name(&uia, item, "EdgeTabCloseButton")
+}
+
 /// Open a new tab inside the hosted Edge window and navigate it to `url`.
+/// Prefers UIA `EdgeNewTabButton` `InvokePattern` (works reliably under `SetParent`),
+/// falling back to Ctrl+T on the owning top-level window.
 /// Returns the new tab index on success (or `None` if opening failed).
 pub fn open_edge_tab_with_url(edge_hwnd: HWND, url: &str) -> Option<usize> {
     if edge_hwnd.is_null() || unsafe { IsWindow(edge_hwnd) == 0 } {
         return None;
     }
     let before = count_edge_tabs(edge_hwnd)?;
+    let fg_target = root_window(edge_hwnd);
     let prev_fg = unsafe { GetForegroundWindow() };
-    let _ = force_foreground_window(edge_hwnd);
-    send_key_inputs(&[
-        kbd_input(VK_CONTROL, 0),
-        kbd_input(b'T' as u16, 0),
-        kbd_input(b'T' as u16, KEYEVENTF_KEYUP),
-        kbd_input(VK_CONTROL, KEYEVENTF_KEYUP),
-    ]);
+    let _ = force_foreground_window(fg_target);
+    let invoked = invoke_new_tab_button(edge_hwnd as isize);
+    if !invoked {
+        send_key_inputs(&[
+            kbd_input(VK_CONTROL, 0),
+            kbd_input(b'T' as u16, 0),
+            kbd_input(b'T' as u16, KEYEVENTF_KEYUP),
+            kbd_input(VK_CONTROL, KEYEVENTF_KEYUP),
+        ]);
+    }
     let mut after = before;
     for _ in 0..40 {
         thread::sleep(Duration::from_millis(20));
@@ -511,8 +814,26 @@ pub fn open_edge_tab_with_url(edge_hwnd: HWND, url: &str) -> Option<usize> {
             }
         }
     }
+    if after <= before && invoked {
+        // UIA button reported Ok but no tab appeared yet; try Ctrl+T fallback once.
+        send_key_inputs(&[
+            kbd_input(VK_CONTROL, 0),
+            kbd_input(b'T' as u16, 0),
+            kbd_input(b'T' as u16, KEYEVENTF_KEYUP),
+            kbd_input(VK_CONTROL, KEYEVENTF_KEYUP),
+        ]);
+        for _ in 0..25 {
+            thread::sleep(Duration::from_millis(20));
+            if let Some(c) = count_edge_tabs(edge_hwnd) {
+                if c > before {
+                    after = c;
+                    break;
+                }
+            }
+        }
+    }
     if after <= before {
-        if !prev_fg.is_null() && prev_fg != edge_hwnd && unsafe { IsWindow(prev_fg) != 0 } {
+        if !prev_fg.is_null() && prev_fg != fg_target && unsafe { IsWindow(prev_fg) != 0 } {
             unsafe {
                 SetForegroundWindow(prev_fg);
             }
@@ -520,7 +841,7 @@ pub fn open_edge_tab_with_url(edge_hwnd: HWND, url: &str) -> Option<usize> {
         return None;
     }
     let _ = navigate_active_edge_tab_inner(edge_hwnd as isize, url);
-    if !prev_fg.is_null() && prev_fg != edge_hwnd && unsafe { IsWindow(prev_fg) != 0 } {
+    if !prev_fg.is_null() && prev_fg != fg_target && unsafe { IsWindow(prev_fg) != 0 } {
         unsafe {
             SetForegroundWindow(prev_fg);
         }
@@ -528,7 +849,8 @@ pub fn open_edge_tab_with_url(edge_hwnd: HWND, url: &str) -> Option<usize> {
     Some(after - 1)
 }
 
-/// Close the given tab inside the hosted Edge window via Ctrl+W.
+/// Close the given tab inside the hosted Edge window.
+/// Prefers UIA `EdgeTabCloseButton` `InvokePattern`, falling back to Ctrl+W on the root window.
 pub fn close_edge_tab(edge_hwnd: HWND, tab_index: usize) -> bool {
     if edge_hwnd.is_null() || unsafe { IsWindow(edge_hwnd) == 0 } {
         return false;
@@ -542,15 +864,27 @@ pub fn close_edge_tab(edge_hwnd: HWND, tab_index: usize) -> bool {
     if !select_edge_tab(edge_hwnd, tab_index) {
         return false;
     }
+    let invoked = invoke_tab_close_button(edge_hwnd as isize, tab_index);
+    let mut closed = false;
+    if invoked {
+        for _ in 0..20 {
+            thread::sleep(Duration::from_millis(15));
+            if let Some(c) = count_edge_tabs(edge_hwnd) {
+                if c < before {
+                    return true;
+                }
+            }
+        }
+    }
+    let fg_target = root_window(edge_hwnd);
     let prev_fg = unsafe { GetForegroundWindow() };
-    let _ = force_foreground_window(edge_hwnd);
+    let _ = force_foreground_window(fg_target);
     send_key_inputs(&[
         kbd_input(VK_CONTROL, 0),
         kbd_input(b'W' as u16, 0),
         kbd_input(b'W' as u16, KEYEVENTF_KEYUP),
         kbd_input(VK_CONTROL, KEYEVENTF_KEYUP),
     ]);
-    let mut closed = false;
     for _ in 0..30 {
         thread::sleep(Duration::from_millis(15));
         if let Some(c) = count_edge_tabs(edge_hwnd) {
@@ -560,7 +894,7 @@ pub fn close_edge_tab(edge_hwnd: HWND, tab_index: usize) -> bool {
             }
         }
     }
-    if !prev_fg.is_null() && prev_fg != edge_hwnd && unsafe { IsWindow(prev_fg) != 0 } {
+    if !prev_fg.is_null() && prev_fg != fg_target && unsafe { IsWindow(prev_fg) != 0 } {
         unsafe {
             SetForegroundWindow(prev_fg);
         }

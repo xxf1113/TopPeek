@@ -684,7 +684,7 @@ impl ClipHost {
             if is_valid_window(self.child) {
                 ShowWindow(self.child, SW_HIDE);
                 SetParent(self.child, std::ptr::null_mut());
-                let hidden_orig = self.orig_style & !(WS_VISIBLE as isize);
+                let hidden_orig = self.orig_style & !(WS_VISIBLE as isize | WS_CHILD as isize);
                 SetWindowLongPtrW(self.child, GWL_STYLE, hidden_orig);
                 SetWindowLongPtrW(self.child, GWL_EXSTYLE, self.orig_ex_style);
                 PostMessageW(self.child, WM_CLOSE, 0, 0);
@@ -702,7 +702,7 @@ pub fn is_window_above(top_hwnd: HWND, bottom_hwnd: HWND) -> bool {
     }
     unsafe {
         let mut cur = GetWindow(bottom_hwnd, GW_HWNDPREV);
-        for _ in 0..16 {
+        for _ in 0..256 {
             if cur.is_null() {
                 break;
             }

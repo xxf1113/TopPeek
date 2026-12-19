@@ -1236,8 +1236,14 @@ impl AppState {
     }
 
     fn refresh_monitor_geometry(&mut self) {
+        let old_dpi = self.mon.dpi;
         self.mon = primary_monitor();
         self.geom = compute_geometry(&self.mon, &self.cfg);
+        if self.mon.dpi != old_dpi {
+            self.insets = None;
+            self.tabs_crop = None;
+            self.tabs_fit_key = None;
+        }
     }
 
     fn capture_active_snapshot(&mut self) {
@@ -1499,6 +1505,7 @@ impl AppState {
 
     fn start_slide_out(&mut self) {
         self.reset_tab_hold();
+        focus::cancel_pending_webpage_focus();
         if matches!(
             self.panel_state,
             PanelState::Hidden | PanelState::Hiding { .. }
@@ -2128,6 +2135,7 @@ impl AppState {
     }
 
     fn finish_hide_cleanup(&mut self) {
+        focus::cancel_pending_webpage_focus();
         self.uninstall_keyboard_hook();
         if let Some(proxy) = &mut self.anim_proxy {
             proxy.stop();
@@ -2564,6 +2572,10 @@ impl AppState {
                             } else {
                                 self.finish_hide_cleanup();
                             }
+                        } else if self.is_tabs_mode() {
+                            if let Some(host_h) = self.shared_tabs_hwnd() {
+                                self.ensure_active_tab_selected(host_h, self.active_site);
+                            }
                         }
                     }
                 }
@@ -2869,6 +2881,17 @@ impl AppState {
     }
 
     fn refresh_current_site(&mut self) {
+        if self.is_tabs_mode() {
+            if let Some(child) = self
+                .clip_host
+                .as_ref()
+                .map(|c| c.child())
+                .filter(|&h| is_valid_window(h))
+            {
+                focus::reload_edge_tab_async(child);
+                return;
+            }
+        }
         if let Some(Some(hwnd)) = self.site_hwnds.get(self.active_site).copied() {
             if is_valid_window(hwnd) {
                 refresh_edge_window(hwnd);
@@ -2961,6 +2984,15 @@ impl AppState {
 
     fn reload_config(&mut self) {
         self.close_tab_switcher();
+        focus::cancel_pending_webpage_focus();
+        if let Some(proxy) = &mut self.anim_proxy {
+            proxy.stop();
+        }
+        self.active_drag = None;
+        self.tab_reorder = None;
+        if let Some(tb) = &mut self.tab_bar {
+            tb.set_dragging_site(None);
+        }
         let new_cfg = load_or_create_config(&self.cfg_path);
         let new_urls: Vec<String> = new_cfg.sites.iter().map(|s| s.url.clone()).collect();
         let mode_changed = new_cfg.window_mode != self.cfg.window_mode;
@@ -3412,12 +3444,15 @@ unsafe extern "system" fn controller_wnd_proc(
             0
         }
         WM_HOTKEY => {
-            if wparam as i32 == HOTKEY_ID {
+            if !state.modal_open && wparam as i32 == HOTKEY_ID {
                 state.toggle_panel();
             }
             0
         }
         WM_APP_TRAY => {
+            if state.modal_open {
+                return 0;
+            }
             let mouse_msg = (lparam & 0xFFFF) as u32;
             if mouse_msg == WM_LBUTTONUP {
                 state.toggle_panel();
@@ -3435,6 +3470,9 @@ unsafe extern "system" fn controller_wnd_proc(
             0
         }
         WM_COMMAND => {
+            if state.modal_open {
+                return 0;
+            }
             let cmd_id = wparam & 0xFFFF;
             match cmd_id {
                 ID_TOGGLE => state.toggle_panel(),
@@ -3469,54 +3507,74 @@ unsafe extern "system" fn controller_wnd_proc(
             0
         }
         WM_TAB_SWITCH_SITE => {
-            state.switch_site(wparam, false);
+            if !state.modal_open {
+                state.switch_site(wparam, false);
+            }
             0
         }
         WM_TAB_REFRESH => {
-            state.refresh_current_site();
+            if !state.modal_open {
+                state.refresh_current_site();
+            }
             0
         }
         WM_TAB_TOGGLE_PIN => {
-            state.toggle_pin();
+            if !state.modal_open {
+                state.toggle_pin();
+            }
             0
         }
         WM_TAB_HIDE_NOW => {
-            state.pinned = false;
-            if let Some(tb) = &mut state.tab_bar {
-                tb.update_data(
-                    &state.cfg.sites,
-                    state.active_site,
-                    false,
-                    state.mon.dpi,
-                    state.cfg.theme,
-                );
+            if !state.modal_open {
+                state.pinned = false;
+                if let Some(tb) = &mut state.tab_bar {
+                    tb.update_data(
+                        &state.cfg.sites,
+                        state.active_site,
+                        false,
+                        state.mon.dpi,
+                        state.cfg.theme,
+                    );
+                }
+                state.start_slide_out();
             }
-            state.start_slide_out();
             0
         }
         WM_TAB_NARROW => {
-            state.adjust_width_by_pct(-6);
+            if !state.modal_open {
+                state.adjust_width_by_pct(-6);
+            }
             0
         }
         WM_TAB_WIDEN => {
-            state.adjust_width_by_pct(6);
+            if !state.modal_open {
+                state.adjust_width_by_pct(6);
+            }
             0
         }
         WM_TAB_OPEN_SETTINGS => {
-            state.open_settings_dialog();
+            if !state.modal_open {
+                state.open_settings_dialog();
+            }
             0
         }
         WM_TAB_BEGIN_DRAG => {
-            state.begin_tab_drag(wparam as u8);
+            if !state.modal_open {
+                state.begin_tab_drag(wparam as u8);
+            }
             0
         }
         WM_TAB_BEGIN_REORDER => {
-            state.begin_tab_reorder(wparam);
+            if !state.modal_open {
+                state.begin_tab_reorder(wparam);
+            }
             0
         }
         WM_TAB_CONTEXT_MENU => {
-            let site_idx = if wparam == 0 { None } else { Some(wparam - 1) };
-            state.show_tabbar_context_menu(site_idx);
+            if !state.modal_open {
+                let site_idx = if wparam == 0 { None } else { Some(wparam - 1) };
+                state.show_tabbar_context_menu(site_idx);
+            }
             0
         }
         WM_APP_TAB_HOLD_DOWN => {
@@ -3725,6 +3783,18 @@ mod tests {
     }
 }
 
+struct GdiplusGuard(usize);
+
+impl Drop for GdiplusGuard {
+    fn drop(&mut self) {
+        if self.0 != 0 {
+            unsafe {
+                GdiplusShutdown(self.0);
+            }
+        }
+    }
+}
+
 fn main() {
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -3735,6 +3805,13 @@ fn main() {
         };
         InitCommonControlsEx(&icc);
 
+        let mutex_name = to_wide("Local\\TopHoverPanel_SingleInstance_v1");
+        let mutex = CreateMutexW(null_mut(), 0, mutex_name.as_ptr());
+        if !mutex.is_null() && GetLastError() == ERROR_ALREADY_EXISTS {
+            CloseHandle(mutex);
+            return;
+        }
+
         let mut gdip_token: usize = 0;
         let gdip_input = GdiplusStartupInput {
             GdiplusVersion: 1,
@@ -3743,13 +3820,7 @@ fn main() {
             SuppressExternalCodecs: 0,
         };
         GdiplusStartup(&mut gdip_token, &gdip_input, null_mut());
-
-        let mutex_name = to_wide("Local\\TopHoverPanel_SingleInstance_v1");
-        let mutex = CreateMutexW(null_mut(), 0, mutex_name.as_ptr());
-        if !mutex.is_null() && GetLastError() == ERROR_ALREADY_EXISTS {
-            CloseHandle(mutex);
-            return;
-        }
+        let _gdip_guard = GdiplusGuard(gdip_token);
 
         let cfg_path = config_path();
         let cfg = load_or_create_config(&cfg_path);
@@ -3871,9 +3942,6 @@ fn main() {
         }
 
         drop(Box::from_raw(state_ptr));
-        if gdip_token != 0 {
-            GdiplusShutdown(gdip_token);
-        }
         if !mutex.is_null() {
             CloseHandle(mutex);
         }
