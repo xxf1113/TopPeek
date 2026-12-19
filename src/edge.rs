@@ -203,8 +203,12 @@ pub fn spawn_and_find_app_window(
         return None;
     }
 
-    for _ in 0..400 {
-        thread::sleep(Duration::from_millis(20));
+    // Poll aggressively: Edge shows the window itself shortly after creating it,
+    // so the gap between "visible" and our SW_HIDE below is the flash duration.
+    for attempt in 0..1600 {
+        if attempt > 0 {
+            thread::sleep(Duration::from_millis(5));
+        }
         let now = snapshot_edge_windows();
         for raw_hwnd in now {
             if before.contains(&raw_hwnd) || managed_ids.contains(&raw_hwnd) {
@@ -287,12 +291,17 @@ pub fn apply_edge_window_theme(hwnd: HWND, theme: Theme) {
 
 pub fn prepare_panel_window(hwnd: HWND, theme: Theme) {
     unsafe {
-        // The spawn worker already hides the window; only a still-visible
-        // maximized/minimized window needs restoring before we hide it for good.
-        let was_visible = IsWindowVisible(hwnd) != 0;
+        // The spawn worker already hid the window. Edge ignores --window-position
+        // when reusing a browser process and may create the window maximized; clear
+        // the maximize/minimize style bits while it is hidden so the following
+        // SetWindowPos can give it the exact panel geometry without ever showing it.
         ShowWindow(hwnd, SW_HIDE);
-        if was_visible && (IsIconic(hwnd) != 0 || IsZoomed(hwnd) != 0) {
-            ShowWindow(hwnd, SW_RESTORE);
+        const WS_MAXIMIZE_BIT: isize = 0x0100_0000;
+        const WS_MINIMIZE_BIT: isize = 0x2000_0000;
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        let restored_style = style & !(WS_MAXIMIZE_BIT | WS_MINIMIZE_BIT);
+        if restored_style != style {
+            SetWindowLongPtrW(hwnd, GWL_STYLE, restored_style);
         }
 
         let disable: u32 = 1;
@@ -417,7 +426,7 @@ pub fn position_edge_window(
     };
 
     unsafe {
-        if make_visible && IsIconic(hwnd) != 0 {
+        if make_visible && (IsIconic(hwnd) != 0 || IsZoomed(hwnd) != 0) {
             ShowWindow(hwnd, SW_RESTORE);
         }
         SetWindowPos(hwnd, insert_after, win_x, win_y, win_w, win_h, flags);
@@ -442,7 +451,7 @@ pub fn show_edge_notopmost(
     }
 
     unsafe {
-        if make_visible && IsIconic(hwnd) != 0 {
+        if make_visible && (IsIconic(hwnd) != 0 || IsZoomed(hwnd) != 0) {
             ShowWindow(hwnd, SW_RESTORE);
         }
         SetWindowPos(hwnd, HWND_NOTOPMOST, win_x, win_y, win_w, win_h, flags);
