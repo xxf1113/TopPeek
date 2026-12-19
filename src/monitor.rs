@@ -171,7 +171,10 @@ pub fn is_fullscreen_active(mon: &MonitorInfo, ignored_hwnds: &[HWND]) -> bool {
         if fg.is_null() {
             return false;
         }
-        if ignored_hwnds.contains(&fg) {
+        if ignored_hwnds
+            .iter()
+            .any(|&h| crate::edge::is_owned_by_edge(fg, h))
+        {
             return false;
         }
 

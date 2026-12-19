@@ -157,22 +157,25 @@ pub fn show_settings_dialog(
 
         let hinst = GetModuleHandleW(null_mut());
         let class_name = to_wide("TopHoverPanelSettingsDialog");
-        let mut wc: WNDCLASSEXW = std::mem::zeroed();
-        wc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
-        wc.lpfnWndProc = Some(settings_dialog_proc);
-        wc.hInstance = hinst;
-        wc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
-        wc.lpszClassName = class_name.as_ptr();
-        RegisterClassExW(&wc);
-
         let box_class = to_wide(BOX_CLASS);
-        let mut bwc: WNDCLASSEXW = std::mem::zeroed();
-        bwc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
-        bwc.lpfnWndProc = Some(hotkey_box_proc);
-        bwc.hInstance = hinst;
-        bwc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
-        bwc.lpszClassName = box_class.as_ptr();
-        RegisterClassExW(&bwc);
+        static REGISTERED: std::sync::Once = std::sync::Once::new();
+        REGISTERED.call_once(|| {
+            let mut wc: WNDCLASSEXW = std::mem::zeroed();
+            wc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
+            wc.lpfnWndProc = Some(settings_dialog_proc);
+            wc.hInstance = hinst;
+            wc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
+            wc.lpszClassName = class_name.as_ptr();
+            RegisterClassExW(&wc);
+
+            let mut bwc: WNDCLASSEXW = std::mem::zeroed();
+            bwc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
+            bwc.lpfnWndProc = Some(hotkey_box_proc);
+            bwc.hInstance = hinst;
+            bwc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
+            bwc.lpszClassName = box_class.as_ptr();
+            RegisterClassExW(&bwc);
+        });
 
         let win_w = scale(430, dpi);
         let win_h = scale(280, dpi);
@@ -655,7 +658,7 @@ unsafe fn paint_hotkey_box(hdc: HDC, hwnd: HWND, state: &SettingsState) {
     DeleteObject(border_brush);
 
     SetBkMode(hdc, TRANSPARENT as i32);
-    SelectObject(hdc, state.font);
+    let old_font = SelectObject(hdc, state.font);
     let (text, color) = if state.recording {
         ("请按下组合键...".to_string(), state.muted_col)
     } else if let Some(hk) = &state.draft {
@@ -678,6 +681,7 @@ unsafe fn paint_hotkey_box(hdc: HDC, hwnd: HWND, state: &SettingsState) {
         &mut text_rect,
         DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX,
     );
+    SelectObject(hdc, old_font);
 }
 
 unsafe extern "system" fn settings_dialog_proc(
@@ -731,6 +735,7 @@ unsafe extern "system" fn settings_dialog_proc(
             if ctrl == state.preload_check {
                 let hdc = wparam as HDC;
                 SetBkColor(hdc, state.card_col);
+                SetTextColor(hdc, state.text_col);
                 state.card_brush as LRESULT
             } else {
                 DefWindowProcW(hwnd, msg, wparam, lparam)

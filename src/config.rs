@@ -569,7 +569,11 @@ pub fn normalize_site_url(raw: &str) -> Option<String> {
     if s.is_empty() || s.chars().any(char::is_whitespace) {
         return None;
     }
-    if s.contains("://") {
+    if let Some((scheme, rest)) = s.split_once("://") {
+        let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+        if scheme.is_empty() || host.is_empty() {
+            return None;
+        }
         Some(s.to_string())
     } else {
         Some(format!("https://{s}"))
@@ -1204,6 +1208,9 @@ mod tests {
     fn normalizes_site_urls() {
         assert_eq!(normalize_site_url("  "), None);
         assert_eq!(normalize_site_url("https://a b.com"), None);
+        assert_eq!(normalize_site_url("https://"), None);
+        assert_eq!(normalize_site_url("http:///path"), None);
+        assert_eq!(normalize_site_url("://example.com"), None);
         assert_eq!(
             normalize_site_url("chatgpt.com"),
             Some("https://chatgpt.com".to_string())

@@ -109,13 +109,40 @@ pub fn is_owned_by_edge(hwnd: HWND, root_edge: HWND) -> bool {
         return true;
     }
     unsafe {
-        if GetWindow(hwnd, GW_OWNER) == root_edge {
-            return true;
+        // Walk the owner chain so popups owned by a reparented Edge child
+        // (context menus, <select> dropdowns, extension popups) resolve back
+        // to ClipHost as well.
+        let mut cur = hwnd;
+        for _ in 0..8 {
+            if cur.is_null() {
+                return false;
+            }
+            if cur == root_edge || GetAncestor(cur, GA_ROOT) == root_edge {
+                return true;
+            }
+            let owner = GetWindow(cur, GW_OWNER);
+            if owner == cur {
+                break;
+            }
+            cur = owner;
         }
-        // In single-window ClipHost mode, GetForegroundWindow() can return the
-        // reparented Edge child (Chrome_RenderWidgetHostHWND / Chrome_WidgetWin_1)
-        // whose GA_ROOT ancestor is ClipHost.
-        GetAncestor(hwnd, GA_ROOT) == root_edge
+        false
+    }
+}
+
+/// Returns true only for a separate top-level popup window (e.g., context menu,
+/// `<select>` dropdown, extension popup) owned by `root_edge` or one of its children.
+/// Returns false for `root_edge` itself and for reparented child widgets such as
+/// `Chrome_RenderWidgetHostHWND` inside `ClipHost`.
+pub fn is_edge_popup_window(hwnd: HWND, root_edge: HWND) -> bool {
+    if hwnd.is_null() || root_edge.is_null() || hwnd == root_edge {
+        return false;
+    }
+    unsafe {
+        if GetAncestor(hwnd, GA_ROOT) == root_edge {
+            return false;
+        }
+        is_owned_by_edge(hwnd, root_edge)
     }
 }
 

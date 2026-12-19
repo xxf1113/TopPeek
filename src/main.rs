@@ -23,11 +23,11 @@ use config::{
 };
 use edge::{
     activate_edge_window, apply_edge_window_theme, close_edge_window, find_edge_exe,
-    hide_edge_window, is_owned_by_edge, is_valid_window, is_window_above, is_window_showing,
-    measure_frame_insets, measure_tabs_crop, move_panel_pair_fast, position_edge_window,
-    prepare_panel_window, read_edge_visible_rect, refresh_edge_window, resize_edge_no_zorder,
-    restore_foreground_if_owned, set_edge_topmost, show_edge_notopmost, spawn_and_find_app_window,
-    spawn_and_find_tabs_window, wait_vsync, ClipHost, FrameInsets,
+    hide_edge_window, is_edge_popup_window, is_owned_by_edge, is_valid_window, is_window_above,
+    is_window_showing, measure_frame_insets, measure_tabs_crop, move_panel_pair_fast,
+    position_edge_window, prepare_panel_window, read_edge_visible_rect, refresh_edge_window,
+    resize_edge_no_zorder, restore_foreground_if_owned, set_edge_topmost, show_edge_notopmost,
+    spawn_and_find_app_window, spawn_and_find_tabs_window, wait_vsync, ClipHost, FrameInsets,
 };
 use monitor::{
     compute_geometry, ease_out_cubic, is_fullscreen_active, is_in_hot_zone, is_in_panel_area,
@@ -418,6 +418,7 @@ struct AppState {
     tabs_crop: Option<FrameInsets>,
     tabs_fit_key: Option<(isize, i32, i32, FrameInsets)>,
     tabs_active_tab: Option<usize>,
+    tabs_select_in_flight: bool,
     active_site: usize,
     pinned: bool,
     paused: bool,
@@ -476,6 +477,7 @@ impl AppState {
             tabs_crop: None,
             tabs_fit_key: None,
             tabs_active_tab: None,
+            tabs_select_in_flight: false,
             active_site: 0,
             pinned: false,
             paused: false,
@@ -627,6 +629,7 @@ impl AppState {
         self.tabs_crop = None;
         self.tabs_fit_key = None;
         self.tabs_active_tab = None;
+        self.tabs_select_in_flight = false;
     }
 
     fn sync_tabs_region(&mut self, _hwnd: HWND, _visible_top_y: i32, _allow_reposition: bool) {
@@ -673,6 +676,7 @@ impl AppState {
             return;
         }
         self.tabs_active_tab = Some(tab_idx);
+        self.tabs_select_in_flight = true;
         let _ =
             focus::select_edge_tab_async(child, tab_idx, self.controller_hwnd, WM_APP_TAB_SELECTED);
     }
@@ -1224,7 +1228,7 @@ impl AppState {
             if let Some(tb) = &self.tab_bar {
                 tb.bring_to_top();
             }
-            if self.cfg.auto_focus_on_show {
+            if self.cfg.auto_focus_on_show && !self.tabs_select_in_flight {
                 focus::focus_webpage_input_async(new_hwnd, self.mon.top + self.geom.tab_bar_h);
             }
             self.current_top_y = self.mon.top;
@@ -1712,7 +1716,7 @@ impl AppState {
                             if fg.is_null() || !is_owned_by_edge(fg, hwnd) {
                                 self.activate_and_focus(hwnd);
                             } else {
-                                if self.cfg.auto_focus_on_show {
+                                if self.cfg.auto_focus_on_show && !self.tabs_select_in_flight {
                                     focus::focus_webpage_input_async(
                                         hwnd,
                                         self.mon.top + self.geom.tab_bar_h,
@@ -1751,7 +1755,7 @@ impl AppState {
                             if fg.is_null() || !is_owned_by_edge(fg, hwnd) {
                                 self.activate_and_focus(hwnd);
                             } else {
-                                if self.cfg.auto_focus_on_show {
+                                if self.cfg.auto_focus_on_show && !self.tabs_select_in_flight {
                                     focus::focus_webpage_input_async(
                                         hwnd,
                                         self.mon.top + self.geom.tab_bar_h,
@@ -1842,7 +1846,7 @@ impl AppState {
                     if fg.is_null() || !is_owned_by_edge(fg, hwnd) {
                         self.activate_and_focus(hwnd);
                     } else {
-                        if self.cfg.auto_focus_on_show {
+                        if self.cfg.auto_focus_on_show && !self.tabs_select_in_flight {
                             focus::focus_webpage_input_async(
                                 hwnd,
                                 self.mon.top + self.geom.tab_bar_h,
@@ -1884,7 +1888,9 @@ impl AppState {
             if !focus::force_foreground_window(hwnd) {
                 set_edge_topmost(hwnd, true);
             }
-            focus::focus_webpage_input_async(hwnd, self.mon.top + self.geom.tab_bar_h);
+            if !self.tabs_select_in_flight {
+                focus::focus_webpage_input_async(hwnd, self.mon.top + self.geom.tab_bar_h);
+            }
         } else {
             activate_edge_window(hwnd);
             let fg = unsafe { GetForegroundWindow() };
@@ -2209,8 +2215,12 @@ impl AppState {
             PanelState::Shown | PanelState::Switching { .. }
         ) || self.modal_open
             || idx >= self.cfg.sites.len()
-            || !is_left_mouse_down()
         {
+            return;
+        }
+        if !is_left_mouse_down() {
+            // Fast click or trackpad tap released before WM_TAB_BEGIN_REORDER was dequeued.
+            self.switch_site(idx, false);
             return;
         }
         let mut pt: POINT = unsafe { std::mem::zeroed() };
@@ -2507,8 +2517,10 @@ impl AppState {
                         if self.is_tabs_mode() {
                             let removed_tab =
                                 self.edge_tab_indices.get(idx).copied().unwrap_or(idx);
+                            let mut closed_ok = false;
                             if let Some(ch_child) = self.clip_host.as_ref().map(|c| c.child()) {
                                 if focus::close_edge_tab(ch_child, removed_tab) {
+                                    closed_ok = true;
                                     for t in &mut self.edge_tab_indices {
                                         if *t > removed_tab {
                                             *t -= 1;
@@ -2520,6 +2532,13 @@ impl AppState {
                             self.site_hwnds.remove(idx);
                             if idx < self.edge_tab_indices.len() {
                                 self.edge_tab_indices.remove(idx);
+                            }
+                            if !closed_ok {
+                                self.close_clip_host();
+                                self.site_hwnds.fill(None);
+                                self.edge_tab_indices = (0..self.site_hwnds.len()).collect();
+                                self.spawn_queue.clear();
+                                self.site_generation = self.site_generation.wrapping_add(1);
                             }
                         } else {
                             if let Some(h) = self.site_hwnds.remove(idx) {
@@ -3319,7 +3338,7 @@ impl AppState {
                 }
 
                 if !fg.is_null() {
-                    let is_owned_popup = fg != hwnd && is_owned_by_edge(fg, hwnd);
+                    let is_owned_popup = is_edge_popup_window(fg, hwnd);
                     let keep_focused =
                         self.cfg.keep_open_when_focused && is_owned_by_edge(fg, hwnd);
                     if is_owned_popup || keep_focused {
@@ -3457,6 +3476,11 @@ unsafe extern "system" fn controller_wnd_proc(
             if mouse_msg == WM_LBUTTONUP {
                 state.toggle_panel();
             } else if mouse_msg == WM_RBUTTONUP {
+                state.close_tab_switcher();
+                state.modal_open = true;
+                state.away_since = None;
+                state.hot_since = None;
+                state.uninstall_keyboard_hook();
                 if let Some(tray) = &state.tray {
                     tray.show_context_menu(
                         &state.cfg,
@@ -3466,6 +3490,11 @@ unsafe extern "system" fn controller_wnd_proc(
                         state.geom.width_pct,
                     );
                 }
+                state.modal_open = false;
+                state.away_since = None;
+                state.hot_since = None;
+                state.sync_keyboard_hook();
+                state.resume_spawn_queue();
             }
             0
         }
@@ -3601,6 +3630,7 @@ unsafe extern "system" fn controller_wnd_proc(
             0
         }
         WM_APP_TAB_SELECTED => {
+            state.tabs_select_in_flight = false;
             if lparam == 0 {
                 state.tabs_active_tab = None;
             } else if state.cfg.auto_focus_on_show
