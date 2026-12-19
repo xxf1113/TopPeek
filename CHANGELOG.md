@@ -1,5 +1,9 @@
 # 更新日志 (Changelog)
 
+## v1.3.11
+- **修复启动时连续弹出站点窗口与抢焦点**：Microsoft Edge 在已有浏览器进程（含后台启动增强）时，会忽略 `--window-position`、`--window-size`、`--start-minimized` 和 `STARTUPINFO.wShowWindow`，导致 `v1.3.7` 默认开启 `PreloadAllSites=1` 后，启动时依次在屏幕上弹出全部站点窗口并多次抢占前台。现在将 `PreloadAllSites` 默认值改为 `0`（仅按 `PreloadDefaultSite` 预热首站，恢复 `v1.3.6` 前的启动行为），设置弹窗复选框同步提示开启后会闪窗且占内存。
+- **隐藏后立即归还前台焦点**：新增 `restore_foreground_if_owned` 辅助函数，工作线程捕获并 `SW_HIDE` 新窗口后立即检查并归还前台焦点，不再等待主线程 `prepare_panel_window` 的多次跨进程调用；同时防止将焦点错误“归还”给隐藏的 Edge 自身。
+
 ## v1.3.10
 - **重写项目交接文档**：按 v1.3.9 实际代码完整重写 `HANDOFF.md`，覆盖仓库与部署双目录关系、构建/测试/自动发布流程、线程与消息表、源码模块地图、设置窗与热键录制、后台预加载队列、图标与 PE 资源配置格式、Win32/GDI/DWM 不变量、已知限制与故障排查。本版本仅同步版本号与文档，无程序行为改动。
 
