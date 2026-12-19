@@ -1252,6 +1252,7 @@ impl AppState {
 
     fn capture_active_snapshot(&mut self) {
         if !matches!(self.panel_state, PanelState::Shown)
+            || self.tabs_select_in_flight
             || self.active_site >= self.site_snapshots.len()
         {
             return;
@@ -2383,8 +2384,9 @@ impl AppState {
                     self.site_urls.push(res.url.clone());
                     self.site_snapshots.push(None);
                     if self.is_tabs_mode() {
-                        if let Some(ch_child) = self.clip_host.as_ref().map(|c| c.child()) {
-                            let host_h = self.clip_host.as_ref().map(|c| c.hwnd()).unwrap();
+                        if let Some((host_h, ch_child)) =
+                            self.clip_host.as_ref().map(|c| (c.hwnd(), c.child()))
+                        {
                             if let Some(new_tab_idx) =
                                 focus::open_edge_tab_with_url(ch_child, &res.url)
                             {
@@ -3375,6 +3377,9 @@ impl AppState {
     }
 
     fn shutdown_cleanup(&mut self) {
+        if self.shutting_down {
+            return;
+        }
         self.shutting_down = true;
         self.spawn_queue.clear();
         unsafe {
@@ -3971,6 +3976,8 @@ fn main() {
             }
         }
 
+        // Ensure full cleanup runs even if WM_QUIT broke out of the loop without WM_DESTROY.
+        (*state_ptr).shutdown_cleanup();
         drop(Box::from_raw(state_ptr));
         if !mutex.is_null() {
             CloseHandle(mutex);

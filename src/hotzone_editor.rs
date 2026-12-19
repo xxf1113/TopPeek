@@ -409,13 +409,16 @@ pub fn show_hotzone_editor(
         let hinst = GetModuleHandleW(null_mut());
         let class_name = to_wide("TopHoverPanelHotZoneEditor");
 
-        let mut wc: WNDCLASSEXW = std::mem::zeroed();
-        wc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
-        wc.lpfnWndProc = Some(editor_wnd_proc);
-        wc.hInstance = hinst;
-        wc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
-        wc.lpszClassName = class_name.as_ptr();
-        RegisterClassExW(&wc);
+        static REGISTERED: std::sync::Once = std::sync::Once::new();
+        REGISTERED.call_once(|| {
+            let mut wc: WNDCLASSEXW = std::mem::zeroed();
+            wc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
+            wc.lpfnWndProc = Some(editor_wnd_proc);
+            wc.hInstance = hinst;
+            wc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
+            wc.lpszClassName = class_name.as_ptr();
+            RegisterClassExW(&wc);
+        });
 
         let dpi = mon.dpi;
         let mon_w = mon.width().max(400);

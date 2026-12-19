@@ -13,7 +13,8 @@ use windows::Win32::UI::Accessibility::{
     UIA_EditControlTypeId, UIA_InvokePatternId, UIA_IsKeyboardFocusablePropertyId,
     UIA_SelectionItemPatternId, UIA_TabItemControlTypeId, UIA_ValuePatternId,
 };
-use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
+use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};
+use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
 use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, SetFocus, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_CONTROL,
@@ -22,7 +23,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, GetAncestor, GetClassNameW, GetForegroundWindow, GetWindowRect,
     GetWindowThreadProcessId, IsWindow, IsWindowVisible, PostMessageW, SetForegroundWindow,
-    GA_ROOT,
+    GA_ROOT, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE,
 };
 
 struct ComGuard {
@@ -415,6 +416,33 @@ fn focus_element_by_class(
     unsafe { el.SetFocus().is_ok() }
 }
 
+fn clear_edge_vt_hover(edge_hwnd: HWND) {
+    const WM_MOUSELEAVE: u32 = 0x02A3;
+    let outside_lp = (300isize << 16) | 700isize;
+    unsafe {
+        PostMessageW(edge_hwnd, WM_MOUSEMOVE, 0, outside_lp);
+        PostMessageW(edge_hwnd, WM_MOUSELEAVE, 0, 0);
+    }
+}
+
+fn collapse_vt_now(uia: &IUIAutomation, root: &IUIAutomationElement, edge_hwnd: HWND) {
+    clear_edge_vt_hover(edge_hwnd);
+    let _ = focus_element_by_class(uia, root, "OmniboxViewViews");
+    thread::sleep(Duration::from_millis(35));
+    if vertical_tab_container_width(uia, root).is_some_and(|w| w > 120) {
+        // If OmniboxViewViews already held Views focus, bounce focus through the
+        // content widget first so Edge fires a real focus-exit transition.
+        let _ = focus_visible_render_widget(edge_hwnd);
+        thread::sleep(Duration::from_millis(25));
+        clear_edge_vt_hover(edge_hwnd);
+        let _ = focus_element_by_class(uia, root, "OmniboxViewViews");
+        thread::sleep(Duration::from_millis(45));
+    }
+    if !focus_visible_render_widget(edge_hwnd) {
+        focus_document_fallback(uia, root);
+    }
+}
+
 fn select_edge_tab_inner(
     raw_hwnd: isize,
     tab_index: usize,
@@ -475,34 +503,20 @@ fn select_edge_tab_inner(
     if !rwh_swapped && is_stale() {
         return Ok(false);
     }
-    if owns_fg {
-        if let Some(vt_w) = vertical_tab_container_width(&uia, &root) {
-            if vt_w > 120 {
-                let _ = focus_element_by_class(&uia, &root, "OmniboxViewViews");
-                thread::sleep(Duration::from_millis(40));
-            }
-        }
-    }
-    if !focus_visible_render_widget(edge_hwnd) {
+    if owns_fg && vertical_tab_container_width(&uia, &root).is_some_and(|w| w > 120) {
+        collapse_vt_now(&uia, &root, edge_hwnd);
+    } else if !focus_visible_render_widget(edge_hwnd) {
         focus_document_fallback(&uia, &root);
     }
-    // Re-check once more in case a heavy tab expanded the strip slightly after swapping in.
+    // Re-check in case a heavy tab expanded the strip slightly after swapping in.
     for _ in 0..3 {
         if is_stale() || !is_hwnd_or_ancestor_foreground(edge_hwnd) {
             break;
         }
-        let Some(vt_w) = vertical_tab_container_width(&uia, &root) else {
-            break;
-        };
-        if vt_w <= 120 {
+        if !vertical_tab_container_width(&uia, &root).is_some_and(|w| w > 120) {
             break;
         }
-        let _ = focus_element_by_class(&uia, &root, "OmniboxViewViews");
-        thread::sleep(Duration::from_millis(50));
-        if is_stale() {
-            return Ok(false);
-        }
-        let _ = focus_visible_render_widget(edge_hwnd);
+        collapse_vt_now(&uia, &root, edge_hwnd);
     }
     Ok(true)
 }
@@ -615,7 +629,14 @@ fn reload_edge_tab_inner(raw_hwnd: isize) -> windows::core::Result<bool> {
     let uia: IUIAutomation =
         unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)? };
     let root = unsafe { uia.ElementFromHandle(WinHWND(raw_hwnd as *mut core::ffi::c_void))? };
-    Ok(invoke_by_class_name(&uia, &root, "ReloadButton"))
+    let ok = invoke_by_class_name(&uia, &root, "ReloadButton");
+    let edge_hwnd = raw_hwnd as HWND;
+    if is_hwnd_or_ancestor_foreground(edge_hwnd)
+        && vertical_tab_container_width(&uia, &root).is_some_and(|w| w > 120)
+    {
+        collapse_vt_now(&uia, &root, edge_hwnd);
+    }
+    Ok(ok)
 }
 
 pub fn count_edge_tabs(edge_hwnd: HWND) -> Option<usize> {
@@ -666,6 +687,22 @@ fn find_address_bar(
     uia: &IUIAutomation,
     root: &IUIAutomationElement,
 ) -> windows::core::Result<Option<IUIAutomationElement>> {
+    // Prefer Edge's exact Omnibox class first so we never hit a webpage search box.
+    if let Ok(omni_cond) = unsafe {
+        uia.CreatePropertyCondition(
+            UIA_ClassNamePropertyId,
+            &VARIANT::from(BSTR::from("OmniboxViewViews")),
+        )
+    } {
+        if let Ok(omni) = unsafe { root.FindFirst(TreeScope_Descendants, &omni_cond) } {
+            if unsafe {
+                omni.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                    .is_ok()
+            } {
+                return Ok(Some(omni));
+            }
+        }
+    }
     let cond = unsafe {
         uia.CreatePropertyCondition(
             UIA_ControlTypePropertyId,
@@ -720,6 +757,7 @@ pub fn navigate_active_edge_tab(edge_hwnd: HWND, url: &str) -> bool {
 }
 
 fn navigate_active_edge_tab_inner(raw_hwnd: isize, url: &str) -> windows::core::Result<bool> {
+    let edge_hwnd = raw_hwnd as HWND;
     let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
     let _guard = ComGuard {
         initialized: hr.is_ok(),
@@ -736,11 +774,84 @@ fn navigate_active_edge_tab_inner(raw_hwnd: isize, url: &str) -> windows::core::
         bar.SetFocus()?;
         val_pat.SetValue(&BSTR::from(url))?;
     }
+    if !is_hwnd_or_ancestor_foreground(edge_hwnd) {
+        let _ = force_foreground_window(root_window(edge_hwnd));
+    }
+    if !is_hwnd_or_ancestor_foreground(edge_hwnd) {
+        return Ok(false);
+    }
     send_key_inputs(&[
         kbd_input(VK_RETURN, 0),
         kbd_input(VK_RETURN, KEYEVENTF_KEYUP),
     ]);
     Ok(true)
+}
+
+fn middle_click_tab(raw_hwnd: isize, tab_index: usize) -> bool {
+    let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let _guard = ComGuard {
+        initialized: hr.is_ok(),
+    };
+    let Ok(uia) = (unsafe {
+        CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
+    }) else {
+        return false;
+    };
+    let Ok(root) = (unsafe { uia.ElementFromHandle(WinHWND(raw_hwnd as *mut core::ffi::c_void)) })
+    else {
+        return false;
+    };
+    let Ok(tabs) = find_edge_tabs(&uia, &root) else {
+        return false;
+    };
+    let Some(item) = tabs.get(tab_index) else {
+        return false;
+    };
+    let Ok(rect) = (unsafe { item.CurrentBoundingRectangle() }) else {
+        return false;
+    };
+    if rect.right <= rect.left || rect.bottom <= rect.top {
+        return false;
+    }
+    let mut pt = POINT {
+        x: (rect.left + rect.right) / 2,
+        y: (rect.top + rect.bottom) / 2,
+    };
+    let edge_hwnd = raw_hwnd as HWND;
+    const MK_MBUTTON: usize = 0x0010;
+    unsafe {
+        if ScreenToClient(edge_hwnd, &mut pt) == 0 {
+            return false;
+        }
+        let lparam = ((pt.y as isize) << 16) | ((pt.x as u16) as isize);
+        PostMessageW(edge_hwnd, WM_MBUTTONDOWN, MK_MBUTTON, lparam);
+        PostMessageW(edge_hwnd, WM_MBUTTONUP, 0, lparam);
+    }
+    clear_edge_vt_hover(edge_hwnd);
+    true
+}
+
+fn collapse_vertical_tabs_if_expanded(raw_hwnd: isize) {
+    let edge_hwnd = raw_hwnd as HWND;
+    if !is_hwnd_or_ancestor_foreground(edge_hwnd) {
+        return;
+    }
+    let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let _guard = ComGuard {
+        initialized: hr.is_ok(),
+    };
+    let Ok(uia) = (unsafe {
+        CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
+    }) else {
+        return;
+    };
+    let Ok(root) = (unsafe { uia.ElementFromHandle(WinHWND(raw_hwnd as *mut core::ffi::c_void)) })
+    else {
+        return;
+    };
+    if vertical_tab_container_width(&uia, &root).is_some_and(|w| w > 120) {
+        collapse_vt_now(&uia, &root, edge_hwnd);
+    }
 }
 
 fn invoke_new_tab_button(raw_hwnd: isize) -> bool {
@@ -840,17 +951,25 @@ pub fn open_edge_tab_with_url(edge_hwnd: HWND, url: &str) -> Option<usize> {
         }
         return None;
     }
-    let _ = navigate_active_edge_tab_inner(edge_hwnd as isize, url);
+    let nav_ok = navigate_active_edge_tab_inner(edge_hwnd as isize, url).unwrap_or(false);
+    collapse_vertical_tabs_if_expanded(edge_hwnd as isize);
     if !prev_fg.is_null() && prev_fg != fg_target && unsafe { IsWindow(prev_fg) != 0 } {
         unsafe {
             SetForegroundWindow(prev_fg);
         }
     }
-    Some(after - 1)
+    if nav_ok {
+        Some(after - 1)
+    } else {
+        let _ = close_edge_tab(edge_hwnd, after - 1);
+        None
+    }
 }
 
 /// Close the given tab inside the hosted Edge window.
-/// Prefers UIA `EdgeTabCloseButton` `InvokePattern`, falling back to Ctrl+W on the root window.
+/// Prefers posting middle-click directly to the target `EdgeTab` (works even when the
+/// vertical tab strip is collapsed and `SetParent` Edge ignores `Ctrl+W`), then tries
+/// `EdgeTabCloseButton` `InvokePattern`, and finally `Ctrl+W` on the root window.
 pub fn close_edge_tab(edge_hwnd: HWND, tab_index: usize) -> bool {
     if edge_hwnd.is_null() || unsafe { IsWindow(edge_hwnd) == 0 } {
         return false;
@@ -861,6 +980,21 @@ pub fn close_edge_tab(edge_hwnd: HWND, tab_index: usize) -> bool {
     if before <= 1 || tab_index >= before {
         return false;
     }
+
+    // 1. Middle-click directly on the tab's bounding rect (zero SendInput/focus stealing).
+    if middle_click_tab(edge_hwnd as isize, tab_index) {
+        for _ in 0..25 {
+            thread::sleep(Duration::from_millis(20));
+            if let Some(c) = count_edge_tabs(edge_hwnd) {
+                if c < before {
+                    collapse_vertical_tabs_if_expanded(edge_hwnd as isize);
+                    return true;
+                }
+            }
+        }
+    }
+
+    // 2. Fallback: select the tab and invoke EdgeTabCloseButton if exposed.
     if !select_edge_tab(edge_hwnd, tab_index) {
         return false;
     }
@@ -871,29 +1005,35 @@ pub fn close_edge_tab(edge_hwnd: HWND, tab_index: usize) -> bool {
             thread::sleep(Duration::from_millis(15));
             if let Some(c) = count_edge_tabs(edge_hwnd) {
                 if c < before {
+                    collapse_vertical_tabs_if_expanded(edge_hwnd as isize);
                     return true;
                 }
             }
         }
     }
+
+    // 3. Final fallback: Ctrl+W on the owning top-level window.
     let fg_target = root_window(edge_hwnd);
     let prev_fg = unsafe { GetForegroundWindow() };
     let _ = force_foreground_window(fg_target);
-    send_key_inputs(&[
-        kbd_input(VK_CONTROL, 0),
-        kbd_input(b'W' as u16, 0),
-        kbd_input(b'W' as u16, KEYEVENTF_KEYUP),
-        kbd_input(VK_CONTROL, KEYEVENTF_KEYUP),
-    ]);
-    for _ in 0..30 {
-        thread::sleep(Duration::from_millis(15));
-        if let Some(c) = count_edge_tabs(edge_hwnd) {
-            if c < before {
-                closed = true;
-                break;
+    if is_hwnd_or_ancestor_foreground(edge_hwnd) {
+        send_key_inputs(&[
+            kbd_input(VK_CONTROL, 0),
+            kbd_input(b'W' as u16, 0),
+            kbd_input(b'W' as u16, KEYEVENTF_KEYUP),
+            kbd_input(VK_CONTROL, KEYEVENTF_KEYUP),
+        ]);
+        for _ in 0..30 {
+            thread::sleep(Duration::from_millis(15));
+            if let Some(c) = count_edge_tabs(edge_hwnd) {
+                if c < before {
+                    closed = true;
+                    break;
+                }
             }
         }
     }
+    collapse_vertical_tabs_if_expanded(edge_hwnd as isize);
     if !prev_fg.is_null() && prev_fg != fg_target && unsafe { IsWindow(prev_fg) != 0 } {
         unsafe {
             SetForegroundWindow(prev_fg);
