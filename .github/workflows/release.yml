@@ -65,12 +65,12 @@ jobs:
           $tag = $env:RELEASE_TAG
           New-Item -ItemType Directory -Path "dist" -Force | Out-Null
 
-          $exePath = "target\x86_64-pc-windows-msvc\release\TopHoverPanel.exe"
+          $exePath = "target\x86_64-pc-windows-msvc\release\TopPeek.exe"
           if (-not (Test-Path $exePath)) {
             throw "Release binary not found at $exePath"
           }
 
-          $distExe = "dist\TopHoverPanel.exe"
+          $distExe = "dist\TopPeek.exe"
           $zipName = "TopPeek-$tag-windows-x64.zip"
           $distZip = "dist\$zipName"
 
@@ -140,11 +140,11 @@ jobs:
           - **弹出即聚焦 & 快捷键切换**：展开或切换站点时自动前置并聚焦网页主输入栏（Muse / ChatGPT / Gemini），展开且聚焦或悬停顶部栏时支持 `Tab` / `Shift+Tab` 循环切换标签页、按 `Esc` 立即收回面板，支持 `Ctrl+Alt+Space` 全局显隐与全屏避让。
           - **双语文档**：提供中文主 `README.md` 与英文说明 `README.en.md`。
 
-          > **提示**：首次双击运行 `TopHoverPanel.exe` 时会自动在同目录生成默认 `config.ini`，可直接按需修改或通过托盘菜单「重新加载配置」热更新。
+          > **提示**：首次双击运行 `TopPeek.exe` 时会自动在同目录生成默认 `config.ini`，可直接按需修改或通过托盘菜单「重新加载配置」热更新。
 
           ### 下载说明
-          - `__ZIP_NAME__`：包含 `TopHoverPanel.exe` 与 `README.md` 的压缩包
-          - `TopHoverPanel.exe`：单文件便携版（Windows x64）
+          - `__ZIP_NAME__`：包含 `TopPeek.exe` 与 `README.md` 的压缩包
+          - `TopPeek.exe`：单文件便携版（Windows x64）
           - `SHA256SUMS.txt`：文件 SHA-256 校验值
           '@
           $notes = $notes.Replace('__TAG__', $tag).Replace('__ZIP_NAME__', $zipName).Replace('__CHANGELOG__', $changelogBlock)
@@ -157,7 +157,7 @@ jobs:
         run: |
           $tag = $env:RELEASE_TAG
           $zipPath = "dist\TopPeek-$tag-windows-x64.zip"
-          $exePath = "dist\TopHoverPanel.exe"
+          $exePath = "dist\TopPeek.exe"
           $sumsPath = "dist\SHA256SUMS.txt"
           $notesPath = "dist\RELEASE_NOTES.md"
 

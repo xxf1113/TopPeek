@@ -1,5 +1,5 @@
 [package]
-name = "TopHoverPanel"
+name = "TopPeek"
 version = "1.3.3"
 edition = "2021"
 description = "Lightweight Windows 11 top-hover Edge app panel"

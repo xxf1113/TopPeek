@@ -32,7 +32,7 @@ TopPeek 是一个轻量级 Windows 11 顶部悬停网页面板。程序使用 Ru
 ## 下载与安装
 
 1. 打开 [Releases](https://github.com/xxf1113/TopPeek/releases)。
-2. 下载 `TopHoverPanel.exe` 或 `TopPeek-<版本>-windows-x64.zip`。
+2. 下载 `TopPeek.exe` 或 `TopPeek-<版本>-windows-x64.zip`。
 3. 将程序放到任意固定目录后双击运行。
 4. 首次启动时，程序会在 EXE 同目录自动生成 `config.ini`。
 5. 程序启动后没有主窗口，图标会出现在系统托盘中。
@@ -40,7 +40,7 @@ TopPeek 是一个轻量级 Windows 11 顶部悬停网页面板。程序使用 Ru
 Release 页面同时提供 `SHA256SUMS.txt`。下载后可以校验 EXE 或 ZIP 的完整性。
 
 ```powershell
-Get-FileHash .\TopHoverPanel.exe -Algorithm SHA256
+Get-FileHash .\TopPeek.exe -Algorithm SHA256
 ```
 
 ## 基本使用
@@ -104,7 +104,7 @@ Get-FileHash .\TopHoverPanel.exe -Algorithm SHA256
 
 ## 配置文件
 
-配置文件位于 `TopHoverPanel.exe` 同目录。首次运行会自动生成默认配置。修改后可以在托盘菜单或顶部栏右键菜单中选择“重新加载配置”。
+配置文件位于 `TopPeek.exe` 同目录。首次运行会自动生成默认配置。修改后可以在托盘菜单或顶部栏右键菜单中选择“重新加载配置”。
 
 ### 配置示例
 
@@ -215,7 +215,7 @@ EdgeProfile=
 
 1. 按 `Win + R` 打开运行窗口。
 2. 输入 `shell:startup` 并回车。
-3. 为 `TopHoverPanel.exe` 创建快捷方式。
+3. 为 `TopPeek.exe` 创建快捷方式。
 4. 将快捷方式放入打开的启动文件夹。
 
 ## 从源码构建
@@ -238,7 +238,7 @@ cargo build --release --locked
 构建结果位于：
 
 ```text
-target\release\TopHoverPanel.exe
+target\release\TopPeek.exe
 ```
 
 仓库的 GitHub Actions 会在推送 `v*` 标签后自动运行测试、构建 Windows x64 静态版本，并上传 EXE、ZIP 和 SHA256 校验文件。

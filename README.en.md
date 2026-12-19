@@ -35,7 +35,7 @@ The panel is horizontally centered with a default width of `55%`. Move the point
 ## Download and Installation
 
 1. Open [Releases](https://github.com/xxf1113/TopPeek/releases).
-2. Download `TopHoverPanel.exe` or `TopPeek-<version>-windows-x64.zip`.
+2. Download `TopPeek.exe` or `TopPeek-<version>-windows-x64.zip`.
 3. Place the program in a permanent directory and run it.
 4. On first launch, TopPeek creates `config.ini` next to the executable.
 5. The program has no main window. Its icon appears in the system tray.
@@ -43,7 +43,7 @@ The panel is horizontally centered with a default width of `55%`. Move the point
 Each release also includes `SHA256SUMS.txt`. You can verify the downloaded EXE or ZIP with PowerShell.
 
 ```powershell
-Get-FileHash .\TopHoverPanel.exe -Algorithm SHA256
+Get-FileHash .\TopPeek.exe -Algorithm SHA256
 ```
 
 ## Basic Usage
@@ -107,7 +107,7 @@ The tray menu can:
 
 ## Configuration
 
-`config.ini` is stored next to `TopHoverPanel.exe`. TopPeek creates a default file on first launch. After editing the file, choose **Reload Config** from the tray or top-bar context menu.
+`config.ini` is stored next to `TopPeek.exe`. TopPeek creates a default file on first launch. After editing the file, choose **Reload Config** from the tray or top-bar context menu.
 
 ### Example
 
@@ -218,7 +218,7 @@ Open **Adjust Trigger Zone** from the top bar or tray menu to edit the activatio
 
 1. Press `Win + R`.
 2. Enter `shell:startup` and press Enter.
-3. Create a shortcut to `TopHoverPanel.exe`.
+3. Create a shortcut to `TopPeek.exe`.
 4. Move the shortcut into the Startup folder.
 
 ## Build from Source
@@ -241,7 +241,7 @@ cargo build --release --locked
 The executable is written to:
 
 ```text
-target\release\TopHoverPanel.exe
+target\release\TopPeek.exe
 ```
 
 The GitHub Actions workflow runs tests, builds a static Windows x64 executable, and uploads the EXE, ZIP, and SHA256 checksum after a `v*` tag is pushed.

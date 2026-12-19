@@ -55,7 +55,7 @@ impl TrayIcon {
             nid.uCallbackMessage = WM_APP_TRAY;
             nid.hIcon = icon;
 
-            let tip = to_wide("TopHoverPanel - 顶部悬停网页面板");
+            let tip = to_wide("TopPeek - 顶部悬停网页面板");
             let copy_len = tip.len().min(nid.szTip.len());
             nid.szTip[..copy_len].copy_from_slice(&tip[..copy_len]);
 

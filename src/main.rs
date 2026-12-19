@@ -2850,7 +2850,7 @@ fn main() {
         let hwnd = CreateWindowExW(
             0,
             class_name.as_ptr(),
-            to_wide("TopHoverPanel").as_ptr(),
+            to_wide("TopPeek").as_ptr(),
             0,
             0,
             0,
