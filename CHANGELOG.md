@@ -1,5 +1,9 @@
 # 更新日志 (Changelog)
 
+## v1.3.5
+- **全新应用图标**：按用户提供的参考图重绘为黑白线稿风——白底圆角方块配近黑色描边（`#1A1A1A`），内部是顶部触发条胶囊、带浅灰投影（`#D6D6D8`）的面板卡片与向下箭头；共 16–256 px 九档，32 px 及以上保留完整线稿与投影，16/20/24 px 做像素对齐、去投影并将顶条简化为实心墨条以保证任务栏与资源管理器小图标清晰。
+- **托盘图标同步**：通知区域图标改为直接加载 EXE 内嵌的图标资源（`SM_CXSMICON` 尺寸），不再运行时自绘蓝色旧图标，与资源管理器、任务栏和窗口属性显示同一图案。
+
 ## v1.3.4
 - **程序更名为 TopPeek**：可执行文件由 `TopHoverPanel.exe` 更名为 `TopPeek.exe`（Cargo 包名同步为 `TopPeek`），托盘提示改为 `TopPeek - 顶部悬停网页面板`，PE 版本信息资源写入 `ProductName` / `FileDescription` / `OriginalFilename` 均为 TopPeek，CI 产出的 EXE、发布说明和 README 一并更新。`config.ini` 仍与 EXE 同目录自动读取，无需迁移；窗口类名与单实例互斥量保留 `TopHoverPanel*` 内部前缀，不影响显示。
 - **可执行文件图标**：为 `TopPeek.exe` 内嵌多尺寸应用图标（16–256 px，与托盘图标同一蓝底圆角方块＋顶部触发条＋下探面板视觉），资源管理器、任务栏和快捷方式不再显示 Windows 通用程序图标。图标源文件为 `assets/app.ico`，由 `build.rs` 在构建时自动嵌入，不引入新依赖；需要重绘时运行 `tools/make_app_icon.py`。

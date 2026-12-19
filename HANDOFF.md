@@ -1,6 +1,6 @@
 # TopPeek 项目交接文档
 
-> 基线：`v1.3.4`（标签 `v1.3.4`），在 `v1.3.3`（`380585e`）之上包含图标、更名与配置调优改动，见 9.2、9.3
+> 基线：`v1.3.5`（标签 `v1.3.5`），在 `v1.3.4` 的基础上将应用图标换为黑白线稿风并让托盘图标复用内嵌资源（见 9.2、9.3）
 >
 > 整理日期：2026-12-19
 >
@@ -12,7 +12,7 @@
 
 TopPeek 是一个贴靠屏幕顶部的 Edge 站点面板。鼠标移入顶部热区后，程序把托管的 Edge `--app` 窗口以动画方式带到屏幕中央；鼠标移出、前台切换到其他应用或进入全屏时，面板会自动收回。项目保留 Edge 登录态，同时用独立窗口提供站点切换、刷新、固定、调宽、拖放和主题等功能。
 
-当前最新发布为 `v1.3.4`：在 `v1.3.3` 基础上把可执行文件更名为 `TopPeek.exe`、内嵌应用图标与版本信息，并把仓库内 `config.ini` 调优为个人常用布局（高度 `76%`、宽度 `56%`、居中、热区 `22–78%`、七个站点、`ToggleHotkey` 留空）。最后一处只改仓库里跟踪的本地配置示例，`src/config.rs` 内嵌的新用户默认值仍是 `72% / 55% / Ctrl+Alt+Space / Muse、ChatGPT、Gemini`。`v1.3.4` 的 CI 资产大小与校验值以下面发布页的 `SHA256SUMS.txt` 为准。
+当前最新发布为 `v1.3.5`：在 `v1.3.4` 基础上把应用图标改为用户提供的黑白线稿风（白底圆角方块、墨色顶条与面板卡片、浅灰投影），并让托盘图标直接复用 EXE 内嵌图标资源。`v1.3.4` 则在 `v1.3.3` 基础上把可执行文件更名为 `TopPeek.exe`、内嵌图标与版本信息，并把仓库内 `config.ini` 调优为个人常用布局（高度 `76%`、宽度 `56%`、居中、热区 `22–78%`、七个站点、`ToggleHotkey` 留空）。最后一处只改仓库里跟踪的本地配置示例，`src/config.rs` 内嵌的新用户默认值仍是 `72% / 55% / Ctrl+Alt+Space / Muse、ChatGPT、Gemini`。各版本的 CI 资产大小与校验值以对应发布页的 `SHA256SUMS.txt` 为准。
 
 上一公开基线（更名前）为 `v1.3.3`：
 
@@ -366,13 +366,14 @@ Tab 功能依赖键盘低级钩子和控制器定时器配合。钩子明确忽�
 可执行文件（当前名 `TopPeek.exe`，更名前为 `TopHoverPanel.exe`）过去没有任何 PE 图标资源，资源管理器和快捷方式只能显示 Windows 通用程序图标。现在：
 
 - `assets/app.ico` 为多尺寸 ICO（16、20、24、32、40、48、64、128、256 px）。16–64 px 以 32 位 DIB 存储，128/256 px 以 PNG 存储。
-- 画面沿用 `src/tray.rs` 托盘图标的视觉：竖向渐变 `#2563EB → #1D4ED8` 的圆角方块，白色顶部触发条、白色面板卡片和向下箭头；小于 32 px 的帧使用更粗的箭头以免缩小后糊掉。
+- 画面自 `v1.3.5` 起为用户提供的黑白线稿风：白底圆角方块配 `#1A1A1A` 描边，内部是顶部触发条胶囊、带浅灰投影（`#D6D6D8`，相对卡片右移 3.6%、下移 4.0%）的面板卡片与向下箭头；具体比例是从 2048 px 参考图量得并写在 `tools/make_app_icon.py` 顶部。`v1.3.4` 及以前为蓝底白字的渐变图形。
+- 32 px 及以上渲染完整线稿与投影；16/20/24 px 将边缘对齐到整数像素、去掉投影，并把描边顶条换成实心墨色圆角条，否则 1 px 描边无法描述 2 px 高的胶囊，会糊成灰块。
 - `tools/make_app_icon.py` 是生成脚本（依赖 Pillow，只在改图时运行，构建不依赖它）。`--preview 目录` 可输出各尺寸 PNG 和明暗背景对照图。
 - `build.rs` 不引入任何 crate，自行把 ICO 转成链接器输入：MSVC 目标写出 `.res`（`link.exe` 直接识别，CI 走这条）；GNU 目标写出带 `.rsrc` 段的 COFF 目标文件（rustup 的 MinGW 工具链没有 `windres`，所以脚本自己按 windres 的布局生成，仅支持 x86_64）。两者都通过 `cargo:rustc-link-arg` 交给链接器。
 - MSVC 的 `.res` 必须与 `rc.exe` 的输出一致，否则 `link.exe` 会报 `LNK1136: invalid or corrupt file`：文件以一个 32 字节空哨兵条目开头（DataSize 0、HeaderSize 32、类型和名称都是序数 0）；`MemoryFlags` 按类型取 `0x1010`（RT_ICON）、`0x1030`（RT_GROUP_ICON）、`0x0030`（RT_VERSION）；`VERSIONINFO` 文本值的 `wValueLength` 是含结尾 NUL 的 UTF-16 字符数而非字节数，StringTable 键为小写 `040904b0`。已用微软 `rc.exe` 对同一 ICO 生成基准并逐条目比对，图标、图标组与版本块的载荷字节完全一致（版本资源使用数字 ID 1，rc 生成的基准使用命名资源 `VS_VERSION_INFO`，两者均合法）。
 - 目录项偏移在 `.rsrc` 段内是相对偏移，不参与重定位；只有 `IMAGE_RESOURCE_DATA_ENTRY.OffsetToData` 是 RVA，用 `IMAGE_REL_AMD64_ADDR32NB` 重定位。把目录偏移当 RVA 重定位会让高位置位后溢出、资源树错位。
 - 校验方式：构建后用 `PrivateExtractIcons` 或 `System.Drawing.Icon.ExtractAssociatedIcon` 读取 EXE 图标；资源树中应出现 `RT_ICON` 1–9、`RT_GROUP_ICON` 1 与 `RT_VERSION` 1。
-- 图标资源 ID 固定为 1（组）和 1…N（各尺寸帧）。Explorer 依赖 `RT_GROUP_ICON`；托盘图标仍是运行时自绘，与本资源无关。
+- 图标资源 ID 固定为 1（组）和 1…N（各尺寸帧）。Explorer 依赖 `RT_GROUP_ICON`；`src/tray.rs` 的托盘图标自 `v1.3.5` 起通过 `LoadImageW` 直接加载本资源（按 `SM_CXSMICON`/`SM_CYSMICON` 取尺寸），不再运行时自绘，托盘与资源管理器、任务管理器显示同一图案。
 - `build.rs` 同时写入 `RT_VERSION`（`VERSIONINFO`）：`ProductName`、`FileDescription`、`InternalName` 均为 `TopPeek`，`OriginalFilename` 为 `TopPeek.exe`，版本号取自 `CARGO_PKG_VERSION`。文件属性→详细信息、任务管理器描述列因此都显示 TopPeek，而不是仅依赖文件名。
 
 ### 9.3 程序名称
@@ -552,3 +553,13 @@ ZIP 内包含 EXE 和 README。已存在的同名 Release 会更新资产和说�
 7. 新发现需要长期保留的约束时，更新本文对应章节，删除已经失效的旧结论。
 
 交接时最需要避免的三个做法是：只根据窗口截图判断焦点状态、在拖动或动画中间状态提前清除顶层标记、以及把 CI 测试通过视为 Win32 实机行为已经验证。TopPeek 的多数问题发生在窗口协作和时序交界处，稳定的状态模型和实机复现记录比局部补丁更重要。
+
+## 16. 协作约定（每次任务后自动发布）
+
+自 `v1.3.5` 起，本项目默认规则：每次任务完成（代码、资源、配置或文档改动）后自动提交并发布 Release，不需要用户再次提醒。流程：
+
+1. 在交付仓库完成改动并通过 `cargo fmt --all -- --check`、`cargo clippy --all-targets --locked -- -D warnings`、`cargo test --locked`，涉及资源时回读 PE 图标与版本信息。
+2. 版本号按补丁位递增（`Cargo.toml` 与 `Cargo.lock` 同步），`CHANGELOG.md` 顶部新增 `## vX.Y.Z` 小节，更新本文基线与受影响的 README/发布说明。
+3. 按明确路径暂存并提交，创建附注标签 `vX.Y.Z`，推送 `main` 与标签。
+4. 等待 GitHub Actions 的 Release 工作流成功，核对 Release 资产大小、SHA-256 与 ZIP 内容；下载 CI 产出的 `TopPeek.exe` 部署到 `D:\APP\TopHoverPanel`（先备份旧 EXE 到 `legacy\`，再停止运行中的实例、替换并重启），并把该目录快进到发布提交。
+5. 纯只读问答或用户明确要求不发布的任务除外；发布失败时修复后重新触发，不留下半成品 Release。
