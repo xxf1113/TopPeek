@@ -19,7 +19,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_CONTROL,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowRect,
+    EnumWindows, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
     GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW,
     SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE,
     GW_HWNDPREV, GW_OWNER, HWND_NOTOPMOST, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE,
@@ -88,6 +88,23 @@ pub fn is_owned_by_edge(hwnd: HWND, root_edge: HWND) -> bool {
         return true;
     }
     unsafe { GetWindow(hwnd, GW_OWNER) == root_edge }
+}
+
+/// Immediately return foreground focus to `previous` if a newly hidden Edge app
+/// window (or one of its owned popups) stole it.
+pub fn restore_foreground_if_owned(hidden_edge: HWND, previous: HWND) {
+    if hidden_edge.is_null() || previous.is_null() || !is_valid_window(previous) {
+        return;
+    }
+    if is_owned_by_edge(previous, hidden_edge) {
+        return;
+    }
+    let fg = unsafe { GetForegroundWindow() };
+    if !fg.is_null() && is_owned_by_edge(fg, hidden_edge) {
+        unsafe {
+            SetForegroundWindow(previous);
+        }
+    }
 }
 
 unsafe extern "system" fn collect_edge_window_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {

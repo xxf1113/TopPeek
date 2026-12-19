@@ -131,8 +131,8 @@ ToggleHotkey=Ctrl+Alt+Space
 KeepOpenWhenFocused=0
 ; 启动时自动预加载第一个站点：1=是，0=首次滑出时再打开
 PreloadDefaultSite=1
-; 启动时后台静默预加载全部站点（切换免等待，会增加一定内存占用）：1=是，0=仅按 PreloadDefaultSite
-PreloadAllSites=1
+; 启动时后台静默预加载全部站点（切换免等待；复用运行中的 Edge 时会短暂弹窗且增加内存）：1=是，0=仅按 PreloadDefaultSite
+PreloadAllSites=0
 ; 面板滑出或切换站点时自动聚焦到网页输入框：1=是，0=否
 AutoFocusOnShow=1
 ; Edge 可执行文件路径（留空则自动探测系统安装的 Edge）
@@ -177,7 +177,7 @@ impl Default for Config {
             toggle_hotkey: parse_hotkey("Ctrl+Alt+Space"),
             keep_open_when_focused: false,
             preload_default_site: true,
-            preload_all_sites: true,
+            preload_all_sites: false,
             auto_focus_on_show: true,
             edge_path: String::new(),
             edge_profile: String::new(),
@@ -952,7 +952,7 @@ mod tests {
         assert!(cfg.pause_on_fullscreen);
         assert!(!cfg.keep_open_when_focused);
         assert!(cfg.preload_default_site);
-        assert!(cfg.preload_all_sites);
+        assert!(!cfg.preload_all_sites);
         assert!(cfg.auto_focus_on_show);
     }
 
@@ -1020,9 +1020,10 @@ mod tests {
     }
 
     #[test]
-    fn parses_preload_all_sites_switch_with_default_on() {
+    fn parses_preload_all_sites_switch_with_default_off() {
         let cfg = parse_ini("[Behavior]\n");
-        assert!(cfg.preload_all_sites);
+        assert!(!cfg.preload_all_sites);
+        assert!(cfg.preload_default_site);
 
         let cfg = parse_ini("[Behavior]\nPreloadAllSites=0\n");
         assert!(!cfg.preload_all_sites);

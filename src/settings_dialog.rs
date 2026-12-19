@@ -391,7 +391,7 @@ pub fn show_settings_dialog(
         let preload_check = CreateWindowExW(
             0,
             btn_cls.as_ptr(),
-            to_wide("启动时预加载所有站点（切换免等待，会增加一定内存占用）").as_ptr(),
+            to_wide("启动时预加载全部站点（切换免等待，会闪窗且占内存）").as_ptr(),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | (BS_AUTOCHECKBOX as u32),
             pad + card_pad,
             card_top + scale(138, dpi),

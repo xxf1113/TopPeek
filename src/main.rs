@@ -25,8 +25,9 @@ use edge::{
     activate_edge_window, apply_edge_window_theme, close_edge_window, find_edge_exe,
     hide_edge_window, is_owned_by_edge, is_valid_window, is_window_above, is_window_showing,
     measure_frame_insets, move_panel_pair_fast, position_edge_window, prepare_panel_window,
-    read_edge_visible_rect, refresh_edge_window, resize_edge_no_zorder, set_edge_topmost,
-    show_edge_notopmost, spawn_and_find_app_window, wait_vsync, FrameInsets,
+    read_edge_visible_rect, refresh_edge_window, resize_edge_no_zorder,
+    restore_foreground_if_owned, set_edge_topmost, show_edge_notopmost, spawn_and_find_app_window,
+    wait_vsync, FrameInsets,
 };
 use monitor::{
     compute_geometry, ease_out_cubic, is_fullscreen_active, is_in_hot_zone, is_in_panel_area,
@@ -834,6 +835,9 @@ impl AppState {
                     }
                     return;
                 }
+                if is_preload && raw != 0 && prev_foreground != 0 {
+                    restore_foreground_if_owned(raw as HWND, prev_foreground as HWND);
+                }
                 if let Ok(mut slot) = worker_result.lock() {
                     *slot = Some(raw);
                 }
@@ -940,15 +944,7 @@ impl AppState {
         match active.job.priority {
             SpawnPriority::Preload => {
                 if matches!(self.panel_state, PanelState::Hidden) {
-                    let fg = unsafe { GetForegroundWindow() };
-                    if !fg.is_null() && is_owned_by_edge(fg, hwnd) {
-                        let previous = active.prev_foreground as HWND;
-                        if !previous.is_null() && is_valid_window(previous) {
-                            unsafe {
-                                SetForegroundWindow(previous);
-                            }
-                        }
-                    }
+                    restore_foreground_if_owned(hwnd, active.prev_foreground as HWND);
                 }
             }
             SpawnPriority::Interactive {
