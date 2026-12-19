@@ -1,5 +1,9 @@
 # 更新日志 (Changelog)
 
+## v1.4.1
+- **修复单窗口 `ClipHost` 模式下 `Tab` / `Shift+Tab`、长按 `Tab` 切换器与 `Esc` 失效**：Edge 被 `SetParent` 嵌入 `ClipHost` 后，点击网页时 `GetForegroundWindow()` 返回的是深层子窗口 `Chrome_RenderWidgetHostHWND`（而非 `ClipHost`），其 `GW_OWNER` 为空。现在 `is_owned_by_edge` 与 `force_foreground_window` 同步校验 `GetAncestor(hwnd, GA_ROOT) == root_edge`，`Esc` 与动画交接处的焦点判定统一改用 `is_owned_by_edge`，一次性恢复短按 `Tab` / `Shift+Tab` 切站、长按 `Tab` 三列切换器、`Esc` 收起面板、失焦自动收起与置顶释放。
+- **避免网页内 `role="tab"` 干扰标签索引**：`find_edge_tabs` 优先筛选 `ClassName == "EdgeTab"` 的原生浏览器标签项，防止网页自身的标签控件混入 UIA 结果导致切错页。
+
 ## v1.4.0
 - **切换网址零弹窗（单窗口多标签 `ClipHost` 托管模式）**：新增 `[Behavior] WindowMode = tabs | app`（默认 `tabs`）。默认将全部配置站点托管到同一个 Edge 窗口的原生标签页中，并通过 `ClipHost`（`SetParent` + `WS_CHILD` 裁剪容器）按 `Chrome_RenderWidgetHostHWND` 实际边界自动裁剪掉顶部标签栏、地址栏、书签栏和左侧垂直标签栏（兼容展开/收起垂直标签与不同 DPI）。
 - **彻底解决切换网站弹出 Edge 窗口问题**：切换 `Muse` / `Gemini` / `ChatGPT` / `Deepseek` / `Telegram` / `LiteMonitor` / `Todoist` 等站点时不再创建或弹出任何新 Edge 窗口，所有页面保留完整 DOM、草稿、WebSocket、Edge 登录态与扩展；切站采用带代次丢弃的异步 UI Automation（`select_edge_tab_async`），避免 `SetParent` 跨进程死锁并在切换完成后自动聚焦输入框。
