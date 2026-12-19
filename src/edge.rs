@@ -633,7 +633,15 @@ impl ClipHost {
                 orig_style,
                 orig_ex_style,
             };
-            host.fit_child(vis_w, web_h, crop);
+            SetWindowPos(
+                edge_hwnd,
+                std::ptr::null_mut(),
+                -crop.left,
+                -crop.top,
+                vis_w.max(100) + crop.left + crop.right,
+                web_h.max(100) + crop.top + crop.bottom,
+                SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOZORDER,
+            );
             Some(host)
         }
     }
@@ -658,7 +666,7 @@ impl ClipHost {
                 -crop.top,
                 vis_w.max(100) + crop.left + crop.right,
                 web_h.max(100) + crop.top + crop.bottom,
-                SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOZORDER,
+                SWP_NOACTIVATE | SWP_NOZORDER,
             );
         }
     }

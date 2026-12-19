@@ -416,6 +416,7 @@ struct AppState {
     insets: Option<FrameInsets>,
     clip_host: Option<ClipHost>,
     tabs_crop: Option<FrameInsets>,
+    tabs_fit_key: Option<(isize, i32, i32, FrameInsets)>,
     tabs_active_tab: Option<usize>,
     active_site: usize,
     pinned: bool,
@@ -473,6 +474,7 @@ impl AppState {
             insets: None,
             clip_host: None,
             tabs_crop: None,
+            tabs_fit_key: None,
             tabs_active_tab: None,
             active_site: 0,
             pinned: false,
@@ -623,6 +625,7 @@ impl AppState {
             ch.detach_and_close();
         }
         self.tabs_crop = None;
+        self.tabs_fit_key = None;
         self.tabs_active_tab = None;
     }
 
@@ -642,8 +645,12 @@ impl AppState {
             }
         }
         let crop = self.current_tabs_crop();
-        if let Some(ch) = &self.clip_host {
-            ch.fit_child(self.geom.vis_w, self.geom.web_h, crop);
+        let key = (child as isize, self.geom.vis_w, self.geom.web_h, crop);
+        if self.tabs_fit_key != Some(key) {
+            if let Some(ch) = &self.clip_host {
+                ch.fit_child(self.geom.vis_w, self.geom.web_h, crop);
+                self.tabs_fit_key = Some(key);
+            }
         }
     }
 
@@ -651,7 +658,7 @@ impl AppState {
         if !self.is_tabs_mode() {
             return;
         }
-        let Some(child) = self.clip_host.as_ref().map(|c| c.child()) else {
+        let Some((host, child)) = self.clip_host.as_ref().map(|c| (c.hwnd(), c.child())) else {
             return;
         };
         if !is_valid_window(child) {
@@ -662,15 +669,24 @@ impl AppState {
             .get(site_idx)
             .copied()
             .unwrap_or(site_idx);
-        if self.tabs_active_tab != Some(tab_idx) {
-            self.tabs_active_tab = Some(tab_idx);
-            let _ = focus::select_edge_tab_async(
-                child,
-                tab_idx,
-                self.controller_hwnd,
-                WM_APP_TAB_SELECTED,
-            );
+        if self.tabs_active_tab == Some(tab_idx) {
+            return;
         }
+        self.tabs_active_tab = Some(tab_idx);
+        // Fast path: when keyboard focus is already inside Edge's child window,
+        // Ctrl+1..8 switches tabs instantly without touching Edge's vertical tab strip.
+        if tab_idx < 8 && is_window_showing(host) {
+            let fg = unsafe { GetForegroundWindow() };
+            if !fg.is_null() && fg != host && is_owned_by_edge(fg, host) {
+                focus::send_ctrl_digit_to_edge(tab_idx);
+                if self.cfg.auto_focus_on_show {
+                    focus::focus_webpage_input_async(host, self.mon.top + self.geom.tab_bar_h);
+                }
+                return;
+            }
+        }
+        let _ =
+            focus::select_edge_tab_async(child, tab_idx, self.controller_hwnd, WM_APP_TAB_SELECTED);
     }
 
     fn managed_hwnds(&self) -> Vec<HWND> {
@@ -1090,6 +1106,8 @@ impl AppState {
                 measured_crop,
             ) {
                 let host_hwnd = ch.hwnd();
+                self.tabs_fit_key =
+                    Some((ch.child() as isize, egeom.vis_w, egeom.web_h, measured_crop));
                 self.clip_host = Some(ch);
                 self.edge_tab_indices = (0..self.cfg.sites.len()).collect();
                 self.tabs_active_tab = Some(0);

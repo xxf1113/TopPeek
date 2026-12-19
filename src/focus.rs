@@ -9,8 +9,8 @@ use windows::Win32::System::Com::{
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationSelectionItemPattern,
     IUIAutomationValuePattern, TreeScope_Descendants, UIA_ControlTypePropertyId,
-    UIA_EditControlTypeId, UIA_IsKeyboardFocusablePropertyId, UIA_SelectionItemPatternId,
-    UIA_TabItemControlTypeId, UIA_ValuePatternId,
+    UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_IsKeyboardFocusablePropertyId,
+    UIA_SelectionItemPatternId, UIA_TabItemControlTypeId, UIA_ValuePatternId,
 };
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
@@ -201,6 +201,22 @@ fn focus_webpage_input_sync(raw_hwnd: isize, visible_top_y: i32) -> windows::cor
 
 static TAB_SELECT_SEQ: AtomicU64 = AtomicU64::new(0);
 
+/// Switch tabs inside a focused Edge window using native `Ctrl+1..8`.
+/// Avoids touching/focusing Edge's vertical tab strip via UI Automation.
+pub fn send_ctrl_digit_to_edge(tab_index: usize) -> bool {
+    if tab_index >= 8 {
+        return false;
+    }
+    let vk = (b'1' + tab_index as u8) as u16;
+    send_key_inputs(&[
+        kbd_input(VK_CONTROL, 0),
+        kbd_input(vk, 0),
+        kbd_input(vk, KEYEVENTF_KEYUP),
+        kbd_input(VK_CONTROL, KEYEVENTF_KEYUP),
+    ]);
+    true
+}
+
 /// Asynchronously select the N-th tab inside a reparented `WS_CHILD` Edge window so the
 /// controller UI thread never blocks on cross-process UIA calls (avoids `SetParent` deadlocks).
 /// Skips stale requests when rapid switches happen back-to-back, and posts `done_msg` with
@@ -294,6 +310,20 @@ fn select_edge_tab_inner(raw_hwnd: isize, tab_index: usize) -> windows::core::Re
         unsafe { item.GetCurrentPatternAs(UIA_SelectionItemPatternId)? };
     unsafe {
         pat.Select()?;
+    }
+    // Move focus off the EdgeTab item onto the web document so Edge's collapsed
+    // vertical tab strip does not stay expanded over the page.
+    if let Ok(doc_cond) = unsafe {
+        uia.CreatePropertyCondition(
+            UIA_ControlTypePropertyId,
+            &VARIANT::from(UIA_DocumentControlTypeId.0),
+        )
+    } {
+        if let Ok(doc) = unsafe { root.FindFirst(TreeScope_Descendants, &doc_cond) } {
+            unsafe {
+                let _ = doc.SetFocus();
+            }
+        }
     }
     Ok(true)
 }
