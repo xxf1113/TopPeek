@@ -1,5 +1,11 @@
 # 更新日志 (Changelog)
 
+## v1.4.0
+- **切换网址零弹窗（单窗口多标签 `ClipHost` 托管模式）**：新增 `[Behavior] WindowMode = tabs | app`（默认 `tabs`）。默认将全部配置站点托管到同一个 Edge 窗口的原生标签页中，并通过 `ClipHost`（`SetParent` + `WS_CHILD` 裁剪容器）按 `Chrome_RenderWidgetHostHWND` 实际边界自动裁剪掉顶部标签栏、地址栏、书签栏和左侧垂直标签栏（兼容展开/收起垂直标签与不同 DPI）。
+- **彻底解决切换网站弹出 Edge 窗口问题**：切换 `Muse` / `Gemini` / `ChatGPT` / `Deepseek` / `Telegram` / `LiteMonitor` / `Todoist` 等站点时不再创建或弹出任何新 Edge 窗口，所有页面保留完整 DOM、草稿、WebSocket、Edge 登录态与扩展；切站采用带代次丢弃的异步 UI Automation（`select_edge_tab_async`），避免 `SetParent` 跨进程死锁并在切换完成后自动聚焦输入框。
+- **原生 Win11 卡片外框**：`ClipHost` 容器直接应用 `DWMWCP_ROUND` 与 `DWMWA_BORDER_COLOR`（浅/深主题自动切换），与顶栏 0 像素齐平且无任何左侧/底部溢色边框。
+- **站点管理联动**：单窗口模式下拖动重排仅调整映射零重载；右键新增/编辑/删除站点直接在托管窗口内操作（`Ctrl+T` / 地址栏导航 / `Ctrl+W`），失败时自动回退重建；退出时先安全 `SetParent(null)` 还原再关闭窗口。如需旧版每站点独立窗口模式，可在 `config.ini` 中设置 `WindowMode=app`。
+
 ## v1.3.11
 - **修复启动时连续弹出站点窗口与抢焦点**：Microsoft Edge 在已有浏览器进程（含后台启动增强）时，会忽略 `--window-position`、`--window-size`、`--start-minimized` 和 `STARTUPINFO.wShowWindow`，导致 `v1.3.7` 默认开启 `PreloadAllSites=1` 后，启动时依次在屏幕上弹出全部站点窗口并多次抢占前台。现在将 `PreloadAllSites` 默认值改为 `0`（仅按 `PreloadDefaultSite` 预热首站，恢复 `v1.3.6` 前的启动行为），设置弹窗复选框同步提示开启后会闪窗且占内存。
 - **隐藏后立即归还前台焦点**：新增 `restore_foreground_if_owned` 辅助函数，工作线程捕获并 `SW_HIDE` 新窗口后立即检查并归还前台焦点，不再等待主线程 `prepare_panel_window` 的多次跨进程调用；同时防止将焦点错误“归还”给隐藏的 Edge 自身。
