@@ -658,7 +658,7 @@ impl AppState {
         if !self.is_tabs_mode() {
             return;
         }
-        let Some((host, child)) = self.clip_host.as_ref().map(|c| (c.hwnd(), c.child())) else {
+        let Some(child) = self.clip_host.as_ref().map(|c| c.child()) else {
             return;
         };
         if !is_valid_window(child) {
@@ -673,18 +673,6 @@ impl AppState {
             return;
         }
         self.tabs_active_tab = Some(tab_idx);
-        // Fast path: when keyboard focus is already inside Edge's child window,
-        // Ctrl+1..8 switches tabs instantly without touching Edge's vertical tab strip.
-        if tab_idx < 8 && is_window_showing(host) {
-            let fg = unsafe { GetForegroundWindow() };
-            if !fg.is_null() && fg != host && is_owned_by_edge(fg, host) {
-                focus::send_ctrl_digit_to_edge(tab_idx);
-                if self.cfg.auto_focus_on_show {
-                    focus::focus_webpage_input_async(host, self.mon.top + self.geom.tab_bar_h);
-                }
-                return;
-            }
-        }
         let _ =
             focus::select_edge_tab_async(child, tab_idx, self.controller_hwnd, WM_APP_TAB_SELECTED);
     }

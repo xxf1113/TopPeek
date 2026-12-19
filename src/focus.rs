@@ -12,14 +12,15 @@ use windows::Win32::UI::Accessibility::{
     UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_IsKeyboardFocusablePropertyId,
     UIA_SelectionItemPatternId, UIA_TabItemControlTypeId, UIA_ValuePatternId,
 };
-use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
 use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_CONTROL, VK_RETURN,
+    SendInput, SetFocus, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_CONTROL,
+    VK_RETURN,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetAncestor, GetForegroundWindow, GetWindowThreadProcessId, IsWindow, PostMessageW,
-    SetForegroundWindow, GA_ROOT,
+    EnumChildWindows, GetAncestor, GetClassNameW, GetForegroundWindow, GetWindowThreadProcessId,
+    IsWindow, IsWindowVisible, PostMessageW, SetForegroundWindow, GA_ROOT,
 };
 
 struct ComGuard {
@@ -201,22 +202,6 @@ fn focus_webpage_input_sync(raw_hwnd: isize, visible_top_y: i32) -> windows::cor
 
 static TAB_SELECT_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// Switch tabs inside a focused Edge window using native `Ctrl+1..8`.
-/// Avoids touching/focusing Edge's vertical tab strip via UI Automation.
-pub fn send_ctrl_digit_to_edge(tab_index: usize) -> bool {
-    if tab_index >= 8 {
-        return false;
-    }
-    let vk = (b'1' + tab_index as u8) as u16;
-    send_key_inputs(&[
-        kbd_input(VK_CONTROL, 0),
-        kbd_input(vk, 0),
-        kbd_input(vk, KEYEVENTF_KEYUP),
-        kbd_input(VK_CONTROL, KEYEVENTF_KEYUP),
-    ]);
-    true
-}
-
 /// Asynchronously select the N-th tab inside a reparented `WS_CHILD` Edge window so the
 /// controller UI thread never blocks on cross-process UIA calls (avoids `SetParent` deadlocks).
 /// Skips stale requests when rapid switches happen back-to-back, and posts `done_msg` with
@@ -311,21 +296,70 @@ fn select_edge_tab_inner(raw_hwnd: isize, tab_index: usize) -> windows::core::Re
     unsafe {
         pat.Select()?;
     }
-    // Move focus off the EdgeTab item onto the web document so Edge's collapsed
-    // vertical tab strip does not stay expanded over the page.
-    if let Ok(doc_cond) = unsafe {
-        uia.CreatePropertyCondition(
-            UIA_ControlTypePropertyId,
-            &VARIANT::from(UIA_DocumentControlTypeId.0),
-        )
-    } {
-        if let Ok(doc) = unsafe { root.FindFirst(TreeScope_Descendants, &doc_cond) } {
-            unsafe {
-                let _ = doc.SetFocus();
+    // Wait briefly for the newly selected tab's Chrome_RenderWidgetHostHWND to become
+    // visible, then focus it directly so Edge's collapsed vertical tab strip never stays
+    // expanded over the left side of the webpage.
+    thread::sleep(Duration::from_millis(40));
+    if !focus_visible_render_widget(raw_hwnd as HWND) {
+        if let Ok(doc_cond) = unsafe {
+            uia.CreatePropertyCondition(
+                UIA_ControlTypePropertyId,
+                &VARIANT::from(UIA_DocumentControlTypeId.0),
+            )
+        } {
+            if let Ok(doc) = unsafe { root.FindFirst(TreeScope_Descendants, &doc_cond) } {
+                unsafe {
+                    let _ = doc.SetFocus();
+                }
             }
         }
     }
     Ok(true)
+}
+
+unsafe extern "system" fn find_visible_rwh_proc(child: HWND, lparam: LPARAM) -> BOOL {
+    let out = &mut *(lparam as *mut isize);
+    let mut class_buf = [0u16; 64];
+    let len = GetClassNameW(child, class_buf.as_mut_ptr(), class_buf.len() as i32);
+    if len <= 0 {
+        return 1;
+    }
+    let class_name = String::from_utf16_lossy(&class_buf[..len as usize]);
+    if class_name == "Chrome_RenderWidgetHostHWND" && IsWindowVisible(child) != 0 {
+        *out = child as isize;
+        return 0;
+    }
+    1
+}
+
+fn focus_visible_render_widget(edge_hwnd: HWND) -> bool {
+    if edge_hwnd.is_null() {
+        return false;
+    }
+    let mut rwh_raw: isize = 0;
+    unsafe {
+        EnumChildWindows(
+            edge_hwnd,
+            Some(find_visible_rwh_proc),
+            &mut rwh_raw as *mut isize as LPARAM,
+        );
+    }
+    if rwh_raw == 0 {
+        return false;
+    }
+    let rwh = rwh_raw as HWND;
+    unsafe {
+        let cur_tid = GetCurrentThreadId();
+        let target_tid = GetWindowThreadProcessId(rwh, std::ptr::null_mut());
+        let attached = target_tid != 0
+            && target_tid != cur_tid
+            && AttachThreadInput(cur_tid, target_tid, 1) != 0;
+        let _ = SetFocus(rwh);
+        if attached {
+            AttachThreadInput(cur_tid, target_tid, 0);
+        }
+    }
+    true
 }
 
 pub fn count_edge_tabs(edge_hwnd: HWND) -> Option<usize> {
