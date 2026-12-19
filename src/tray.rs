@@ -2,18 +2,15 @@ use crate::config::{format_pct_value, Config, HorizontalPos, Theme};
 use crate::tabbar::to_wide;
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{HWND, POINT};
-use windows_sys::Win32::Graphics::Gdi::{
-    CreateBitmap, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, BITMAPINFO,
-    BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
-};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos,
-    PostMessageW, SetForegroundWindow, TrackPopupMenu, HICON, HMENU, ICONINFO, MF_CHECKED,
-    MF_POPUP, MF_SEPARATOR, MF_STRING, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON, WM_APP,
-    WM_NULL,
+    AppendMenuW, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos, GetSystemMetrics,
+    LoadImageW, PostMessageW, SetForegroundWindow, TrackPopupMenu, HICON, HMENU, IMAGE_ICON,
+    LR_DEFAULTCOLOR, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING, SM_CXSMICON, SM_CYSMICON,
+    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON, WM_APP, WM_NULL,
 };
 
 pub const WM_APP_TRAY: u32 = WM_APP + 1;
@@ -259,95 +256,22 @@ impl Drop for TrayIcon {
 }
 
 fn create_tray_hicon() -> Option<HICON> {
-    const SIZE: i32 = 32;
     unsafe {
-        let mut bmi: BITMAPINFO = std::mem::zeroed();
-        bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
-        bmi.bmiHeader.biWidth = SIZE;
-        bmi.bmiHeader.biHeight = -SIZE;
-        bmi.bmiHeader.biPlanes = 1;
-        bmi.bmiHeader.biBitCount = 32;
-        bmi.bmiHeader.biCompression = BI_RGB;
-
-        let hdc = CreateCompatibleDC(null_mut());
-        if hdc.is_null() {
-            return None;
-        }
-
-        let mut bits_ptr: *mut core::ffi::c_void = null_mut();
-        let color_bmp = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &mut bits_ptr, null_mut(), 0);
-        DeleteDC(hdc);
-
-        if color_bmp.is_null() || bits_ptr.is_null() {
-            if !color_bmp.is_null() {
-                DeleteObject(color_bmp);
-            }
-            return None;
-        }
-
-        let pixels = std::slice::from_raw_parts_mut(bits_ptr as *mut u32, (SIZE * SIZE) as usize);
-        for y in 0..SIZE {
-            for x in 0..SIZE {
-                let idx = (y * SIZE + x) as usize;
-                let dx = (x as f32 - 15.5).abs();
-                let dy = (y as f32 - 15.5).abs();
-                let inside = rounded_box_alpha(dx, dy, 14.0, 6.0);
-
-                if inside <= 0.0 {
-                    pixels[idx] = 0;
-                    continue;
-                }
-
-                // Deep blue gradient background
-                let t = y as f32 / (SIZE - 1) as f32;
-                let mut r = (37.0 * (1.0 - t) + 29.0 * t) as u8;
-                let mut g = (99.0 * (1.0 - t) + 78.0 * t) as u8;
-                let mut b = (235.0 * (1.0 - t) + 216.0 * t) as u8;
-
-                // Top hover bar glyph + down-panel accent
-                let is_top_bar = (6..=9).contains(&y) && (7..=24).contains(&x);
-                let is_panel_frame = ((12..=24).contains(&y) && (x == 8 || x == 23))
-                    || (y == 24 && (8..=23).contains(&x));
-                let is_chevron = ((y - 16).abs() <= 2 && (x - 16).abs() == (18 - y))
-                    || (y == 19 && (x == 15 || x == 16));
-
-                if is_top_bar || is_panel_frame || is_chevron {
-                    r = 248;
-                    g = 250;
-                    b = 252;
-                }
-
-                let a = (inside * 255.0).round().clamp(0.0, 255.0) as u32;
-                pixels[idx] = (a << 24) | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32);
-            }
-        }
-
-        let mask_bmp = CreateBitmap(SIZE, SIZE, 1, 1, null_mut());
-        let ii = ICONINFO {
-            fIcon: 1,
-            xHotspot: 0,
-            yHotspot: 0,
-            hbmMask: mask_bmp,
-            hbmColor: color_bmp,
-        };
-        let hicon = CreateIconIndirect(&ii);
-
-        DeleteObject(color_bmp);
-        if !mask_bmp.is_null() {
-            DeleteObject(mask_bmp);
-        }
-
-        if hicon.is_null() {
+        // Reuse icon resource id 1 embedded from assets/app.ico (see build.rs) so
+        // the notification area shows the same artwork as Explorer and Task Manager.
+        let icon = LoadImageW(
+            GetModuleHandleW(null_mut()),
+            // MAKEINTRESOURCEW(1): ordinal resource id 1.
+            std::ptr::without_provenance::<u16>(1),
+            IMAGE_ICON,
+            GetSystemMetrics(SM_CXSMICON),
+            GetSystemMetrics(SM_CYSMICON),
+            LR_DEFAULTCOLOR,
+        );
+        if icon.is_null() {
             None
         } else {
-            Some(hicon)
+            Some(icon)
         }
     }
-}
-
-fn rounded_box_alpha(abs_x: f32, abs_y: f32, half_extent: f32, radius: f32) -> f32 {
-    let qx = (abs_x - (half_extent - radius)).max(0.0);
-    let qy = (abs_y - (half_extent - radius)).max(0.0);
-    let dist = (qx * qx + qy * qy).sqrt() - radius;
-    (0.5 - dist).clamp(0.0, 1.0)
 }

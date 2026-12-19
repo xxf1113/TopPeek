@@ -1,12 +1,23 @@
 """Generate ``assets/app.ico`` (the TopPeek executable icon).
 
-The artwork deliberately reuses the tray icon's language from ``src/tray.rs``:
-a deep-blue rounded square (same vertical gradient) carrying a white top-hover
-bar, a white panel card and a downward chevron ("the panel peeks down").
+The artwork follows the reference design supplied for v1.3.5: a near-black
+line drawing on a white rounded tile — a top-hover bar resting on a panel card
+with a downward chevron and a soft grey drop shadow behind the card.
 
-Every size is drawn from the same normalised geometry on an 8x supersampled
-canvas and downsampled with Lanczos, so small frames stay crisp instead of
-being resampled from the 256 px master.
+All proportions were measured from the 2048 px reference image and are expressed
+as fractions of the tile's outer size (1228 px there):
+
+========================  ==================
+outer tile stroke         0.0309, radius 0.244
+top bar                   x 0.151..0.849, y 0.187..0.332, radius 0.052, stroke 0.0326
+panel card                x 0.224..0.776, y 0.261..0.790, radius 0.068, stroke 0.0326
+drop shadow               panel card shifted (+0.036, +0.040), #D6D6D8
+chevron                   caps (0.383, 0.480) / (0.617, 0.480), apex (0.5, 0.603), stroke 0.0277
+========================  ==================
+
+Each size is rendered from the same normalised geometry on an 8x supersampled
+canvas and downsampled with Lanczos. Frames below 32 px get thicker strokes (and
+no shadow) so the line art survives downsampling to 16 px.
 
 Usage (only needed when the artwork changes; the ICO is checked in)::
 
@@ -26,9 +37,9 @@ from PIL import Image, ImageDraw
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_OUT = ROOT / "assets" / "app.ico"
 
-GRADIENT_TOP = (37, 99, 235)  # #2563EB, matches create_tray_hicon()
-GRADIENT_BOTTOM = (29, 78, 216)  # #1D4ED8
-GLYPH = (248, 250, 252)  # #F8FAFC
+INK = (26, 26, 26)  # #1A1A1A, measured median of the reference strokes
+PAPER = (255, 255, 255)
+SHADOW = (214, 214, 216)  # #D6D6D8
 
 SIZES = [16, 20, 24, 32, 40, 48, 64, 128, 256]
 # Frames up to this size are stored as 32-bit DIBs (best compatibility with
@@ -36,55 +47,121 @@ SIZES = [16, 20, 24, 32, 40, 48, 64, 128, 256]
 DIB_MAX = 64
 SUPERSAMPLE = 8
 
-
-def _gradient(side: int) -> Image.Image:
-    column = Image.new("RGB", (1, side))
-    for y in range(side):
-        t = y / (side - 1)
-        column.putpixel(
-            (0, y),
-            tuple(round(a + (b - a) * t) for a, b in zip(GRADIENT_TOP, GRADIENT_BOTTOM)),
-        )
-    return column.resize((side, side), Image.NEAREST)
+# Normalised reference geometry.
+TILE_RADIUS = 0.2443
+TILE_STROKE = 0.03094
+BAR_RECT = (0.15065, 0.18730, 0.84935, 0.33225)
+BAR_RADIUS = 0.05212
+PANEL_RECT = (0.22394, 0.26059, 0.77606, 0.78257)
+PANEL_RADIUS = 0.06759
+CARD_STROKE = 0.03257
+SHADOW_OFFSET = (0.03583, 0.03990)
+CHEVRON_LEFT = (0.38314, 0.48046)
+CHEVRON_APEX = (0.5, 0.60261)
+CHEVRON_RIGHT = (0.61686, 0.48046)
+CHEVRON_STROKE = 0.02769
 
 
 def render(size: int) -> Image.Image:
     """Render one icon frame at ``size`` px, RGBA."""
     s = size * SUPERSAMPLE
+    small = size < 32
 
-    def rect(x0: float, y0: float, x1: float, y1: float) -> list[int]:
-        return [round(x0 * s), round(y0 * s), round(x1 * s), round(y1 * s)]
+    # Small frames are pixel-hinted on the target grid: edges and strokes snap
+    # to whole pixels before supersampling, so 1 px outlines land on pixel
+    # boundaries instead of smearing across two grey ones. The shadow is dropped
+    # and the outlined bar becomes a solid ink pill, because a 1 px stroke cannot
+    # describe a 2 px tall capsule.
+    def box(rect: tuple[float, float, float, float], dx: float = 0.0, dy: float = 0.0) -> list[float]:
+        if small:
+            x0 = round((rect[0] + dx) * size)
+            y0 = round((rect[1] + dy) * size)
+            x1 = round((rect[2] + dx) * size)
+            y1 = round((rect[3] + dy) * size)
+            return [x0 * SUPERSAMPLE, y0 * SUPERSAMPLE, x1 * SUPERSAMPLE - 1, y1 * SUPERSAMPLE - 1]
+        x0, y0, x1, y1 = rect
+        return [(x0 + dx) * s, (y0 + dy) * s, (x1 + dx) * s - 1, (y1 + dy) * s - 1]
 
-    # Opaque rounded square; anti-aliasing comes from the supersampled edge.
-    alpha = Image.new("L", (s, s), 0)
-    ImageDraw.Draw(alpha).rounded_rectangle([0, 0, s - 1, s - 1], radius=0.225 * s, fill=255)
+    def radius(normalised: float) -> float:
+        if small:
+            return round(normalised * size) * SUPERSAMPLE
+        return normalised * s
 
-    # Glyph mask: white where the foreground shapes are drawn.
-    glyph = Image.new("L", (s, s), 0)
-    draw = ImageDraw.Draw(glyph)
-    draw.rounded_rectangle(rect(0.205, 0.165, 0.795, 0.315), radius=0.075 * s, fill=255)
-    draw.rounded_rectangle(rect(0.205, 0.395, 0.795, 0.845), radius=0.095 * s, fill=255)
+    # Opaque RGB canvas; transparency comes from a separate rounded-tile mask so
+    # Lanczos resampling never blends colour with undefined transparent pixels.
+    # Pixels outside the tile are painted with INK as well: the tile's outermost
+    # colour is its black outline, so partially transparent edge pixels must
+    # resample ink-against-ink instead of ink-against-white (which would leave a
+    # grey halo around the tile).
+    rgb = Image.new("RGB", (s, s), INK)
+    draw = ImageDraw.Draw(rgb)
 
-    # Knock a downward chevron out of the card. Frames below 32 px get a
-    # wider, heavier chevron; at the regular weight it dissolves into mush
-    # after downsampling to 16 px.
-    if size < 32:
-        half_width, top_y, apex_y, stroke = 0.125, 0.545, 0.66, max(0.09, 1.6 / size)
+    draw.rounded_rectangle(
+        [0, 0, s - 1, s - 1],
+        radius=radius(TILE_RADIUS),
+        fill=PAPER,
+        outline=INK,
+        width=SUPERSAMPLE if small else round(TILE_STROKE * s),
+    )
+
+    if small:
+        panel = (0.185, 0.318, 0.815, 0.790)
+        draw.rounded_rectangle(box(panel), radius=radius(0.082), fill=PAPER, outline=INK, width=SUPERSAMPLE)
+        panel_left = round(panel[0] * size)
+        panel_right = round(panel[2] * size)
+        bar_top = round((0.262 - 0.058) * size)
+        bar_bottom = round((0.262 + 0.058) * size)
+        draw.rounded_rectangle(
+            [
+                (panel_left - 1) * SUPERSAMPLE,
+                bar_top * SUPERSAMPLE,
+                (panel_right + 1) * SUPERSAMPLE - 1,
+                bar_bottom * SUPERSAMPLE - 1,
+            ],
+            radius=((bar_bottom - bar_top + 1) * SUPERSAMPLE) // 2,
+            fill=INK,
+        )
+        chevron_width = max(1.2, CHEVRON_STROKE * size) * SUPERSAMPLE
+        left = (round(CHEVRON_LEFT[0] * size) * SUPERSAMPLE, round(CHEVRON_LEFT[1] * size) * SUPERSAMPLE)
+        apex = (round(CHEVRON_APEX[0] * size) * SUPERSAMPLE, round(CHEVRON_APEX[1] * size) * SUPERSAMPLE)
+        right = (round(CHEVRON_RIGHT[0] * size) * SUPERSAMPLE, round(CHEVRON_RIGHT[1] * size) * SUPERSAMPLE)
     else:
-        half_width, top_y, apex_y, stroke = 0.102, 0.548, 0.652, 0.075
-    stroke *= s
-    p1 = ((0.5 - half_width) * s, top_y * s)
-    apex = (0.5 * s, apex_y * s)
-    p3 = ((0.5 + half_width) * s, top_y * s)
-    draw.line([p1, apex, p3], fill=0, width=round(stroke), joint="curve")
-    for cx, cy in (p1, p3):
-        r = stroke / 2
-        draw.ellipse([cx - r, cy - r, cx + r, cy + r], fill=0)
+        draw.rounded_rectangle(
+            box(PANEL_RECT, *SHADOW_OFFSET),
+            radius=radius(PANEL_RADIUS),
+            fill=SHADOW,
+        )
+        card_width = round(CARD_STROKE * s)
+        draw.rounded_rectangle(
+            box(PANEL_RECT),
+            radius=radius(PANEL_RADIUS),
+            fill=PAPER,
+            outline=INK,
+            width=card_width,
+        )
+        draw.rounded_rectangle(
+            box(BAR_RECT),
+            radius=radius(BAR_RADIUS),
+            fill=PAPER,
+            outline=INK,
+            width=card_width,
+        )
+        chevron_width = CHEVRON_STROKE * s
+        left = (CHEVRON_LEFT[0] * s, CHEVRON_LEFT[1] * s)
+        apex = (CHEVRON_APEX[0] * s, CHEVRON_APEX[1] * s)
+        right = (CHEVRON_RIGHT[0] * s, CHEVRON_RIGHT[1] * s)
 
-    rgb = Image.composite(Image.new("RGB", (s, s), GLYPH), _gradient(s), glyph)
-    frame = rgb.convert("RGBA")
-    frame.putalpha(alpha)
-    return frame.resize((size, size), Image.LANCZOS)
+    draw.line([left, apex, right], fill=INK, width=round(chevron_width), joint="curve")
+    for cx, cy in (left, right):
+        dot = chevron_width / 2
+        draw.ellipse([cx - dot, cy - dot, cx + dot, cy + dot], fill=INK)
+
+    alpha = Image.new("L", (s, s), 0)
+    ImageDraw.Draw(alpha).rounded_rectangle([0, 0, s - 1, s - 1], radius=radius(TILE_RADIUS), fill=255)
+
+    frame = rgb.resize((size, size), Image.LANCZOS).convert("RGBA")
+    frame.putalpha(alpha.resize((size, size), Image.LANCZOS))
+    return frame
 
 
 def _dib_frame(img: Image.Image) -> bytes:
