@@ -1,6 +1,6 @@
 # TopPeek 项目交接文档
 
-> 基线：`v1.3.6`（标签 `v1.3.6`），新增顶栏/托盘设置入口与全局热键录制弹窗（见 8.6）
+> 基线：`v1.3.7`（标签 `v1.3.7`），新增后台串行预加载全部站点、交互插队与代次清理（见 8.7）
 >
 > 整理日期：2026-12-19
 >
@@ -12,7 +12,7 @@
 
 TopPeek 是一个贴靠屏幕顶部的 Edge 站点面板。鼠标移入顶部热区后，程序把托管的 Edge `--app` 窗口以动画方式带到屏幕中央；鼠标移出、前台切换到其他应用或进入全屏时，面板会自动收回。项目保留 Edge 登录态，同时用独立窗口提供站点切换、刷新、固定、调宽、拖放和主题等功能。
 
-当前最新发布为 `v1.3.6`：新增顶栏齿轮设置按钮与托盘「设置...」入口，可录制、检测冲突并即时生效全局显隐热键（见 8.6）。`v1.3.5` 则在 `v1.3.4` 基础上把应用图标改为用户提供的黑白线稿风（白底圆角方块、墨色顶条与面板卡片、浅灰投影），并让托盘图标直接复用 EXE 内嵌图标资源。`v1.3.4` 则在 `v1.3.3` 基础上把可执行文件更名为 `TopPeek.exe`、内嵌图标与版本信息，并把仓库内 `config.ini` 调优为个人常用布局（高度 `76%`、宽度 `56%`、居中、热区 `22–78%`、七个站点、`ToggleHotkey` 留空）。最后一处只改仓库里跟踪的本地配置示例，`src/config.rs` 内嵌的新用户默认值仍是 `72% / 55% / Ctrl+Alt+Space / Muse、ChatGPT、Gemini`。各版本的 CI 资产大小与校验值以对应发布页的 `SHA256SUMS.txt` 为准。
+当前最新发布为 `v1.3.7`：启动后由后台串行队列静默预加载所有站点（屏外创建、300ms 错峰），用户呼出或切站时高优先级插队/升级，站点增删重排重载用代次号丢弃过期窗口（见 8.7）。`v1.3.6` 新增顶栏齿轮设置按钮与托盘「设置...」入口，可录制、检测冲突并即时生效全局显隐热键（见 8.6）。`v1.3.5` 则在 `v1.3.4` 基础上把应用图标改为用户提供的黑白线稿风（白底圆角方块、墨色顶条与面板卡片、浅灰投影），并让托盘图标直接复用 EXE 内嵌图标资源。`v1.3.4` 则在 `v1.3.3` 基础上把可执行文件更名为 `TopPeek.exe`、内嵌图标与版本信息，并把仓库内 `config.ini` 调优为个人常用布局（高度 `76%`、宽度 `56%`、居中、热区 `22–78%`、七个站点、`ToggleHotkey` 留空）。最后一处只改仓库里跟踪的本地配置示例，`src/config.rs` 内嵌的新用户默认值仍是 `72% / 55% / Ctrl+Alt+Space / Muse、ChatGPT、Gemini`。各版本的 CI 资产大小与校验值以对应发布页的 `SHA256SUMS.txt` 为准。
 
 上一公开基线（更名前）为 `v1.3.3`：
 
@@ -68,13 +68,13 @@ C:\Users\Administrator\Documents\Codex\2026-12-08\files-pasted-by-the-user-toppe
 
 | 文件 | 核心职责 | 修改时的关注点 |
 |---|---|---|
-| `src/main.rs` | 程序入口、单实例、消息循环、`AppState`、面板状态机、拖拽和调宽、键盘与前台钩子、托盘消息、站点生命周期 | 最主要的调度中心。改动常会同时影响焦点、动画、钩子和配置 |
+| `src/main.rs` | 程序入口、单实例、消息循环、`AppState`、面板状态机、拖拽和调宽、键盘与前台钩子、托盘消息、站点生命周期、后台启动队列与代次 | 最主要的调度中心。改动常会同时影响焦点、动画、钩子和配置 |
 | `src/config.rs` | INI 默认值、解析、裁剪、保注释写回、站点规范化、URL 名称推断、热键解析、旧默认迁移 | 保持字段兼容，写回不能破坏用户注释和未知配置 |
 | `src/tabbar.rs` | 顶栏窗口、GDI+ 分段胶囊、按钮矢量图标、标签重排、左右边缘调宽、拖动区和 Tooltip | 绘制、命中测试、鼠标捕获和控制器消息应一起检查 |
 | `src/tab_switcher.rs` | 长按 Tab 的三列站点切换器、自适应布局、方向键与鼠标选择、双缓冲、品牌图标匹配 | 布局、按键状态和销毁清理容易出回归 |
 | `src/hotzone_editor.rs` | 顶部触发区可视化编辑器、拖拽和划选、高度微调、预设 | 编辑器的几何值最终写入 `HotZone*` 配置 |
 | `src/animator.rs` | 屏幕快照、动画代理窗口、Pop/Slide/Reveal、真实窗口唤醒和快速反向动画 | 处理 GDI 资源、全透明层、唤醒阈值和窗口交接 |
-| `src/edge.rs` | Edge 探测、启动、窗口捕获、圆角边框、尺寸、Z 序、VSync、刷新和关闭 | Edge 启动参数、进程与窗口映射、窗口样式集中在这里 |
+| `src/edge.rs` | Edge 探测、启动、窗口捕获、圆角边框、尺寸、Z 序、VSync、刷新和关闭；可在线程内执行的 `spawn_and_find_app_window` 与屏外启动参数 | Edge 启动参数、进程与窗口映射、窗口样式集中在这里 |
 | `src/dialog.rs` | 原生站点新增和编辑弹窗、主题适配、键盘导航 | 弹窗属于模态输入阶段，会暂停自动聚焦和自动收起 |
 | `src/settings_dialog.rs` | 原生设置弹窗、自绘热键录制框、冲突探测回调、恢复默认/清除 | 录制态要直接路由键盘消息并吞掉 `WM_SYSCHAR`，否则 Alt 组合会被对话框管理器吃掉 |
 | `src/tray.rs` | 自绘托盘图标、系统托盘菜单、宽度和位置菜单 | 菜单命令应回到控制器统一处理 |
@@ -141,6 +141,7 @@ C:\Users\Administrator\Documents\Codex\2026-12-08\files-pasted-by-the-user-toppe
 | `TIMER_POLL` | 1 | 周期轮询定时器 |
 | `TIMER_PRELOAD` | 3 | 延迟预加载 |
 | `TIMER_TAB_HOLD` | 4 | 长按 Tab 超时 |
+| `TIMER_PRELOAD_NEXT` | 5 | 后台预加载相邻站点 300ms 错峰 |
 
 ### 6.2 钩子转发的消息
 
@@ -153,6 +154,7 @@ C:\Users\Administrator\Documents\Codex\2026-12-08\files-pasted-by-the-user-toppe
 | `WM_APP_TAB_HOLD_UP` | Tab 已释放 |
 | `WM_APP_SWITCHER_NAV` | 切换器内方向移动 |
 | `WM_APP_SWITCHER_CANCEL` | Esc 取消切换器 |
+| `WM_APP_SPAWN_DONE` | 后台启动线程完成，携带 request_id 与原始 HWND（`WM_APP + 35`，因 33 已被 `WM_APP_SWITCHER_NAV` 占用） |
 
 Hook 回调运行在输入链路的短临界区。它应只做必要的按键判定、原子状态更新和消息投递，不能在其中绘制窗口或执行长时间任务。
 
@@ -314,6 +316,19 @@ Tab 功能依赖键盘低级钩子和控制器定时器配合。钩子明确忽�
 - 键名映射用 `config::hotkey_from_vk`（与 `parse_hotkey` 互逆），合法性用 `is_valid_global_hotkey`：拒绝纯修饰键、裸字母/数字/Space、Alt+F4、Ctrl+Alt+Del、Win+L，允许带 Ctrl/Alt/Win 的组合和单独 F1–F12。
 - 打开前先 `UnregisterHotKey`，保存时用闭包 `RegisterHotKey` 试注册再立即注销来探测冲突；被占用时保留弹窗并红字提示，成功或清空后以保注释方式写回 `ToggleHotkey`（空串表示禁用）并重新注册。
 - 热键工具函数有单元测试覆盖往返解析与保留组合。合成键盘注入（`keybd_event`）的消息顺序不可靠，Alt 组合与冲突提示仍需真实键盘/真实占用场景验收。
+
+### 8.7 后台串行预加载、插队与代次
+
+`v1.3.7` 起站点窗口不再在 UI 线程同步创建，而是由后台串行队列预热：
+
+- `spawn_and_find_app_window` 在 `std::thread` 里拉起 Edge 并 diff 窗口句柄，只接受纯整数句柄，不碰 `AppState`。后台预热追加 `--window-position=-32000,-32000` 屏外创建，结果通过 `WM_APP_SPAWN_DONE`（携带 request_id 与原句柄）回主线程；主线程才 `prepare_panel_window`（隐藏 + `WS_EX_TOOLWINDOW`）并 `position_edge_window` 到顶部隐藏坐标。
+- `spawn_queue: VecDeque<SpawnJob>` 同一时刻只允许一个 `active_spawn`，保证 `snapshot_edge_windows` 前后 diff 唯一。对同一站点最多一个排队项：`Interactive` 请求插到队首并覆盖旧 `Preload`；若该站点正在 `active_spawn` 则直接把其优先级升级为 `Interactive`。`Preload` 依次排在队尾，相邻间隔由 `TIMER_PRELOAD_NEXT`（300ms）错峰。
+- `site_generation` 在新增、编辑 URL、删除、重排、重载配置时递增并清空旧队列（重排/增删后会为缺窗口的站点重新入队）。回调发现代次/URL 不匹配或正在退出时，直接 `close_edge_window` 新窗口，不存入槽位。拖拽重排中 `move_site_item` 每次移动都会递增代次，旧队列作废并重新入队。
+- 交互请求（呼出面板、切站、刷新/编辑/删除后的目标站点）先查槽位；未就绪就入队并返回，`handle_spawn_done` 调 `on_interactive_window_ready`：面板隐藏时重新走 `start_slide_in`，面板可见时由 `present_site_window` 接续代理动画或直接展示。等待期间 `poll` 通过 `has_pending_interactive` 保留面板，不会因活动槽位尚空而提前清理。
+- 后台预热完成时若面板处于 `Hidden` 且新 Edge 窗口抢走了前台，会用启动前的 `prev_foreground` 恢复用户窗口焦点。
+- `shutdown_cleanup` 置 `shutting_down`、清空队列、销毁 `TIMER_PRELOAD_NEXT`，对在途任务置取消标记并 `join` 工作线程（取消时发现的新窗口立即关闭，晚存结果也由主线程关闭），最后关闭所有已托管站点窗口。
+- 配置 `[Behavior] PreloadAllSites` 默认 `1`：预热全部站点；设为 `0` 时回退 `PreloadDefaultSite` 行为仅预热首站。设置弹窗的「启动时预加载所有站点」复选框保存后写回该项，关闭时仅丢弃尚未开始的队列任务，已在途的预热让其完成。
+- 单测覆盖 `app_window_args` 屏外参数、`PreloadAllSites` 解析，以及队列去重/插队/升级/代次过滤（`queue_spawn_job`、`pop_runnable_spawn`）。
 
 ## 9. 配置、站点与图标
 
