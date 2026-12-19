@@ -245,6 +245,12 @@ pub fn spawn_and_find_app_window(
                     continue;
                 }
             }
+            // Edge does not always honour --window-position when an existing browser
+            // process hosts the app window, so hide the instant we capture it; the
+            // controller thread does the rest of the preparation.
+            unsafe {
+                ShowWindow(hwnd, SW_HIDE);
+            }
             return Some(hwnd);
         }
     }
@@ -281,7 +287,11 @@ pub fn apply_edge_window_theme(hwnd: HWND, theme: Theme) {
 
 pub fn prepare_panel_window(hwnd: HWND, theme: Theme) {
     unsafe {
-        if IsIconic(hwnd) != 0 || IsZoomed(hwnd) != 0 {
+        // The spawn worker already hides the window; only a still-visible
+        // maximized/minimized window needs restoring before we hide it for good.
+        let was_visible = IsWindowVisible(hwnd) != 0;
+        ShowWindow(hwnd, SW_HIDE);
+        if was_visible && (IsIconic(hwnd) != 0 || IsZoomed(hwnd) != 0) {
             ShowWindow(hwnd, SW_RESTORE);
         }
 
