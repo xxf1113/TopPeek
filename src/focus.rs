@@ -18,7 +18,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_CONTROL, VK_RETURN,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowThreadProcessId, IsWindow, PostMessageW, SetForegroundWindow,
+    GetAncestor, GetForegroundWindow, GetWindowThreadProcessId, IsWindow, PostMessageW,
+    SetForegroundWindow, GA_ROOT,
 };
 
 struct ComGuard {
@@ -44,7 +45,7 @@ pub fn force_foreground_window(hwnd: HWND) -> bool {
             return false;
         }
         let fg = GetForegroundWindow();
-        if fg == hwnd {
+        if fg == hwnd || (!fg.is_null() && GetAncestor(fg, GA_ROOT) == hwnd) {
             return true;
         }
         let cur_tid = GetCurrentThreadId();
@@ -69,7 +70,8 @@ pub fn force_foreground_window(hwnd: HWND) -> bool {
         if attached_fg {
             AttachThreadInput(cur_tid, fg_tid, 0);
         }
-        GetForegroundWindow() == hwnd
+        let fg_after = GetForegroundWindow();
+        fg_after == hwnd || (!fg_after.is_null() && GetAncestor(fg_after, GA_ROOT) == hwnd)
     }
 }
 
@@ -243,14 +245,10 @@ pub fn select_edge_tab(edge_hwnd: HWND, tab_index: usize) -> bool {
     select_edge_tab_inner(edge_hwnd as isize, tab_index).unwrap_or(false)
 }
 
-fn select_edge_tab_inner(raw_hwnd: isize, tab_index: usize) -> windows::core::Result<bool> {
-    let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-    let _guard = ComGuard {
-        initialized: hr.is_ok(),
-    };
-    let uia: IUIAutomation =
-        unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)? };
-    let root = unsafe { uia.ElementFromHandle(WinHWND(raw_hwnd as *mut core::ffi::c_void))? };
+fn find_edge_tabs(
+    uia: &IUIAutomation,
+    root: &IUIAutomationElement,
+) -> windows::core::Result<Vec<IUIAutomationElement>> {
     let cond = unsafe {
         uia.CreatePropertyCondition(
             UIA_ControlTypePropertyId,
@@ -259,10 +257,39 @@ fn select_edge_tab_inner(raw_hwnd: isize, tab_index: usize) -> windows::core::Re
     };
     let arr = unsafe { root.FindAll(TreeScope_Descendants, &cond)? };
     let len = unsafe { arr.Length()? };
-    if len <= 0 || tab_index >= len as usize {
-        return Ok(false);
+    let mut edge_tabs = Vec::new();
+    let mut all_tabs = Vec::new();
+    for i in 0..len {
+        let Ok(el) = (unsafe { arr.GetElement(i) }) else {
+            continue;
+        };
+        let is_edge_tab = unsafe { el.CurrentClassName() }
+            .map(|c| c == "EdgeTab")
+            .unwrap_or(false);
+        if is_edge_tab {
+            edge_tabs.push(el.clone());
+        }
+        all_tabs.push(el);
     }
-    let item = unsafe { arr.GetElement(tab_index as i32)? };
+    if !edge_tabs.is_empty() {
+        Ok(edge_tabs)
+    } else {
+        Ok(all_tabs)
+    }
+}
+
+fn select_edge_tab_inner(raw_hwnd: isize, tab_index: usize) -> windows::core::Result<bool> {
+    let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let _guard = ComGuard {
+        initialized: hr.is_ok(),
+    };
+    let uia: IUIAutomation =
+        unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)? };
+    let root = unsafe { uia.ElementFromHandle(WinHWND(raw_hwnd as *mut core::ffi::c_void))? };
+    let tabs = find_edge_tabs(&uia, &root)?;
+    let Some(item) = tabs.get(tab_index) else {
+        return Ok(false);
+    };
     let pat: IUIAutomationSelectionItemPattern =
         unsafe { item.GetCurrentPatternAs(UIA_SelectionItemPatternId)? };
     unsafe {
@@ -286,15 +313,8 @@ fn count_edge_tabs_inner(raw_hwnd: isize) -> windows::core::Result<usize> {
     let uia: IUIAutomation =
         unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)? };
     let root = unsafe { uia.ElementFromHandle(WinHWND(raw_hwnd as *mut core::ffi::c_void))? };
-    let cond = unsafe {
-        uia.CreatePropertyCondition(
-            UIA_ControlTypePropertyId,
-            &VARIANT::from(UIA_TabItemControlTypeId.0),
-        )?
-    };
-    let arr = unsafe { root.FindAll(TreeScope_Descendants, &cond)? };
-    let len = unsafe { arr.Length()? };
-    Ok(len.max(0) as usize)
+    let tabs = find_edge_tabs(&uia, &root)?;
+    Ok(tabs.len())
 }
 
 fn send_key_inputs(inputs: &[INPUT]) {

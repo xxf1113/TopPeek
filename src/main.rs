@@ -245,7 +245,7 @@ unsafe extern "system" fn keyboard_hook_proc(
                             || (GetAsyncKeyState(VK_RWIN as i32) as u16 & 0x8000) != 0;
                         if !ctrl_down && !alt_down && !shift_down && !win_down {
                             let fg = GetForegroundWindow();
-                            let fg_is_panel = !fg.is_null() && fg == active_edge;
+                            let fg_is_panel = !fg.is_null() && is_owned_by_edge(fg, active_edge);
                             let tb_hwnd = TABBAR_HWND.load(Ordering::Relaxed);
                             let mut pt: POINT = std::mem::zeroed();
                             let over_tabbar = tb_hwnd != 0
@@ -1695,7 +1695,8 @@ impl AppState {
                             proxy.stop();
                         }
                         if activate_on_finish {
-                            if unsafe { GetForegroundWindow() } != hwnd {
+                            let fg = unsafe { GetForegroundWindow() };
+                            if fg.is_null() || !is_owned_by_edge(fg, hwnd) {
                                 self.activate_and_focus(hwnd);
                             } else {
                                 if self.cfg.auto_focus_on_show {
@@ -1733,7 +1734,8 @@ impl AppState {
 
                     if is_done {
                         if activate_on_finish {
-                            if unsafe { GetForegroundWindow() } != hwnd {
+                            let fg = unsafe { GetForegroundWindow() };
+                            if fg.is_null() || !is_owned_by_edge(fg, hwnd) {
                                 self.activate_and_focus(hwnd);
                             } else {
                                 if self.cfg.auto_focus_on_show {
@@ -1823,7 +1825,8 @@ impl AppState {
                     if let Some(proxy) = &mut self.anim_proxy {
                         proxy.stop();
                     }
-                    if unsafe { GetForegroundWindow() } != hwnd {
+                    let fg = unsafe { GetForegroundWindow() };
+                    if fg.is_null() || !is_owned_by_edge(fg, hwnd) {
                         self.activate_and_focus(hwnd);
                     } else {
                         if self.cfg.auto_focus_on_show {
