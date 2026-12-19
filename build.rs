@@ -167,7 +167,8 @@ fn version_block(
 
 fn version_string(key: &str, value: &str) -> Vec<u8> {
     let value = wide(value);
-    version_block(key, value.len() as u16, 1, &value, &[])
+    // For text values wValueLength counts UTF-16 code units including the terminator.
+    version_block(key, (value.len() / 2) as u16, 1, &value, &[])
 }
 
 fn fixed_file_info(version: &str) -> Vec<u8> {
@@ -215,7 +216,7 @@ fn version_info(version: &str) -> Vec<u8> {
         .iter()
         .map(|(key, value)| version_string(key, value))
         .collect();
-    let string_table = version_block("040904B0", 0, 1, &[], &table_children);
+    let string_table = version_block("040904b0", 0, 1, &[], &table_children);
     let string_file_info = version_block("StringFileInfo", 0, 1, &[], &[string_table]);
     let translation: Vec<u8> = [0x0409u16, 1200u16]
         .iter()
@@ -239,9 +240,31 @@ fn version_info(version: &str) -> Vec<u8> {
 }
 
 /// Compiled `.res` file consumed by `link.exe` on MSVC targets.
+///
+/// The layout is what Microsoft's `rc.exe` emits; link.exe (CVTRES) rejects the
+/// file with LNK1136 without all three of these details:
+/// * a leading 32-byte empty entry (type 0, name 0, size 0) acting as sentinel,
+/// * per-type `MemoryFlags` (icons `0x1010`, icon group `0x1030`, version `0x0030`),
+/// * DWORD padding after every entry.
 fn build_res(resources: &[Resource]) -> Vec<u8> {
     let mut out = Vec::new();
+
+    // Sentinel entry: DataSize 0, HeaderSize 32, ordinal type 0 and name 0.
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&32u32.to_le_bytes());
+    out.extend_from_slice(&0xFFFFu16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0xFFFFu16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&[0u8; 16]);
+
     for (type_id, id, data) in resources {
+        let memory_flags: u16 = match *type_id {
+            RT_ICON => 0x1010,       // MOVEABLE | DISCARDABLE
+            RT_GROUP_ICON => 0x1030, // MOVEABLE | PURE | DISCARDABLE
+            RT_VERSION => 0x0030,    // MOVEABLE | PURE
+            _ => 0x1030,
+        };
         let header_size: u32 = 4 + 4 + 4 + 4 + 4 + 2 + 2 + 4 + 4;
         out.extend_from_slice(&(data.len() as u32).to_le_bytes());
         out.extend_from_slice(&header_size.to_le_bytes());
@@ -250,7 +273,7 @@ fn build_res(resources: &[Resource]) -> Vec<u8> {
         out.extend_from_slice(&0xFFFFu16.to_le_bytes());
         out.extend_from_slice(&id.to_le_bytes());
         out.extend_from_slice(&0u32.to_le_bytes()); // DataVersion
-        out.extend_from_slice(&0x1030u16.to_le_bytes()); // MOVEABLE | DISCARDABLE
+        out.extend_from_slice(&memory_flags.to_le_bytes());
         out.extend_from_slice(&LANG_EN_US.to_le_bytes());
         out.extend_from_slice(&0u32.to_le_bytes()); // Version
         out.extend_from_slice(&0u32.to_le_bytes()); // Characteristics
