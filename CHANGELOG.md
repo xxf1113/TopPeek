@@ -1,5 +1,10 @@
 # 更新日志 (Changelog)
 
+## v1.4.2
+- **修复切换标签后 Edge 垂直标签栏展开遮挡网页 & 消除高频 `SWP_FRAMECHANGED` 抖动**：
+  - `ClipHost` 切换站点时，若焦点已在 Edge 子窗口内且目标标签位于前 8 个，优先发送 `Ctrl+1..8` 原生切标签（毫秒级响应，不触碰 Edge 垂直标签栏）；其余场景使用 UIA `EdgeTab` 切换后立即将焦点移至网页 `Document`，避免折叠态垂直标签栏保持展开遮挡页面。
+  - 为 `sync_tabs_region` 增加 `tabs_fit_key` 尺寸缓存，且常规 `fit_child` 不再传递 `SWP_FRAMECHANGED`，消除原先 `poll()` 每秒 20 次向 Edge 发送重布局消息导致的闪烁与悬停状态异常。
+
 ## v1.4.1
 - **修复单窗口 `ClipHost` 模式下 `Tab` / `Shift+Tab`、长按 `Tab` 切换器与 `Esc` 失效**：Edge 被 `SetParent` 嵌入 `ClipHost` 后，点击网页时 `GetForegroundWindow()` 返回的是深层子窗口 `Chrome_RenderWidgetHostHWND`（而非 `ClipHost`），其 `GW_OWNER` 为空。现在 `is_owned_by_edge` 与 `force_foreground_window` 同步校验 `GetAncestor(hwnd, GA_ROOT) == root_edge`，`Esc` 与动画交接处的焦点判定统一改用 `is_owned_by_edge`，一次性恢复短按 `Tab` / `Shift+Tab` 切站、长按 `Tab` 三列切换器、`Esc` 收起面板、失焦自动收起与置顶释放。
 - **避免网页内 `role="tab"` 干扰标签索引**：`find_edge_tabs` 优先筛选 `ClassName == "EdgeTab"` 的原生浏览器标签项，防止网页自身的标签控件混入 UIA 结果导致切错页。
