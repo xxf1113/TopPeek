@@ -24,6 +24,7 @@ pub const ID_RELOAD_CONFIG: usize = 1006;
 pub const ID_EXIT: usize = 1007;
 pub const ID_EDIT_HOTZONE: usize = 1008;
 pub const ID_TOGGLE_THEME: usize = 1009;
+pub const ID_SETTINGS: usize = 1015;
 pub const ID_WIDTH_24: usize = 1010;
 pub const ID_WIDTH_35: usize = 1011;
 pub const ID_WIDTH_50: usize = 1012;
@@ -139,6 +140,7 @@ impl TrayIcon {
                 format_pct_value(cfg.hot_zone_end_pct),
                 cfg.hot_zone_px
             );
+            AppendMenuW(menu, MF_STRING, ID_SETTINGS, to_wide("设置...").as_ptr());
             AppendMenuW(
                 menu,
                 MF_STRING,

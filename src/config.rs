@@ -1,8 +1,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, VK_ESCAPE, VK_F1, VK_OEM_3, VK_RETURN,
-    VK_SPACE, VK_TAB,
+    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, VK_CONTROL, VK_DELETE, VK_ESCAPE,
+    VK_F1, VK_F4, VK_LWIN, VK_MENU, VK_OEM_3, VK_RETURN, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -835,6 +835,89 @@ fn parse_vk(key: &str) -> Option<(u32, String)> {
     }
 }
 
+fn vk_label(vk: u32) -> Option<String> {
+    // Exact inverse of parse_vk, so a captured hotkey can be parsed back from
+    // its display string without drift.
+    let label = match vk {
+        v if v == VK_SPACE as u32 => "Space".to_string(),
+        v if v == VK_TAB as u32 => "Tab".to_string(),
+        v if v == VK_RETURN as u32 => "Enter".to_string(),
+        v if v == VK_ESCAPE as u32 => "Esc".to_string(),
+        v if v == VK_OEM_3 as u32 => "`".to_string(),
+        v if (VK_F1 as u32..=VK_F1 as u32 + 11).contains(&v) => {
+            format!("F{}", v - VK_F1 as u32 + 1)
+        }
+        v if (u32::from(b'A')..=u32::from(b'Z')).contains(&v) => char::from_u32(v)?.to_string(),
+        v if (u32::from(b'0')..=u32::from(b'9')).contains(&v) => char::from_u32(v)?.to_string(),
+        _ => return None,
+    };
+    Some(label)
+}
+
+pub fn hotkey_from_vk(modifiers: u32, vk: u32) -> Option<HotkeySpec> {
+    let key_label = vk_label(vk)?;
+    let mut flags = MOD_NOREPEAT;
+    let mut labels: Vec<&'static str> = Vec::new();
+    for (bit, label) in [
+        (MOD_CONTROL, "Ctrl"),
+        (MOD_ALT, "Alt"),
+        (MOD_SHIFT, "Shift"),
+        (MOD_WIN, "Win"),
+    ] {
+        if modifiers & bit != 0 {
+            flags |= bit;
+            labels.push(label);
+        }
+    }
+    let display = if labels.is_empty() {
+        key_label
+    } else {
+        format!("{}+{key_label}", labels.join("+"))
+    };
+    Some(HotkeySpec {
+        modifiers: flags,
+        vk,
+        display,
+    })
+}
+
+/// Rejects combinations that either cannot be registered as a global hotkey or
+/// would steal everyday typing / shell shortcuts.
+pub fn is_valid_global_hotkey(modifiers: u32, vk: u32) -> bool {
+    const MODIFIER_KEYS: [u32; 5] = [
+        VK_CONTROL as u32,
+        VK_MENU as u32,
+        VK_SHIFT as u32,
+        VK_LWIN as u32,
+        VK_RWIN as u32,
+    ];
+    if MODIFIER_KEYS.contains(&vk) || vk_label(vk).is_none() {
+        return false;
+    }
+
+    let ctrl = modifiers & MOD_CONTROL != 0;
+    let alt = modifiers & MOD_ALT != 0;
+    let shift = modifiers & MOD_SHIFT != 0;
+    let win = modifiers & MOD_WIN != 0;
+    let function_key = (VK_F1 as u32..=VK_F1 as u32 + 11).contains(&vk);
+
+    // Bare letters/digits/Space would fire while typing.
+    if !ctrl && !alt && !win && !function_key {
+        return false;
+    }
+    // System-reserved combinations.
+    if alt && !ctrl && !shift && !win && vk == VK_F4 as u32 {
+        return false;
+    }
+    if ctrl && alt && vk == VK_DELETE as u32 {
+        return false;
+    }
+    if win && !ctrl && !alt && !shift && vk == u32::from(b'L') {
+        return false;
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -876,6 +959,56 @@ mod tests {
         let hk3 = parse_hotkey("Win+Shift+F2").expect("F2 hotkey");
         assert_eq!(hk3.vk, VK_F1 as u32 + 1);
         assert_eq!(hk3.display, "Win+Shift+F2");
+    }
+
+    #[test]
+    fn hotkey_from_vk_roundtrips_through_parse_hotkey() {
+        let cases = [
+            (MOD_CONTROL | MOD_ALT, VK_SPACE as u32),
+            (MOD_CONTROL | MOD_SHIFT, VK_F1 as u32),
+            (MOD_ALT, VK_OEM_3 as u32),
+            (MOD_WIN, u32::from(b'Q')),
+            (0, VK_F1 as u32 + 8),
+        ];
+        for (modifiers, vk) in cases {
+            let hk = hotkey_from_vk(modifiers, vk).expect("captured hotkey");
+            assert_eq!(hk.modifiers, modifiers | MOD_NOREPEAT);
+            let parsed = parse_hotkey(&hk.display).expect("display should parse back");
+            assert_eq!(parsed.vk, hk.vk);
+            assert_eq!(parsed.modifiers, hk.modifiers);
+        }
+        assert_eq!(
+            hotkey_from_vk(MOD_CONTROL | MOD_ALT, VK_SPACE as u32)
+                .expect("Ctrl+Alt+Space")
+                .display,
+            "Ctrl+Alt+Space"
+        );
+    }
+
+    #[test]
+    fn rejects_unusable_or_reserved_global_hotkeys() {
+        assert!(!is_valid_global_hotkey(0, u32::from(b'A')));
+        assert!(!is_valid_global_hotkey(0, VK_SPACE as u32));
+        assert!(!is_valid_global_hotkey(MOD_CONTROL, VK_CONTROL as u32));
+        assert!(!is_valid_global_hotkey(0, VK_LWIN as u32));
+        assert!(!is_valid_global_hotkey(MOD_ALT, VK_F4 as u32));
+        assert!(!is_valid_global_hotkey(
+            MOD_CONTROL | MOD_ALT,
+            VK_DELETE as u32
+        ));
+        assert!(!is_valid_global_hotkey(MOD_WIN, u32::from(b'L')));
+
+        assert!(is_valid_global_hotkey(
+            MOD_CONTROL | MOD_ALT,
+            VK_SPACE as u32
+        ));
+        assert!(is_valid_global_hotkey(
+            MOD_CONTROL | MOD_SHIFT,
+            VK_F1 as u32
+        ));
+        assert!(is_valid_global_hotkey(0, VK_F1 as u32 + 8));
+        assert!(is_valid_global_hotkey(MOD_WIN, u32::from(b'Q')));
+        assert!(is_valid_global_hotkey(MOD_ALT, VK_OEM_3 as u32));
     }
 
     #[test]

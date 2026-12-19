@@ -7,6 +7,7 @@ mod edge;
 mod focus;
 mod hotzone_editor;
 mod monitor;
+mod settings_dialog;
 mod tab_switcher;
 mod tabbar;
 mod tray;
@@ -18,7 +19,7 @@ use animator::{
 use config::{
     config_path, format_dimension, format_horizontal_pos, format_pct_value, format_theme,
     load_or_create_config, normalize_hot_zone, save_ini_sites, update_ini_key, Config, Dimension,
-    HorizontalPos, SiteEntry, Theme,
+    HorizontalPos, HotkeySpec, SiteEntry, Theme,
 };
 use edge::{
     activate_edge_window, apply_edge_window_theme, close_edge_window, find_edge_exe,
@@ -38,13 +39,14 @@ use std::time::Instant;
 use tab_switcher::{TabSwitcher, WM_SWITCHER_PICK};
 use tabbar::{
     to_wide, TabBar, WM_TAB_BEGIN_DRAG, WM_TAB_BEGIN_REORDER, WM_TAB_CONTEXT_MENU, WM_TAB_HIDE_NOW,
-    WM_TAB_NARROW, WM_TAB_REFRESH, WM_TAB_SWITCH_SITE, WM_TAB_TOGGLE_PIN, WM_TAB_WIDEN,
+    WM_TAB_NARROW, WM_TAB_OPEN_SETTINGS, WM_TAB_REFRESH, WM_TAB_SWITCH_SITE, WM_TAB_TOGGLE_PIN,
+    WM_TAB_WIDEN,
 };
 use tray::{
     append_width_pos_submenu, TrayIcon, ID_EDIT_HOTZONE, ID_EXIT, ID_OPEN_CONFIG, ID_PAUSE, ID_PIN,
-    ID_POS_CENTER, ID_POS_LEFT, ID_POS_RIGHT, ID_REFRESH, ID_RELOAD_CONFIG, ID_SITE_BASE,
-    ID_TOGGLE, ID_TOGGLE_THEME, ID_WIDTH_100, ID_WIDTH_24, ID_WIDTH_35, ID_WIDTH_50, ID_WIDTH_75,
-    WM_APP_TRAY,
+    ID_POS_CENTER, ID_POS_LEFT, ID_POS_RIGHT, ID_REFRESH, ID_RELOAD_CONFIG, ID_SETTINGS,
+    ID_SITE_BASE, ID_TOGGLE, ID_TOGGLE_THEME, ID_WIDTH_100, ID_WIDTH_24, ID_WIDTH_35, ID_WIDTH_50,
+    ID_WIDTH_75, WM_APP_TRAY,
 };
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM,
@@ -500,6 +502,80 @@ impl AppState {
                 }
             }
         }
+    }
+
+    fn open_settings_dialog(&mut self) {
+        if self.modal_open || self.spawning {
+            return;
+        }
+        self.close_tab_switcher();
+        self.reset_tab_hold();
+        self.modal_open = true;
+        self.hot_since = None;
+        self.away_since = None;
+        self.uninstall_keyboard_hook();
+
+        // Release the current hotkey so pressing it while recording cannot
+        // toggle the panel, and so the probe can register candidates.
+        unsafe {
+            if self.hotkey_registered {
+                UnregisterHotKey(self.controller_hwnd, HOTKEY_ID);
+                self.hotkey_registered = false;
+            }
+        }
+
+        let dpi = self.mon.dpi;
+        let half_w = ((215.0 * dpi as f64) / 96.0).round() as i32;
+        let (anchor_x, anchor_y) = if matches!(self.panel_state, PanelState::Shown) {
+            (
+                self.geom.vis_x + self.geom.vis_w / 2 - half_w,
+                self.mon.top + ((56.0 * dpi as f64) / 96.0).round() as i32,
+            )
+        } else {
+            (
+                (self.mon.work_left + self.mon.work_right) / 2 - half_w,
+                self.mon.work_top + (self.mon.work_bottom - self.mon.work_top) / 4,
+            )
+        };
+
+        let controller = self.controller_hwnd;
+        let validate = move |hk: &HotkeySpec| unsafe {
+            if RegisterHotKey(controller, HOTKEY_ID, hk.modifiers, hk.vk) != 0 {
+                UnregisterHotKey(controller, HOTKEY_ID);
+                true
+            } else {
+                false
+            }
+        };
+        let result = settings_dialog::show_settings_dialog(
+            self.cfg.toggle_hotkey.as_ref(),
+            anchor_x,
+            anchor_y,
+            dpi,
+            self.cfg.theme,
+            Box::new(validate),
+        );
+
+        if let Some(res) = result {
+            let raw = res
+                .toggle_hotkey
+                .as_ref()
+                .map(|hk| hk.display.clone())
+                .unwrap_or_default();
+            self.cfg.toggle_hotkey = res.toggle_hotkey;
+            update_ini_key(&self.cfg_path, "Behavior", "ToggleHotkey", &raw);
+        }
+
+        self.register_configured_hotkey();
+        self.modal_open = false;
+        self.hot_since = None;
+        self.away_since = None;
+        if matches!(self.panel_state, PanelState::Shown) {
+            if let Some(tb) = &self.tab_bar {
+                tb.bring_to_top();
+            }
+        }
+        self.sync_keyboard_hook();
     }
 
     fn ensure_site_window(&mut self, index: usize) -> Option<HWND> {
@@ -2609,6 +2685,7 @@ unsafe extern "system" fn controller_wnd_proc(
                     state.paused = !state.paused;
                     state.hot_since = None;
                 }
+                ID_SETTINGS => state.open_settings_dialog(),
                 ID_EDIT_HOTZONE => state.open_hotzone_editor(),
                 ID_TOGGLE_THEME => state.toggle_theme(),
                 ID_OPEN_CONFIG => state.open_config_in_editor(),
@@ -2664,6 +2741,10 @@ unsafe extern "system" fn controller_wnd_proc(
         }
         WM_TAB_WIDEN => {
             state.adjust_width_by_pct(6);
+            0
+        }
+        WM_TAB_OPEN_SETTINGS => {
+            state.open_settings_dialog();
             0
         }
         WM_TAB_BEGIN_DRAG => {

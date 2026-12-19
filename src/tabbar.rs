@@ -18,8 +18,8 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::Graphics::GdiPlus::{
     FillModeAlternate, GdipAddPathArc, GdipClosePathFigure, GdipCreateFromHDC, GdipCreatePath,
     GdipCreatePen1, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics, GdipDeletePath,
-    GdipDeletePen, GdipDrawArc, GdipDrawLine, GdipDrawPath, GdipDrawPolygon, GdipFillPath,
-    GdipFillPolygon, GdipSetPenEndCap, GdipSetPenLineJoin, GdipSetPenStartCap,
+    GdipDeletePen, GdipDrawArc, GdipDrawEllipse, GdipDrawLine, GdipDrawPath, GdipDrawPolygon,
+    GdipFillPath, GdipFillPolygon, GdipSetPenEndCap, GdipSetPenLineJoin, GdipSetPenStartCap,
     GdipSetSmoothingMode, GpBrush, GpGraphics, GpPath, GpPen, GpSolidFill, LineCapRound,
     LineJoinRound, PointF, SmoothingModeAntiAlias, UnitPixel,
 };
@@ -47,6 +47,7 @@ pub const WM_TAB_TOGGLE_PIN: u32 = WM_APP + 22;
 pub const WM_TAB_HIDE_NOW: u32 = WM_APP + 23;
 pub const WM_TAB_NARROW: u32 = WM_APP + 24;
 pub const WM_TAB_WIDEN: u32 = WM_APP + 25;
+pub const WM_TAB_OPEN_SETTINGS: u32 = WM_APP + 26;
 pub const WM_TAB_BEGIN_DRAG: u32 = WM_APP + 27;
 pub const WM_TAB_BEGIN_REORDER: u32 = WM_APP + 28;
 pub const WM_TAB_CONTEXT_MENU: u32 = WM_APP + 29;
@@ -146,6 +147,7 @@ enum HitTarget {
     Refresh,
     Pin,
     Hide,
+    Settings,
     ResizeLeft,
     ResizeRight,
 }
@@ -589,7 +591,7 @@ fn recompute_layout(state: &mut TabBarState) {
     // Group divider: 6px + 1px + 6px
     // Left group (Page & Pin): [Refresh] [Pin]
     let mut right_edge = w - margin;
-    let mut right_buttons: Vec<ButtonRect> = Vec::with_capacity(5);
+    let mut right_buttons: Vec<ButtonRect> = Vec::with_capacity(6);
 
     let push_icon = |dst: &mut Vec<ButtonRect>, edge: &mut i32, target: HitTarget| {
         let left = (*edge - btn_size).max(margin);
@@ -620,6 +622,8 @@ fn recompute_layout(state: &mut TabBarState) {
     push_icon(&mut right_buttons, &mut right_edge, HitTarget::Pin);
     right_edge -= icon_gap;
     push_icon(&mut right_buttons, &mut right_edge, HitTarget::Refresh);
+    right_edge -= icon_gap;
+    push_icon(&mut right_buttons, &mut right_edge, HitTarget::Settings);
 
     // Left segmented capsule for site switching
     let seg_h = scale(28, dpi).min((h - scale(6, dpi)).max(scale(20, dpi)));
@@ -693,12 +697,13 @@ unsafe fn sync_tooltips(owner: HWND, state: &mut TabBarState) {
     } else {
         "置顶窗口"
     };
-    let entries: [(usize, HitTarget, &str); 5] = [
+    let entries: [(usize, HitTarget, &str); 6] = [
         (1, HitTarget::Refresh, "刷新 (F5)"),
         (2, HitTarget::Pin, pin_tip),
         (3, HitTarget::Narrow, "缩小宽度"),
         (4, HitTarget::Widen, "增大宽度"),
         (5, HitTarget::Hide, "收起面板"),
+        (6, HitTarget::Settings, "设置"),
     ];
 
     for (uid, target, text) in entries {
@@ -845,6 +850,9 @@ unsafe extern "system" fn tabbar_wnd_proc(
                     }
                     HitTarget::Refresh => {
                         PostMessageW(state.controller_hwnd, WM_TAB_REFRESH, 0, 0);
+                    }
+                    HitTarget::Settings => {
+                        PostMessageW(state.controller_hwnd, WM_TAB_OPEN_SETTINGS, 0, 0);
                     }
                     HitTarget::Pin => {
                         PostMessageW(state.controller_hwnd, WM_TAB_TOGGLE_PIN, 0, 0);
@@ -1100,6 +1108,26 @@ unsafe fn draw_vector_icon(
             GdipDrawLine(g, pen, cx - half, cy - half, cx + half, cy + half);
             GdipDrawLine(g, pen, cx + half, cy - half, cx - half, cy + half);
         }
+        HitTarget::Settings => {
+            // Minimal gear: centred ring plus eight radial teeth, drawn at the
+            // same stroke weight as the other 14x14 DIP toolbar glyphs.
+            let ring = 2.1 * s;
+            GdipDrawEllipse(g, pen, cx - ring, cy - ring, ring * 2.0, ring * 2.0);
+            for tooth in 0..8 {
+                let angle = tooth as f32 * std::f32::consts::PI / 4.0;
+                let (sin, cos) = angle.sin_cos();
+                let inner = 3.1 * s;
+                let outer = 5.3 * s;
+                GdipDrawLine(
+                    g,
+                    pen,
+                    cx + cos * inner,
+                    cy + sin * inner,
+                    cx + cos * outer,
+                    cy + sin * outer,
+                );
+            }
+        }
         HitTarget::Site(_) | HitTarget::ResizeLeft | HitTarget::ResizeRight => {}
     }
 
@@ -1260,7 +1288,7 @@ unsafe fn paint_tabbar_into_dc(mem_dc: HDC, w: i32, h: i32, state: &TabBarState)
                     };
                     draw_vector_icon(g, HitTarget::Hide, &btn.rect, stroke, false, state.dpi);
                 }
-                HitTarget::Refresh | HitTarget::Narrow | HitTarget::Widen => {
+                HitTarget::Refresh | HitTarget::Narrow | HitTarget::Widen | HitTarget::Settings => {
                     if is_hovered {
                         gdip_round_rect(g, &btn.rect, btn_r, Some(pal.icon_hover_bg_argb), None);
                     }
