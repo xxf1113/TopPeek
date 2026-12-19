@@ -24,17 +24,20 @@ use config::{
 use edge::{
     activate_edge_window, apply_edge_window_theme, close_edge_window, find_edge_exe,
     hide_edge_window, is_owned_by_edge, is_valid_window, is_window_above, is_window_showing,
-    measure_frame_insets, move_panel_pair_fast, position_edge_window, read_edge_visible_rect,
-    refresh_edge_window, resize_edge_no_zorder, set_edge_topmost, show_edge_notopmost,
-    spawn_and_capture_app_window, wait_vsync, FrameInsets,
+    measure_frame_insets, move_panel_pair_fast, position_edge_window, prepare_panel_window,
+    read_edge_visible_rect, refresh_edge_window, resize_edge_no_zorder, set_edge_topmost,
+    show_edge_notopmost, spawn_and_find_app_window, wait_vsync, FrameInsets,
 };
 use monitor::{
     compute_geometry, ease_out_cubic, is_fullscreen_active, is_in_hot_zone, is_in_panel_area,
     primary_monitor, MonitorInfo, PanelGeometry,
 };
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
 use std::time::Instant;
 use tab_switcher::{TabSwitcher, WM_SWITCHER_PICK};
 use tabbar::{
@@ -82,6 +85,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 const TIMER_POLL: usize = 1;
 const TIMER_PRELOAD: usize = 3;
 const TIMER_TAB_HOLD: usize = 4;
+const TIMER_PRELOAD_NEXT: usize = 5;
 
 const POLL_INTERVAL_MS: u32 = 50;
 const TAB_HOLD_DELAY_MS: u32 = 180;
@@ -92,6 +96,8 @@ const WM_APP_TAB_HOLD_DOWN: u32 = WM_APP + 31;
 const WM_APP_TAB_HOLD_UP: u32 = WM_APP + 32;
 const WM_APP_SWITCHER_NAV: u32 = WM_APP + 33;
 const WM_APP_SWITCHER_CANCEL: u32 = WM_APP + 34;
+// 33 is taken by WM_APP_SWITCHER_NAV, so the spawn completion message uses 35.
+const WM_APP_SPAWN_DONE: u32 = WM_APP + 35;
 
 static CONTROLLER_HWND: AtomicIsize = AtomicIsize::new(0);
 static ACTIVE_EDGE_HWND: AtomicIsize = AtomicIsize::new(0);
@@ -305,6 +311,97 @@ enum PanelState {
     },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SpawnPriority {
+    Interactive { show_panel: bool, activate: bool },
+    Preload,
+}
+
+#[derive(Clone, Debug)]
+struct SpawnJob {
+    site_idx: usize,
+    url: String,
+    generation: u64,
+    priority: SpawnPriority,
+}
+
+struct ActiveSpawn {
+    request_id: usize,
+    job: SpawnJob,
+    prev_foreground: isize,
+    cancel: Arc<AtomicBool>,
+    result: Arc<Mutex<Option<isize>>>,
+    handle: Option<JoinHandle<()>>,
+}
+
+fn merge_spawn_priority(a: SpawnPriority, b: SpawnPriority) -> SpawnPriority {
+    match (a, b) {
+        (
+            SpawnPriority::Interactive {
+                show_panel: a1,
+                activate: a2,
+            },
+            SpawnPriority::Interactive {
+                show_panel: b1,
+                activate: b2,
+            },
+        ) => SpawnPriority::Interactive {
+            show_panel: a1 || b1,
+            activate: a2 || b2,
+        },
+        (SpawnPriority::Interactive { .. }, _) => a,
+        (_, SpawnPriority::Interactive { .. }) => b,
+        _ => SpawnPriority::Preload,
+    }
+}
+
+/// Insert or upgrade a queued job. There is at most one job per site; an
+/// interactive request takes the front of the queue, preloads line up at the back.
+fn queue_spawn_job(queue: &mut VecDeque<SpawnJob>, job: SpawnJob, priority: SpawnPriority) {
+    if let Some(pos) = queue.iter().position(|j| j.site_idx == job.site_idx) {
+        let existing = queue.remove(pos).expect("position came from iter");
+        let merged = SpawnJob {
+            url: job.url,
+            generation: job.generation,
+            priority: merge_spawn_priority(existing.priority, priority),
+            ..existing
+        };
+        if matches!(merged.priority, SpawnPriority::Interactive { .. }) {
+            queue.push_front(merged);
+        } else {
+            queue.insert(pos, merged);
+        }
+        return;
+    }
+    match priority {
+        SpawnPriority::Interactive { .. } => queue.push_front(job),
+        SpawnPriority::Preload => queue.push_back(job),
+    }
+}
+
+/// Pop the next job that is still valid: same site generation, unchanged URL and
+/// no live window in its slot. Stale entries are discarded.
+fn pop_runnable_spawn(
+    queue: &mut VecDeque<SpawnJob>,
+    generation: u64,
+    urls: &[String],
+    has_window: &[bool],
+) -> Option<SpawnJob> {
+    while let Some(job) = queue.pop_front() {
+        if job.generation != generation {
+            continue;
+        }
+        if urls.get(job.site_idx).map(String::as_str) != Some(job.url.as_str()) {
+            continue;
+        }
+        if has_window.get(job.site_idx).copied().unwrap_or(false) {
+            continue;
+        }
+        return Some(job);
+    }
+    None
+}
+
 struct AppState {
     controller_hwnd: HWND,
     cfg_path: PathBuf,
@@ -341,7 +438,11 @@ struct AppState {
     modal_open: bool,
     external_resize_dirty: bool,
     hotkey_registered: bool,
-    spawning: bool,
+    active_spawn: Option<ActiveSpawn>,
+    spawn_queue: VecDeque<SpawnJob>,
+    next_spawn_id: usize,
+    site_generation: u64,
+    shutting_down: bool,
 }
 
 impl AppState {
@@ -389,7 +490,11 @@ impl AppState {
             modal_open: false,
             external_resize_dirty: false,
             hotkey_registered: false,
-            spawning: false,
+            active_spawn: None,
+            spawn_queue: VecDeque::new(),
+            next_spawn_id: 1,
+            site_generation: 0,
+            shutting_down: false,
         }
     }
 
@@ -505,7 +610,7 @@ impl AppState {
     }
 
     fn open_settings_dialog(&mut self) {
-        if self.modal_open || self.spawning {
+        if self.modal_open {
             return;
         }
         self.close_tab_switcher();
@@ -549,6 +654,7 @@ impl AppState {
         };
         let result = settings_dialog::show_settings_dialog(
             self.cfg.toggle_hotkey.as_ref(),
+            self.cfg.preload_all_sites,
             anchor_x,
             anchor_y,
             dpi,
@@ -564,6 +670,17 @@ impl AppState {
                 .unwrap_or_default();
             self.cfg.toggle_hotkey = res.toggle_hotkey;
             update_ini_key(&self.cfg_path, "Behavior", "ToggleHotkey", &raw);
+            if res.preload_all_sites != self.cfg.preload_all_sites {
+                self.cfg.preload_all_sites = res.preload_all_sites;
+                let value = if res.preload_all_sites { "1" } else { "0" };
+                update_ini_key(&self.cfg_path, "Behavior", "PreloadAllSites", value);
+                if res.preload_all_sites {
+                    self.enqueue_preload_all();
+                } else {
+                    self.spawn_queue
+                        .retain(|job| !matches!(job.priority, SpawnPriority::Preload));
+                }
+            }
         }
 
         self.register_configured_hotkey();
@@ -576,9 +693,10 @@ impl AppState {
             }
         }
         self.sync_keyboard_hook();
+        self.resume_spawn_queue();
     }
 
-    fn ensure_site_window(&mut self, index: usize) -> Option<HWND> {
+    fn ensure_site_window(&mut self, index: usize, priority: SpawnPriority) -> Option<HWND> {
         if index >= self.site_hwnds.len() {
             return None;
         }
@@ -588,44 +706,334 @@ impl AppState {
             }
             self.site_hwnds[index] = None;
         }
+        self.enqueue_spawn(index, priority);
+        self.pump_spawn_queue();
+        None
+    }
 
-        if self.spawning {
-            return None;
+    fn enqueue_spawn(&mut self, index: usize, priority: SpawnPriority) {
+        if self.shutting_down || index >= self.cfg.sites.len() {
+            return;
         }
-        let exe = self.edge_exe.as_ref()?.clone();
-        let url = self.cfg.sites.get(index)?.url.clone();
-        let profile = self.cfg.edge_profile.clone();
-        let already = self.managed_edge_hwnds();
+        let Some(url) = self.cfg.sites.get(index).map(|s| s.url.clone()) else {
+            return;
+        };
+        if self
+            .site_hwnds
+            .get(index)
+            .and_then(|&h| h)
+            .is_some_and(is_valid_window)
+        {
+            return;
+        }
+        let generation = self.site_generation;
+        if let Some(active) = &mut self.active_spawn {
+            if active.job.site_idx == index && active.job.generation == generation {
+                active.job.priority = merge_spawn_priority(active.job.priority, priority);
+                return;
+            }
+        }
+        let job = SpawnJob {
+            site_idx: index,
+            url,
+            generation,
+            priority,
+        };
+        queue_spawn_job(&mut self.spawn_queue, job, priority);
+    }
 
-        self.spawning = true;
+    fn has_pending_interactive(&self, idx: usize) -> bool {
+        let matches_job = |job: &SpawnJob| {
+            job.site_idx == idx
+                && job.generation == self.site_generation
+                && matches!(job.priority, SpawnPriority::Interactive { .. })
+        };
+        self.active_spawn
+            .as_ref()
+            .is_some_and(|active| matches_job(&active.job))
+            || self.spawn_queue.iter().any(matches_job)
+    }
+
+    fn enqueue_preload_all(&mut self) {
+        if self.shutting_down || self.cfg.sites.is_empty() {
+            return;
+        }
+        let active = self.active_site.min(self.cfg.sites.len() - 1);
+        // Warm the active site first, then walk the remaining sites in list order.
+        self.enqueue_spawn(active, SpawnPriority::Preload);
+        for idx in 0..self.cfg.sites.len() {
+            if idx != active {
+                self.enqueue_spawn(idx, SpawnPriority::Preload);
+            }
+        }
+        self.pump_spawn_queue();
+    }
+
+    fn enqueue_startup_preload(&mut self) {
+        if self.cfg.preload_all_sites {
+            self.enqueue_preload_all();
+        } else if self.cfg.preload_default_site && !self.cfg.sites.is_empty() {
+            let active = self.active_site.min(self.cfg.sites.len() - 1);
+            let _ = self.ensure_site_window(active, SpawnPriority::Preload);
+        }
+    }
+
+    fn pump_spawn_queue(&mut self) {
+        if self.active_spawn.is_some() || self.shutting_down || self.modal_open {
+            return;
+        }
+        loop {
+            let urls: Vec<String> = self.cfg.sites.iter().map(|s| s.url.clone()).collect();
+            let has_window: Vec<bool> = self
+                .site_hwnds
+                .iter()
+                .map(|slot| slot.is_some_and(is_valid_window))
+                .collect();
+            let Some(job) = pop_runnable_spawn(
+                &mut self.spawn_queue,
+                self.site_generation,
+                &urls,
+                &has_window,
+            ) else {
+                return;
+            };
+            let Some(exe) = self.edge_exe.clone() else {
+                continue;
+            };
+            let profile = self.cfg.edge_profile.clone();
+            let already: Vec<isize> = self
+                .managed_edge_hwnds()
+                .iter()
+                .map(|&h| h as isize)
+                .collect();
+            let insets = self.current_insets();
+            let init_w = self.geom.vis_w + insets.left + insets.right;
+            let init_h = self.geom.web_h + insets.top + self.geom.titlebar_crop_px + insets.bottom;
+            let request_id = self.next_spawn_id;
+            self.next_spawn_id = self.next_spawn_id.wrapping_add(1);
+            let is_preload = matches!(job.priority, SpawnPriority::Preload);
+            let prev_foreground = if is_preload {
+                unsafe { GetForegroundWindow() as isize }
+            } else {
+                0
+            };
+            let cancel = Arc::new(AtomicBool::new(false));
+            let result: Arc<Mutex<Option<isize>>> = Arc::new(Mutex::new(None));
+            let worker_cancel = Arc::clone(&cancel);
+            let worker_result = Arc::clone(&result);
+            let controller_raw = self.controller_hwnd as isize;
+            let url = job.url.clone();
+            let handle = thread::spawn(move || {
+                let found = spawn_and_find_app_window(
+                    &exe, &url, &profile, init_w, init_h, &already, is_preload,
+                );
+                let raw = found.map(|h| h as isize).unwrap_or(0);
+                if worker_cancel.load(Ordering::Relaxed) {
+                    if raw != 0 {
+                        close_edge_window(raw as HWND);
+                    }
+                    return;
+                }
+                if let Ok(mut slot) = worker_result.lock() {
+                    *slot = Some(raw);
+                }
+                unsafe {
+                    PostMessageW(controller_raw as HWND, WM_APP_SPAWN_DONE, request_id, raw);
+                }
+            });
+            self.active_spawn = Some(ActiveSpawn {
+                request_id,
+                job,
+                prev_foreground,
+                cancel,
+                result,
+                handle: Some(handle),
+            });
+            return;
+        }
+    }
+
+    fn advance_spawn_queue(&mut self) {
+        if self.shutting_down || self.spawn_queue.is_empty() {
+            return;
+        }
+        if let Some(front) = self.spawn_queue.front() {
+            if matches!(front.priority, SpawnPriority::Interactive { .. }) {
+                if self.modal_open {
+                    unsafe {
+                        SetTimer(self.controller_hwnd, TIMER_PRELOAD_NEXT, 120, None);
+                    }
+                } else {
+                    self.pump_spawn_queue();
+                }
+            } else {
+                unsafe {
+                    SetTimer(self.controller_hwnd, TIMER_PRELOAD_NEXT, 300, None);
+                }
+            }
+        }
+    }
+
+    fn resume_spawn_queue(&mut self) {
+        if self.active_spawn.is_none() && !self.spawn_queue.is_empty() && !self.modal_open {
+            self.pump_spawn_queue();
+        }
+    }
+
+    fn handle_spawn_done(&mut self, request_id: usize, raw_hwnd: isize) {
+        let matches_active = self
+            .active_spawn
+            .as_ref()
+            .is_some_and(|a| a.request_id == request_id);
+        if !matches_active {
+            if raw_hwnd != 0 {
+                close_edge_window(raw_hwnd as HWND);
+            }
+            return;
+        }
+        let Some(active) = self.active_spawn.take() else {
+            return;
+        };
+        let hwnd = raw_hwnd as HWND;
+        let job_valid = !self.shutting_down
+            && active.job.generation == self.site_generation
+            && self
+                .cfg
+                .sites
+                .get(active.job.site_idx)
+                .is_some_and(|s| s.url == active.job.url);
+        if !job_valid || hwnd.is_null() {
+            if !hwnd.is_null() {
+                close_edge_window(hwnd);
+            }
+            if job_valid {
+                if let SpawnPriority::Interactive { show_panel, .. } = active.job.priority {
+                    if show_panel
+                        && matches!(
+                            self.panel_state,
+                            PanelState::Hidden | PanelState::Hiding { .. }
+                        )
+                    {
+                        self.finish_hide_cleanup();
+                    }
+                }
+            }
+            self.advance_spawn_queue();
+            return;
+        }
+
         let insets = self.current_insets();
-        let init_w = self.geom.vis_w + insets.left + insets.right;
-        let init_h = self.geom.web_h + insets.top + self.geom.titlebar_crop_px + insets.bottom;
-        let captured = spawn_and_capture_app_window(
-            &exe,
-            &url,
-            &profile,
-            init_w,
-            init_h,
-            &already,
-            self.cfg.theme,
+        prepare_panel_window(hwnd, self.cfg.theme);
+        position_edge_window(
+            hwnd,
+            &self.geom,
+            self.mon.top - self.geom.vis_h,
+            insets,
+            false,
+            false,
+            None,
         );
-        self.spawning = false;
-
-        if let Some(hwnd) = captured {
-            // Pre-size while hidden so Chromium lays out at the exact panel dimensions.
-            position_edge_window(
-                hwnd,
-                &self.geom,
-                self.mon.top - self.geom.vis_h,
-                insets,
-                false,
-                false,
-                None,
-            );
-            self.site_hwnds[index] = Some(hwnd);
+        if active.job.site_idx < self.site_hwnds.len() {
+            self.site_hwnds[active.job.site_idx] = Some(hwnd);
         }
-        captured
+
+        match active.job.priority {
+            SpawnPriority::Preload => {
+                if matches!(self.panel_state, PanelState::Hidden) {
+                    let fg = unsafe { GetForegroundWindow() };
+                    if !fg.is_null() && is_owned_by_edge(fg, hwnd) {
+                        let previous = active.prev_foreground as HWND;
+                        if !previous.is_null() && is_valid_window(previous) {
+                            unsafe {
+                                SetForegroundWindow(previous);
+                            }
+                        }
+                    }
+                }
+            }
+            SpawnPriority::Interactive {
+                show_panel,
+                activate,
+            } => {
+                self.on_interactive_window_ready(active.job.site_idx, hwnd, show_panel, activate);
+            }
+        }
+        self.advance_spawn_queue();
+    }
+
+    fn on_interactive_window_ready(
+        &mut self,
+        idx: usize,
+        hwnd: HWND,
+        show_panel: bool,
+        activate: bool,
+    ) {
+        if idx != self.active_site {
+            return;
+        }
+        match self.panel_state {
+            PanelState::Hidden | PanelState::Hiding { .. } => {
+                if show_panel {
+                    self.start_slide_in(activate);
+                }
+            }
+            PanelState::Shown | PanelState::Showing { .. } | PanelState::Switching { .. } => {
+                self.present_site_window(idx, hwnd);
+            }
+        }
+    }
+
+    fn present_site_window(&mut self, idx: usize, new_hwnd: HWND) {
+        let insets = self.current_insets();
+        let has_target_snap = self
+            .site_snapshots
+            .get(idx)
+            .and_then(|s| s.as_ref())
+            .is_some_and(|s| {
+                (s.w - self.geom.vis_w).abs() <= 8 && (s.h - self.geom.vis_h).abs() <= 8
+            });
+        let proxy_active = self.anim_proxy.as_ref().is_some_and(|p| p.is_active());
+        if proxy_active {
+            let proxy_hwnd = self.anim_proxy.as_ref().map(|p| p.hwnd());
+            if let Some(proxy_h) = proxy_hwnd {
+                if let Some(tb) = &mut self.tab_bar {
+                    tb.position_behind(proxy_h, &self.geom, self.mon.top);
+                }
+            }
+            show_edge_notopmost(new_hwnd, &self.geom, self.mon.top, insets, true);
+            self.focus_shown_edge(new_hwnd);
+            self.current_top_y = self.mon.top;
+            self.anim_progress = 1.0;
+            self.panel_state = PanelState::Switching {
+                start: Instant::now(),
+                duration_ms: if has_target_snap { 140 } else { 70 },
+            };
+        } else {
+            if let Some(tb) = &mut self.tab_bar {
+                tb.update_data(
+                    &self.cfg.sites,
+                    idx,
+                    self.pinned,
+                    self.mon.dpi,
+                    self.cfg.theme,
+                );
+                tb.position(&self.geom, self.mon.top, true);
+                tb.bring_to_top();
+            }
+            show_edge_notopmost(new_hwnd, &self.geom, self.mon.top, insets, true);
+            self.focus_shown_edge(new_hwnd);
+            if let Some(tb) = &self.tab_bar {
+                tb.bring_to_top();
+            }
+            if self.cfg.auto_focus_on_show {
+                focus::focus_webpage_input_async(new_hwnd, self.mon.top + self.geom.tab_bar_h);
+            }
+            self.current_top_y = self.mon.top;
+            self.mark_shown_cursor_state();
+            self.panel_state = PanelState::Shown;
+            self.away_since = None;
+            self.sync_keyboard_hook();
+        }
     }
 
     fn refresh_monitor_geometry(&mut self) {
@@ -741,7 +1149,13 @@ impl AppState {
         let idx = self.active_site.min(self.cfg.sites.len() - 1);
         self.active_site = idx;
 
-        let Some(hwnd) = self.ensure_site_window(idx) else {
+        let Some(hwnd) = self.ensure_site_window(
+            idx,
+            SpawnPriority::Interactive {
+                show_panel: true,
+                activate: activate_on_finish,
+            },
+        ) else {
             return;
         };
 
@@ -1563,6 +1977,13 @@ impl AppState {
         } else if to <= self.active_site && self.active_site < from {
             self.active_site += 1;
         }
+        // Queued/in-flight spawns refer to the old indices; retire them and let
+        // the generation check close any window that still arrives.
+        self.spawn_queue.clear();
+        self.site_generation = self.site_generation.wrapping_add(1);
+        if self.cfg.preload_all_sites {
+            self.enqueue_preload_all();
+        }
     }
 
     fn begin_tab_reorder(&mut self, idx: usize) {
@@ -1650,7 +2071,7 @@ impl AppState {
     }
 
     fn show_tabbar_context_menu(&mut self, site_idx: Option<usize>) {
-        if !matches!(self.panel_state, PanelState::Shown) || self.modal_open || self.spawning {
+        if !matches!(self.panel_state, PanelState::Shown) || self.modal_open {
             return;
         }
         self.close_tab_switcher();
@@ -1736,6 +2157,11 @@ impl AppState {
                     self.site_hwnds.push(None);
                     self.site_snapshots.push(None);
                     save_ini_sites(&self.cfg_path, &self.cfg.sites);
+                    self.spawn_queue.clear();
+                    self.site_generation = self.site_generation.wrapping_add(1);
+                    if self.cfg.preload_all_sites {
+                        self.enqueue_preload_all();
+                    }
                     if let Some(tb) = &mut self.tab_bar {
                         tb.update_data(
                             &self.cfg.sites,
@@ -1772,6 +2198,11 @@ impl AppState {
                                 close_edge_window(old_h);
                             }
                             self.site_snapshots[idx] = None;
+                            self.spawn_queue.clear();
+                            self.site_generation = self.site_generation.wrapping_add(1);
+                            if self.cfg.preload_all_sites {
+                                self.enqueue_preload_all();
+                            }
                         }
                         save_ini_sites(&self.cfg_path, &self.cfg.sites);
                         if let Some(tb) = &mut self.tab_bar {
@@ -1784,7 +2215,13 @@ impl AppState {
                             );
                         }
                         if url_changed && idx == self.active_site {
-                            if let Some(new_hwnd) = self.ensure_site_window(idx) {
+                            if let Some(new_hwnd) = self.ensure_site_window(
+                                idx,
+                                SpawnPriority::Interactive {
+                                    show_panel: true,
+                                    activate: true,
+                                },
+                            ) {
                                 let insets = self.current_insets();
                                 show_edge_notopmost(
                                     new_hwnd,
@@ -1818,6 +2255,11 @@ impl AppState {
                             self.active_site = self.cfg.sites.len() - 1;
                         }
                         save_ini_sites(&self.cfg_path, &self.cfg.sites);
+                        self.spawn_queue.clear();
+                        self.site_generation = self.site_generation.wrapping_add(1);
+                        if self.cfg.preload_all_sites {
+                            self.enqueue_preload_all();
+                        }
                         if let Some(tb) = &mut self.tab_bar {
                             tb.update_data(
                                 &self.cfg.sites,
@@ -1828,7 +2270,13 @@ impl AppState {
                             );
                         }
                         if deleting_active {
-                            if let Some(new_hwnd) = self.ensure_site_window(self.active_site) {
+                            if let Some(new_hwnd) = self.ensure_site_window(
+                                self.active_site,
+                                SpawnPriority::Interactive {
+                                    show_panel: true,
+                                    activate: true,
+                                },
+                            ) {
                                 let insets = self.current_insets();
                                 show_edge_notopmost(
                                     new_hwnd,
@@ -1865,6 +2313,7 @@ impl AppState {
             tb.bring_to_top();
         }
         self.sync_keyboard_hook();
+        self.resume_spawn_queue();
     }
 
     fn apply_hotzone_editor_inner(&mut self) {
@@ -1897,7 +2346,7 @@ impl AppState {
     }
 
     fn open_hotzone_editor(&mut self) {
-        if self.modal_open || self.spawning {
+        if self.modal_open {
             return;
         }
         self.close_tab_switcher();
@@ -1917,6 +2366,7 @@ impl AppState {
             }
         }
         self.sync_keyboard_hook();
+        self.resume_spawn_queue();
     }
 
     fn open_tab_switcher(&mut self, forward: bool) {
@@ -2006,8 +2456,7 @@ impl AppState {
         if !matches!(
             self.panel_state,
             PanelState::Shown | PanelState::Switching { .. }
-        ) || self.spawning
-            || self.cfg.sites.len() <= 1
+        ) || self.cfg.sites.len() <= 1
         {
             return;
         }
@@ -2112,56 +2561,17 @@ impl AppState {
             if needs_spawn {
                 self.uninstall_keyboard_hook();
             }
-            if let Some(new_hwnd) = self.ensure_site_window(idx) {
-                let insets = self.current_insets();
-                let proxy_active = self.anim_proxy.as_ref().is_some_and(|p| p.is_active());
-                if proxy_active {
-                    let proxy_hwnd = self.anim_proxy.as_ref().map(|p| p.hwnd());
-                    if let Some(proxy_h) = proxy_hwnd {
-                        if let Some(tb) = &mut self.tab_bar {
-                            tb.position_behind(proxy_h, &self.geom, self.mon.top);
-                        }
-                    }
-                    show_edge_notopmost(new_hwnd, &self.geom, self.mon.top, insets, true);
-                    self.focus_shown_edge(new_hwnd);
-                    self.current_top_y = self.mon.top;
-                    self.anim_progress = 1.0;
-                    self.panel_state = PanelState::Switching {
-                        start: Instant::now(),
-                        duration_ms: if has_target_snap { 140 } else { 70 },
-                    };
-                } else {
-                    if let Some(tb) = &mut self.tab_bar {
-                        tb.update_data(
-                            &self.cfg.sites,
-                            idx,
-                            self.pinned,
-                            self.mon.dpi,
-                            self.cfg.theme,
-                        );
-                        tb.position(&self.geom, self.mon.top, true);
-                        tb.bring_to_top();
-                    }
-                    show_edge_notopmost(new_hwnd, &self.geom, self.mon.top, insets, true);
-                    self.focus_shown_edge(new_hwnd);
-                    if let Some(tb) = &self.tab_bar {
-                        tb.bring_to_top();
-                    }
-                    if self.cfg.auto_focus_on_show {
-                        focus::focus_webpage_input_async(
-                            new_hwnd,
-                            self.mon.top + self.geom.tab_bar_h,
-                        );
-                    }
-                    self.current_top_y = self.mon.top;
-                    self.mark_shown_cursor_state();
-                    self.panel_state = PanelState::Shown;
-                    self.away_since = None;
-                    self.sync_keyboard_hook();
-                }
-            } else {
-                self.finish_hide_cleanup();
+            if let Some(new_hwnd) = self.ensure_site_window(
+                idx,
+                SpawnPriority::Interactive {
+                    show_panel: true,
+                    activate: true,
+                },
+            ) {
+                self.present_site_window(idx, new_hwnd);
             }
+            // Otherwise the interactive job is queued/running; handle_spawn_done
+            // calls present_site_window once the real window is ready.
         } else {
             if let Some(tb) = &mut self.tab_bar {
                 tb.update_data(
@@ -2186,7 +2596,13 @@ impl AppState {
             }
             self.site_hwnds[self.active_site] = None;
         }
-        self.ensure_site_window(self.active_site);
+        let _ = self.ensure_site_window(
+            self.active_site,
+            SpawnPriority::Interactive {
+                show_panel: true,
+                activate: true,
+            },
+        );
     }
 
     fn toggle_pin(&mut self) {
@@ -2291,6 +2707,8 @@ impl AppState {
         if self.active_site >= self.site_hwnds.len() {
             self.active_site = 0;
         }
+        self.spawn_queue.clear();
+        self.site_generation = self.site_generation.wrapping_add(1);
 
         self.refresh_monitor_geometry();
         self.register_configured_hotkey();
@@ -2317,7 +2735,13 @@ impl AppState {
             if needs_spawn {
                 self.uninstall_keyboard_hook();
             }
-            if let Some(hwnd) = self.ensure_site_window(self.active_site) {
+            if let Some(hwnd) = self.ensure_site_window(
+                self.active_site,
+                SpawnPriority::Interactive {
+                    show_panel: true,
+                    activate: true,
+                },
+            ) {
                 let insets = self.current_insets();
                 if let Some(tb) = &mut self.tab_bar {
                     tb.position(&self.geom, self.mon.top, true);
@@ -2345,8 +2769,8 @@ impl AppState {
             } else {
                 self.finish_hide_cleanup();
             }
-        } else if self.cfg.preload_default_site && !self.site_hwnds.is_empty() {
-            let _ = self.ensure_site_window(self.active_site);
+        } else {
+            self.enqueue_startup_preload();
         }
     }
 
@@ -2363,7 +2787,7 @@ impl AppState {
 
         match self.panel_state {
             PanelState::Hidden => {
-                if self.paused || self.spawning || self.modal_open {
+                if self.paused || self.modal_open {
                     self.hot_since = None;
                     return;
                 }
@@ -2407,6 +2831,9 @@ impl AppState {
                                 self.site_hwnds[self.active_site] = None;
                             }
                         }
+                    }
+                    if self.has_pending_interactive(self.active_site) {
+                        return;
                     }
                     self.finish_hide_cleanup();
                     return;
@@ -2584,6 +3011,23 @@ impl AppState {
     }
 
     fn shutdown_cleanup(&mut self) {
+        self.shutting_down = true;
+        self.spawn_queue.clear();
+        unsafe {
+            KillTimer(self.controller_hwnd, TIMER_PRELOAD_NEXT);
+        }
+        if let Some(active) = self.active_spawn.take() {
+            active.cancel.store(true, Ordering::Relaxed);
+            if let Some(handle) = active.handle {
+                let _ = handle.join();
+            }
+            let late = active.result.lock().ok().and_then(|slot| *slot);
+            if let Some(raw) = late {
+                if raw != 0 {
+                    close_edge_window(raw as HWND);
+                }
+            }
+        }
         CONTROLLER_HWND.store(0, Ordering::Relaxed);
         TABBAR_HWND.store(0, Ordering::Relaxed);
         self.uninstall_keyboard_hook();
@@ -2638,9 +3082,11 @@ unsafe extern "system" fn controller_wnd_proc(
                 TIMER_POLL => state.poll(),
                 TIMER_PRELOAD => {
                     KillTimer(hwnd, TIMER_PRELOAD);
-                    if state.cfg.preload_default_site && !state.cfg.sites.is_empty() {
-                        let _ = state.ensure_site_window(state.active_site);
-                    }
+                    state.enqueue_startup_preload();
+                }
+                TIMER_PRELOAD_NEXT => {
+                    KillTimer(hwnd, TIMER_PRELOAD_NEXT);
+                    state.pump_spawn_queue();
                 }
                 TIMER_TAB_HOLD => {
                     KillTimer(hwnd, TIMER_TAB_HOLD);
@@ -2779,6 +3225,10 @@ unsafe extern "system" fn controller_wnd_proc(
             state.cancel_tab_switcher();
             0
         }
+        WM_APP_SPAWN_DONE => {
+            state.handle_spawn_done(wparam, lparam);
+            0
+        }
         WM_SWITCHER_PICK => {
             state.confirm_tab_switcher_index(wparam);
             0
@@ -2864,6 +3314,67 @@ unsafe extern "system" fn controller_wnd_proc(
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    fn job(site_idx: usize, url: &str, generation: u64, priority: SpawnPriority) -> SpawnJob {
+        SpawnJob {
+            site_idx,
+            url: url.to_string(),
+            generation,
+            priority,
+        }
+    }
+
+    #[test]
+    fn spawn_queue_dedupes_preload_and_puts_interactive_first() {
+        let mut queue: VecDeque<SpawnJob> = VecDeque::new();
+        let preload = SpawnPriority::Preload;
+        queue_spawn_job(&mut queue, job(0, "https://a", 1, preload), preload);
+        queue_spawn_job(&mut queue, job(1, "https://b", 1, preload), preload);
+        queue_spawn_job(&mut queue, job(0, "https://a", 1, preload), preload);
+        assert_eq!(queue.len(), 2);
+
+        let interactive = SpawnPriority::Interactive {
+            show_panel: true,
+            activate: true,
+        };
+        queue_spawn_job(&mut queue, job(2, "https://c", 1, interactive), interactive);
+        let order: Vec<usize> = queue.iter().map(|j| j.site_idx).collect();
+        assert_eq!(order, vec![2, 0, 1]);
+    }
+
+    #[test]
+    fn spawn_queue_upgrades_preload_in_place() {
+        let mut queue: VecDeque<SpawnJob> = VecDeque::new();
+        let preload = SpawnPriority::Preload;
+        queue_spawn_job(&mut queue, job(0, "https://a", 1, preload), preload);
+        queue_spawn_job(&mut queue, job(1, "https://b", 1, preload), preload);
+        let interactive = SpawnPriority::Interactive {
+            show_panel: true,
+            activate: false,
+        };
+        queue_spawn_job(&mut queue, job(1, "https://b", 1, preload), interactive);
+        assert_eq!(queue.len(), 2);
+        assert_eq!(queue.front().map(|j| j.site_idx), Some(1));
+        assert_eq!(queue.front().map(|j| j.priority), Some(interactive));
+    }
+
+    #[test]
+    fn spawn_queue_skips_stale_generation_entries_and_existing_windows() {
+        let mut queue: VecDeque<SpawnJob> = VecDeque::new();
+        let preload = SpawnPriority::Preload;
+        queue_spawn_job(&mut queue, job(0, "https://a", 1, preload), preload);
+        queue_spawn_job(&mut queue, job(1, "https://b", 2, preload), preload);
+        queue_spawn_job(&mut queue, job(2, "https://c", 2, preload), preload);
+        let urls = vec![
+            "https://a".to_string(),
+            "https://b".to_string(),
+            "https://c".to_string(),
+        ];
+        let has_window = [false, false, true];
+        let next = pop_runnable_spawn(&mut queue, 2, &urls, &has_window);
+        assert_eq!(next.map(|j| j.site_idx), Some(1));
+        assert!(pop_runnable_spawn(&mut queue, 2, &urls, &has_window).is_none());
+    }
 
     #[test]
     fn focus_loss_waits_for_hide_delay() {
@@ -2985,7 +3496,9 @@ fn main() {
             );
 
             SetTimer(hwnd, TIMER_POLL, POLL_INTERVAL_MS, None);
-            if state_ref.cfg.preload_default_site && !state_ref.cfg.sites.is_empty() {
+            if (state_ref.cfg.preload_all_sites || state_ref.cfg.preload_default_site)
+                && !state_ref.cfg.sites.is_empty()
+            {
                 SetTimer(hwnd, TIMER_PRELOAD, 150, None);
             }
         }

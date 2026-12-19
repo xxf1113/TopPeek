@@ -69,6 +69,7 @@ pub struct Config {
     pub toggle_hotkey: Option<HotkeySpec>,
     pub keep_open_when_focused: bool,
     pub preload_default_site: bool,
+    pub preload_all_sites: bool,
     pub auto_focus_on_show: bool,
     pub edge_path: String,
     pub edge_profile: String,
@@ -130,6 +131,8 @@ ToggleHotkey=Ctrl+Alt+Space
 KeepOpenWhenFocused=0
 ; 启动时自动预加载第一个站点：1=是，0=首次滑出时再打开
 PreloadDefaultSite=1
+; 启动时后台静默预加载全部站点（切换免等待，会增加一定内存占用）：1=是，0=仅按 PreloadDefaultSite
+PreloadAllSites=1
 ; 面板滑出或切换站点时自动聚焦到网页输入框：1=是，0=否
 AutoFocusOnShow=1
 ; Edge 可执行文件路径（留空则自动探测系统安装的 Edge）
@@ -174,6 +177,7 @@ impl Default for Config {
             toggle_hotkey: parse_hotkey("Ctrl+Alt+Space"),
             keep_open_when_focused: false,
             preload_default_site: true,
+            preload_all_sites: true,
             auto_focus_on_show: true,
             edge_path: String::new(),
             edge_profile: String::new(),
@@ -356,6 +360,9 @@ pub fn parse_ini(content: &str) -> Config {
                 }
                 "preloaddefaultsite" => {
                     cfg.preload_default_site = parse_bool(val, cfg.preload_default_site);
+                }
+                "preloadallsites" => {
+                    cfg.preload_all_sites = parse_bool(val, cfg.preload_all_sites);
                 }
                 "autofocusonshow" => {
                     cfg.auto_focus_on_show = parse_bool(val, cfg.auto_focus_on_show);
@@ -945,6 +952,7 @@ mod tests {
         assert!(cfg.pause_on_fullscreen);
         assert!(!cfg.keep_open_when_focused);
         assert!(cfg.preload_default_site);
+        assert!(cfg.preload_all_sites);
         assert!(cfg.auto_focus_on_show);
     }
 
@@ -1009,6 +1017,20 @@ mod tests {
         assert!(is_valid_global_hotkey(0, VK_F1 as u32 + 8));
         assert!(is_valid_global_hotkey(MOD_WIN, u32::from(b'Q')));
         assert!(is_valid_global_hotkey(MOD_ALT, VK_OEM_3 as u32));
+    }
+
+    #[test]
+    fn parses_preload_all_sites_switch_with_default_on() {
+        let cfg = parse_ini("[Behavior]\n");
+        assert!(cfg.preload_all_sites);
+
+        let cfg = parse_ini("[Behavior]\nPreloadAllSites=0\n");
+        assert!(!cfg.preload_all_sites);
+        assert!(cfg.preload_default_site);
+
+        let cfg = parse_ini("[Behavior]\nPreloadAllSites=1\nPreloadDefaultSite=0\n");
+        assert!(cfg.preload_all_sites);
+        assert!(!cfg.preload_default_site);
     }
 
     #[test]

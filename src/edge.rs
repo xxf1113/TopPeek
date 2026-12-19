@@ -146,7 +146,13 @@ pub fn snapshot_edge_windows() -> HashSet<isize> {
     set
 }
 
-fn app_window_args(url: &str, profile: &str, initial_w: i32, initial_h: i32) -> Vec<String> {
+fn app_window_args(
+    url: &str,
+    profile: &str,
+    initial_w: i32,
+    initial_h: i32,
+    offscreen: bool,
+) -> Vec<String> {
     let mut args = vec![
         format!("--app={url}"),
         "--no-first-run".to_string(),
@@ -159,6 +165,11 @@ fn app_window_args(url: &str, profile: &str, initial_w: i32, initial_h: i32) -> 
             initial_h.max(240)
         ),
     ];
+    if offscreen {
+        // Background preload: create the window far outside the visible desktop so
+        // Chromium never paints a white window on screen before we hide it.
+        args.push("--window-position=-32000,-32000".to_string());
+    }
 
     let prof = profile.trim();
     if !prof.is_empty() {
@@ -167,21 +178,26 @@ fn app_window_args(url: &str, profile: &str, initial_w: i32, initial_h: i32) -> 
     args
 }
 
-pub fn spawn_and_capture_app_window(
+/// Work-thread half of the spawn pipeline: starts Edge and returns the raw window
+/// handle as soon as the new app window exists. It touches no `AppState`/UI state,
+/// takes plain integer handles so it is `Send`, and leaves all window preparation
+/// (`prepare_panel_window`, positioning) to the controller thread.
+pub fn spawn_and_find_app_window(
     edge_exe: &Path,
     url: &str,
     profile: &str,
     initial_w: i32,
     initial_h: i32,
-    already_managed: &[HWND],
-    theme: Theme,
+    already_managed: &[isize],
+    offscreen: bool,
 ) -> Option<HWND> {
     let before = snapshot_edge_windows();
-    let managed_ids: HashSet<isize> = already_managed.iter().map(|&h| h as isize).collect();
+    let managed_ids: HashSet<isize> = already_managed.iter().copied().collect();
 
     let mut cmd = Command::new(edge_exe);
-    cmd.creation_flags(CREATE_NO_WINDOW)
-        .args(app_window_args(url, profile, initial_w, initial_h));
+    cmd.creation_flags(CREATE_NO_WINDOW).args(app_window_args(
+        url, profile, initial_w, initial_h, offscreen,
+    ));
 
     if cmd.spawn().is_err() {
         return None;
@@ -229,7 +245,6 @@ pub fn spawn_and_capture_app_window(
                     continue;
                 }
             }
-            prepare_panel_window(hwnd, theme);
             return Some(hwnd);
         }
     }
@@ -564,7 +579,7 @@ mod tests {
 
     #[test]
     fn app_window_args_do_not_request_an_extra_normal_window() {
-        let args = app_window_args("https://example.com", "", 480, 720);
+        let args = app_window_args("https://example.com", "", 480, 720, false);
 
         assert!(args.iter().any(|arg| arg == "--app=https://example.com"));
         assert!(args.iter().all(|arg| arg != "--new-window"));
@@ -576,11 +591,22 @@ mod tests {
         assert!(args
             .iter()
             .all(|arg| !arg.starts_with("--profile-directory=")));
+        assert!(args
+            .iter()
+            .all(|arg| arg != "--window-position=-32000,-32000"));
+    }
+
+    #[test]
+    fn app_window_args_keep_preload_windows_offscreen() {
+        let args = app_window_args("https://example.com", "", 480, 720, true);
+        assert!(args
+            .iter()
+            .any(|arg| arg == "--window-position=-32000,-32000"));
     }
 
     #[test]
     fn app_window_args_apply_profile_and_minimum_size() {
-        let args = app_window_args("https://example.com", " Profile 1 ", 100, 120);
+        let args = app_window_args("https://example.com", " Profile 1 ", 100, 120, false);
 
         assert!(args
             .iter()
