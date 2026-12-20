@@ -85,6 +85,8 @@ pub struct Config {
     pub max_preload_sites: usize,
     /// [Behavior] Portable：1 = WebView2 用户数据目录放到 EXE 同目录
     pub portable: bool,
+    /// [Behavior] UserDataDir：自定义 WebView2 用户数据目录（留空=默认；相对路径基于 EXE 目录）
+    pub user_data_dir: String,
 }
 
 const DEFAULT_HIDE_DELAY_MS: u32 = 120;
@@ -155,6 +157,8 @@ HostType=webview2
 MaxPreloadSites=0
 ; 便携模式：1=WebView2 用户数据目录放到 EXE 同目录（默认放 %LOCALAPPDATA%\TopPeek\WebView2Data）
 Portable=0
+; WebView2 用户数据目录（留空=默认；支持绝对路径，或相对 EXE 目录的相对路径）
+UserDataDir=
 "#;
 
 impl Default for Config {
@@ -199,6 +203,7 @@ impl Default for Config {
             host_type: HostType::WebView2,
             max_preload_sites: 0,
             portable: false,
+            user_data_dir: String::new(),
         }
     }
 }
@@ -397,6 +402,7 @@ pub fn parse_ini(content: &str) -> Config {
                     }
                 }
                 "portable" => cfg.portable = parse_bool(val, cfg.portable),
+                "userdatadir" => cfg.user_data_dir = val.to_string(),
                 _ => {}
             },
             "appearance" if key.eq_ignore_ascii_case("theme") => {

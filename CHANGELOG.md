@@ -1,5 +1,19 @@
 # 更新日志 (Changelog)
 
+## v1.4.0
+- **嵌入式 WebView2 宿主（PanelHost）**：面板不再托管 Edge `--app` 窗口，改为进程内直接承载 WebView2——独立无边框面板窗口（`WS_POPUP | WS_CLIPCHILDREN`、`WS_EX_TOOLWINDOW`、`DWMWCP_ROUND` 圆角与 `DWMWA_BORDER_COLOR` 边框色）、单一共享 `ICoreWebView2Environment`、每站点一个 `ICoreWebView2Controller`；切换站点只切 `SetIsVisible` + `SetBounds`，默认全站预加载（`[Behavior] MaxPreloadSites`，`0` = 不限），未改动的站点会话不会被销毁。
+- **顶栏改为 PanelHost 子窗口**：顶部控制条的各类按钮、标签与拖动区域改为宿主面板的独立 `WS_CHILD` 子窗口，不再被网页子 HWND 遮盖（旧版单窗口自绘的结构瓶颈）；网页区固定在 `tab_bar_h..vis_h` 并四边内缩 `2px`，避免网页内容顶出 DWM 圆角。
+- **`[Behavior] HostType=webview2|edge` 双后端可回退**：默认 `webview2`；旧版托管 Edge 窗口逻辑（`edge.rs`）完整保留，改为 `edge` 即回退到旧行为。
+- **独立 WebView2 数据目录**：新增 `[Behavior] UserDataDir`（自定义路径，支持相对 EXE 目录）与 `[Behavior] Portable`（`1` = 放 EXE 同目录 `WebView2Data`，也识别同级 `portable.txt`）；默认 `%LOCALAPPDATA%\TopPeek\WebView2Data`，与 Edge 浏览器配置目录分离。
+- **刷新与聚焦改用 WebView2 API**：顶栏刷新直接调用 `ICoreWebView2::Reload()`；“自动聚焦网页输入框”改为 `ICoreWebView2Controller::MoveFocus(PROGRAMMATIC)` + `ExecuteScript`，不再依赖 `SendInput` 模拟按键。
+- **OAuth 弹窗与自动收起**：`NewWindowRequested` 使用 deferral 自建带 owner 的弹窗完成第三方登录，弹窗存活期间暂停自动收起；`AcceleratorKeyPressed` 对无修饰键的 `Tab` / `Esc` 置 `Handled(true)` 兜底（`WH_KEYBOARD_LL` 钩子仍保留为主路径）。
+- **主题与 UA**：按 `[Appearance] Theme` 通过 `ICoreWebView2_13::Profile::SetPreferredColorScheme` 与 `ICoreWebView2Controller2::SetDefaultBackgroundColor` 同步浅色 `#FFFFFF` / 深色 `#181A1F`；使用标准桌面 Edge UA，关闭状态栏与缩放控件。
+- **健壮性**：环境创建失败或 WebView2 Runtime 缺失时弹出托盘气泡提示并自动回退 Edge 模式，不崩溃；单实例互斥量保留（数据目录被浏览器进程独占，第二实例会直接退出）。
+
+> **升级注意（必读）**
+> 1. 首次升级到 v1.4.0 后，每个站点需要在面板里**重新登录一次**：WebView2 使用独立数据目录，不再继承本机 Edge 配置文件的登录态、Cookie 与扩展。后续登录状态在面板内持久保存。
+> 2. v1.4.0 依赖 **Microsoft Edge WebView2 Runtime**（Windows 11 已内置，Windows 10 通常随 Edge 自动安装）。若运行时缺失或初始化失败，程序会弹出托盘气泡提示并自动回退到 `HostType=edge` 的旧版 Edge 窗口模式，网页仍可用。
+
 ## v1.3.6
 - **顶栏与托盘设置入口**：顶部控制条在刷新按钮左侧新增 28×28 DIP 齿轮按钮（顺序为 `[设置] [刷新] [置顶] | [缩小] [放大] [收起]`），托盘菜单同步新增「设置...」，面板未展开时也可打开。
 - **全局热键可视化设置**：新增原生模态设置窗（分组卡片式布局、浅/深主题、Per-Monitor DPI），可点击录制框直接按组合键，支持恢复默认 `Ctrl+Alt+Space` 与清除禁用；录制时处理 Alt 组合并抑制系统提示音，非法组合（裸字母、纯修饰键、Alt+F4、Ctrl+Alt+Del、Win+L 等）给红字提示。

@@ -242,8 +242,18 @@ unsafe fn take_pwstr(p: PWSTR) -> String {
     text
 }
 
-/// 用户数据目录：便携模式（配置或 EXE 同目录 `portable.txt`）放 EXE 同目录，否则 `%LOCALAPPDATA%\TopPeek\WebView2Data`。
-pub fn user_data_dir(portable: bool, exe_dir: Option<&Path>) -> PathBuf {
+/// 用户数据目录：UserDataDir 优先；其次便携模式（配置或 EXE 同目录 `portable.txt`）用 EXE 同目录；
+/// 默认 `%LOCALAPPDATA%\TopPeek\WebView2Data`。相对路径基于 EXE 目录。
+pub fn user_data_dir(portable: bool, exe_dir: Option<&Path>, override_dir: &str) -> PathBuf {
+    let override_dir = override_dir.trim();
+    if !override_dir.is_empty() {
+        let p = PathBuf::from(override_dir);
+        return if p.is_absolute() {
+            p
+        } else {
+            exe_dir.map(|d| d.join(&p)).unwrap_or(p)
+        };
+    }
     if portable {
         if let Some(dir) = exe_dir {
             return dir.join("WebView2Data");
@@ -356,7 +366,8 @@ impl PanelHost {
             apply_dwm_attrs(hwnd, cfg.theme);
 
             let portable_file = exe_dir.is_some_and(|d| d.join("portable.txt").exists());
-            let data_dir = user_data_dir(cfg.portable || portable_file, exe_dir);
+            let data_dir =
+                user_data_dir(cfg.portable || portable_file, exe_dir, &cfg.user_data_dir);
             if let Err(err) = std::fs::create_dir_all(&data_dir) {
                 crate::trace(&format!(
                     "WebView2: 创建用户数据目录失败 {}: {err}",

@@ -4,13 +4,14 @@
 
 ![pasted-image.gif · 6631](https://img.cdn1.vip/i/6b18dba232192_1796791202.webp)
 
-TopPeek 是一个轻量级 Windows 11 顶部悬停网页面板。程序使用 Rust、原生 Win32、GDI+ 和 Microsoft Edge 应用窗口实现，可以直接复用本机 Edge 的登录状态、Cookie、扩展和自动填充数据，无需在独立浏览器环境中重新登录。
+TopPeek 是一个轻量级 Windows 11 顶部悬停网页面板。程序使用 Rust、原生 Win32、GDI+ 和**嵌入式 WebView2 宿主**实现：面板本身直接承载网页，每个站点一个独立的 WebView2 会话，不再需要外部 Edge 窗口。仍可通过 `[Behavior] HostType=edge` 回退到旧版托管 Edge `--app` 窗口（复用本机 Edge 登录态）的模式。
 
 面板默认水平居中，宽度为屏幕的 `55%`。将鼠标移动到主显示器顶部边缘的触发区域，即可展开常用站点。短按 `Tab` 快速轮换站点，长按 `Tab` 打开三列站点切换器。
 
 ## 主要功能
 
-- **复用 Edge 登录状态**。通过 Edge `--app` 窗口加载站点，与日常使用的 Edge 共享账号、Cookie 和扩展。
+- **嵌入式 WebView2 宿主（默认）**。面板进程内直接承载网页，共享一个 WebView2 环境、每站点一个 controller；切换站点只切可见性与尺寸，秒切且保留各站会话。旧版托管 Edge `--app` 窗口的模式保留在 `HostType=edge`，可随时回退。
+- **登录态持久**。各站点登录状态保存在独立 WebView2 数据目录（默认 `%LOCALAPPDATA%\TopPeek\WebView2Data`，可用 `UserDataDir` / `Portable` 改路径），重启后保活；首次升级需在面板内重新登录一次。
 - **顶部悬停触发**。默认只在主显示器顶部最右侧四分之一区域响应，减少误触。
 - **长按 Tab 站点切换器**。短按 `Tab` / `Shift+Tab` 立即切换站点，长按约 `180ms` 打开三列磁贴网格。
 - **品牌图标**。内置 Muse、Gemini、ChatGPT、DeepSeek、Telegram、Todoist 和 LiteMonitor 图标，未知站点自动使用首字母徽章。
@@ -21,12 +22,12 @@ TopPeek 是一个轻量级 Windows 11 顶部悬停网页面板。程序使用 Ru
 - **可视化触发区域编辑器**。可以在屏幕顶部直接调整触发范围、触发高度和常用预设。
 - **全屏避让与焦点处理**。检测到全屏应用时暂停触发，通过 `Alt+Tab` 离开面板后会按延时自动收起。
 - **系统托盘与全局热键**。默认使用 `Ctrl+Alt+Space` 显示或隐藏面板，并可从托盘重新加载配置、切换主题和暂停触发。
-- **单文件运行**。当前 Release 主程序约 `0.56 MiB`，静态链接 CRT，不需要额外运行库。
+- **单文件运行**。当前 Release 主程序约 `0.72 MiB`，静态链接 CRT 且静态链接 `WebView2Loader`，不需要额外运行库或外挂 DLL。
 
 ## 系统要求
 
-- Windows 11 x64
-- Microsoft Edge
+- Windows 11 x64（Windows 10 x64 也可运行）
+- **Microsoft Edge WebView2 Runtime**：Windows 11 已内置；若缺失或初始化失败，程序会弹出托盘气泡提示并自动回退到 `HostType=edge`（需要本机安装 Microsoft Edge）
 - 顶部热区检测作用于主显示器顶部边缘
 
 ## 下载与安装
@@ -143,6 +144,10 @@ ToggleHotkey=Ctrl+Alt+Space
 KeepOpenWhenFocused=0
 PreloadDefaultSite=1
 AutoFocusOnShow=1
+HostType=webview2
+MaxPreloadSites=0
+UserDataDir=
+Portable=0
 EdgePath=
 EdgeProfile=
 ```
@@ -198,8 +203,12 @@ EdgeProfile=
 | `KeepOpenWhenFocused` | `0` | `0` 表示鼠标离开后收起，`1` 表示获得焦点时保持展开 |
 | `PreloadDefaultSite` | `1` | 启动时预加载第一个站点 |
 | `AutoFocusOnShow` | `1` | 展开或切换站点时聚焦网页输入区域 |
-| `EdgePath` | 空 | 自定义 `msedge.exe` 路径，留空时自动探测 |
-| `EdgeProfile` | 空 | Edge 配置文件目录名，例如 `Default` 或 `Profile 1` |
+| `HostType` | `webview2` | 面板宿主：`webview2`（嵌入式，默认）或 `edge`（旧版托管 Edge `--app` 窗口，可回退） |
+| `MaxPreloadSites` | `0` | WebView2 宿主预加载站点数量上限，`0` 表示不限（全站预加载）；限制后可降低内存占用 |
+| `UserDataDir` | 空 | WebView2 用户数据目录；留空用默认位置，支持绝对路径或相对 EXE 目录的相对路径 |
+| `Portable` | `0` | `1` 表示 WebView2 数据目录放到 EXE 同目录 `WebView2Data`（也识别同级 `portable.txt`） |
+| `EdgePath` | 空 | 仅 `HostType=edge` 时生效：自定义 `msedge.exe` 路径，留空时自动探测 |
+| `EdgeProfile` | 空 | 仅 `HostType=edge` 时生效：Edge 配置文件目录名，例如 `Default` 或 `Profile 1` |
 
 ## 触发区域编辑器
 
@@ -255,7 +264,19 @@ target\release\TopPeek.exe
 
 ### 面板中显示的不是期望的 Edge 配置
 
-在 `config.ini` 中设置 `EdgeProfile`。常见值为 `Default` 或 `Profile 1`，修改后重新加载配置。
+仅 `HostType=edge` 时生效：在 `config.ini` 中设置 `EdgeProfile`（常见值为 `Default` 或 `Profile 1`），修改后重新加载配置。`HostType=webview2`（默认）使用独立数据目录，不读取 Edge 配置文件。
+
+### 升级到 v1.4.0 后网站要求重新登录
+
+v1.4.0 默认使用嵌入式 WebView2 与独立数据目录（默认 `%LOCALAPPDATA%\TopPeek\WebView2Data`），不继承 Edge 浏览器的登录态，因此每个站点首次需要在面板内登录一次，之后重启依然保活。如果希望回退到复用 Edge 登录态的旧模式，在 `config.ini` 中设置 `HostType=edge`。
+
+### 提示 WebView2 运行时不可用
+
+安装 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)，或确认本机已安装 Microsoft Edge（Windows 11 已内置）。程序会弹出托盘气泡提示并自动回退到 `HostType=edge` 模式，不影响继续使用网页。
+
+### 内存占用偏高
+
+WebView2 会为每个站点拉起独立渲染进程。可在 `config.ini` 中设置 `[Behavior] MaxPreloadSites`（例如 `3`）限制同时预加载的站点数量，未预加载的站点会在首次切换时再创建。
 
 ### Edge 无法启动
 
@@ -267,13 +288,13 @@ target\release\TopPeek.exe
 
 ### 手动关闭了面板窗口
 
-TopPeek 会复用受管的 Edge 应用窗口。关闭受管窗口或退出全部 Edge 进程后，下次触发时程序会重新启动对应窗口。
+`HostType=webview2` 时面板窗口由程序自己持有，手动关闭只会收起面板；`HostType=edge` 时会复用受管的 Edge 应用窗口，关闭受管窗口后下次触发会重新启动对应窗口。
 
 ## 已知限制
 
 - 顶部热区检测只作用于主显示器顶部边缘。
 - 网页自定义的浮层如果超出面板边界，会被窗口范围裁剪。原生 `<select>` 下拉框等系统控件不受影响。
-- 受管页面运行在 Microsoft Edge 进程中，因此会与 Edge 的进程生命周期联动。
+- `HostType=webview2` 时每个站点一个 WebView2 渲染进程，内存占用与预加载站点数正相关（可用 `MaxPreloadSites` 限制）；`HostType=edge` 时页面运行在 Microsoft Edge 进程中，会与 Edge 的进程生命周期联动。
 - 品牌图标目前内置 Muse、Gemini、ChatGPT、DeepSeek、Telegram、Todoist 和 LiteMonitor，其他站点使用首字母徽章。
 
 ## 反馈与贡献
