@@ -37,8 +37,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     ShowWindow, CREATESTRUCTW, GWLP_USERDATA, HTCLIENT, HWND_TOPMOST, IDC_ARROW, IDC_HAND,
     IDC_SIZEWE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
     SWP_SHOWWINDOW, SW_HIDE, WM_APP, WM_CREATE, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSEXW,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WM_MOUSEMOVE, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSEXW, WS_CHILD,
+    WS_CLIPSIBLINGS, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 pub const WM_TAB_SWITCH_SITE: u32 = WM_APP + 20;
@@ -181,6 +181,8 @@ struct TabBarState {
 pub struct TabBar {
     hwnd: HWND,
     state_ptr: *mut TabBarState,
+    /// true = 作为 WebView2 宿主面板的 WS_CHILD 子窗口（原位布局，不再独立移动）
+    is_child: bool,
 }
 
 impl TabBar {
@@ -190,6 +192,28 @@ impl TabBar {
         dpi: u32,
         theme: Theme,
     ) -> Option<Self> {
+        Self::create_inner(null_mut(), controller_hwnd, sites, dpi, theme)
+    }
+
+    /// WebView2 宿主模式：顶栏提为宿主面板的独立 WS_CHILD 子窗口，避免被网页子 HWND 盖住。
+    pub fn create_child(
+        parent_hwnd: HWND,
+        controller_hwnd: HWND,
+        sites: &[SiteEntry],
+        dpi: u32,
+        theme: Theme,
+    ) -> Option<Self> {
+        Self::create_inner(parent_hwnd, controller_hwnd, sites, dpi, theme)
+    }
+
+    fn create_inner(
+        child_parent: HWND,
+        controller_hwnd: HWND,
+        sites: &[SiteEntry],
+        dpi: u32,
+        theme: Theme,
+    ) -> Option<Self> {
+        let is_child = !child_parent.is_null();
         unsafe {
             let hinst = GetModuleHandleW(null_mut());
             let class_name = to_wide("TopHoverPanelTabBar");
@@ -222,16 +246,26 @@ impl TabBar {
             });
             let state_ptr = Box::into_raw(state);
 
+            let (ex_style, style, parent, y) = if is_child {
+                (0, WS_CHILD | WS_CLIPSIBLINGS, child_parent, 0)
+            } else {
+                (
+                    WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+                    WS_POPUP,
+                    null_mut(),
+                    -200,
+                )
+            };
             let hwnd = CreateWindowExW(
-                WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+                ex_style,
                 class_name.as_ptr(),
                 to_wide("TopHoverPanelBar").as_ptr(),
-                WS_POPUP,
+                style,
                 0,
-                -200,
+                y,
                 600,
                 40,
-                null_mut(),
+                parent,
                 null_mut(),
                 hinst,
                 state_ptr as *mut _,
@@ -242,20 +276,22 @@ impl TabBar {
                 return None;
             }
 
-            let nc_policy: i32 = DWMNCRP_DISABLED;
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_NCRENDERING_POLICY as u32,
-                &nc_policy as *const i32 as *const _,
-                std::mem::size_of::<i32>() as u32,
-            );
-            let corner_pref: i32 = DWMWCP_DONOTROUND;
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_WINDOW_CORNER_PREFERENCE as u32,
-                &corner_pref as *const i32 as *const _,
-                std::mem::size_of::<i32>() as u32,
-            );
+            if !is_child {
+                let nc_policy: i32 = DWMNCRP_DISABLED;
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_NCRENDERING_POLICY as u32,
+                    &nc_policy as *const i32 as *const _,
+                    std::mem::size_of::<i32>() as u32,
+                );
+                let corner_pref: i32 = DWMWCP_DONOTROUND;
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                    &corner_pref as *const i32 as *const _,
+                    std::mem::size_of::<i32>() as u32,
+                );
+            }
 
             let tt = CreateWindowExW(
                 WS_EX_TOPMOST,
@@ -284,7 +320,11 @@ impl TabBar {
                 (*state_ptr).tooltip_hwnd = tt;
             }
 
-            Some(Self { hwnd, state_ptr })
+            Some(Self {
+                hwnd,
+                state_ptr,
+                is_child,
+            })
         }
     }
 
@@ -313,7 +353,51 @@ impl TabBar {
         }
     }
 
+    /// 子窗口模式：只更新尺寸与可见性，位置固定在宿主客户区 (0,0)。
+    fn layout_child(&mut self, geom: &PanelGeometry, make_visible: bool) {
+        if geom.tab_bar_h <= 0 || geom.vis_w <= 0 {
+            self.hide();
+            return;
+        }
+        unsafe {
+            let state = &mut *self.state_ptr;
+            let resized = state.width != geom.vis_w
+                || state.height != geom.tab_bar_h
+                || state.dpi != geom.dpi;
+            state.width = geom.vis_w;
+            state.height = geom.tab_bar_h;
+            state.dpi = geom.dpi;
+            if resized {
+                recompute_layout(state);
+                sync_tooltips(self.hwnd, state);
+            }
+            let mut flags = SWP_NOZORDER | SWP_NOACTIVATE;
+            if make_visible {
+                flags |= SWP_SHOWWINDOW;
+            }
+            SetWindowPos(
+                self.hwnd,
+                null_mut(),
+                0,
+                0,
+                geom.vis_w,
+                geom.tab_bar_h,
+                flags,
+            );
+            if resized {
+                InvalidateRect(self.hwnd, null_mut(), 0);
+            }
+            if make_visible {
+                UpdateWindow(self.hwnd);
+            }
+        }
+    }
+
     pub fn position(&mut self, geom: &PanelGeometry, visible_top_y: i32, make_visible: bool) {
+        if self.is_child {
+            self.layout_child(geom, make_visible);
+            return;
+        }
         if geom.tab_bar_h <= 0 {
             self.hide();
             return;
@@ -360,6 +444,10 @@ impl TabBar {
         geom: &PanelGeometry,
         visible_top_y: i32,
     ) {
+        if self.is_child {
+            self.layout_child(geom, true);
+            return;
+        }
         if geom.tab_bar_h <= 0 {
             self.hide();
             return;
@@ -394,6 +482,10 @@ impl TabBar {
     }
 
     pub fn position_no_zorder(&mut self, geom: &PanelGeometry, visible_top_y: i32) {
+        if self.is_child {
+            self.layout_child(geom, true);
+            return;
+        }
         if geom.tab_bar_h <= 0 {
             self.hide();
             return;
@@ -427,6 +519,9 @@ impl TabBar {
     }
 
     pub fn bring_to_top(&self) {
+        if self.is_child {
+            return;
+        }
         unsafe {
             SetWindowPos(
                 self.hwnd,

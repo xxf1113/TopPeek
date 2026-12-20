@@ -1,0 +1,1096 @@
+//! WebView2 宿主面板（阶段 1）。
+//!
+//! 结构：
+//! - `PanelHost` 拥有一个独立的无边框 `WS_POPUP | WS_CLIPCHILDREN` 面板窗口（`WS_EX_TOOLWINDOW`，
+//!   DWM 圆角 + 边框色）。顶栏是它的独立 `WS_CHILD` 子窗口（见 `tabbar.rs` 的 `create_child`），
+//!   网页区由每站点一个 `ICoreWebView2Controller` 铺在 `tab_bar_h..vis_h` 并四边内缩 2px，
+//!   避免圆角被网页子 HWND 顶出。
+//! - 所有站点共享一个 `ICoreWebView2Environment`（用户数据目录默认
+//!   `%LOCALAPPDATA%\TopPeek\WebView2Data`，便携模式为 EXE 同目录 `WebView2Data`）。
+//! - 切换站点只切 `SetIsVisible` + `SetBounds`，不销毁会话；`sync_sites` 按 URL 做差量。
+//! - WebView2 回调都在 UI 线程消息循环里执行，共享状态放在 `Rc<RefCell<HostCore>>`。
+
+use crate::config::{Config, SiteEntry, Theme};
+use crate::monitor::{MonitorInfo, PanelGeometry};
+use std::cell::RefCell;
+use std::ffi::c_void;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use webview2_com::Microsoft::Web::WebView2::Win32::*;
+use webview2_com::{
+    AcceleratorKeyPressedEventHandler, CreateCoreWebView2ControllerCompletedHandler,
+    CreateCoreWebView2EnvironmentCompletedHandler, ExecuteScriptCompletedHandler,
+    NewWindowRequestedEventHandler,
+};
+use windows::core::{Interface, HSTRING, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{BOOL as WinBool, HWND as WinHWND, RECT as WinRect};
+use windows::Win32::System::WinRT::EventRegistrationToken;
+use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+};
+use windows_sys::Win32::Graphics::Gdi::{
+    BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, InvalidateRect, UpdateWindow,
+    HBRUSH, PAINTSTRUCT,
+};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_TAB,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindow, GetWindowLongPtrW,
+    GetWindowRect, IsWindow, LoadCursorW, PostMessageW, RegisterClassExW, SetForegroundWindow,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, CREATESTRUCTW, GWLP_USERDATA, GW_OWNER,
+    HWND_TOPMOST, IDC_ARROW, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE,
+    SW_SHOWNORMAL, WM_APP, WM_CLOSE, WM_CREATE, WM_DESTROY, WM_DISPLAYCHANGE, WM_ERASEBKGND,
+    WM_NCDESTROY, WM_PAINT, WM_SIZE, WNDCLASSEXW, WS_CAPTION, WS_CLIPCHILDREN, WS_EX_TOOLWINDOW,
+    WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
+};
+
+/// 面板宿主发给主控制器窗口的通知消息。
+pub const WM_APP_HOST_ENV_FAILED: u32 = WM_APP + 40;
+pub const WM_APP_HOST_TAB: u32 = WM_APP + 41;
+pub const WM_APP_HOST_ESC: u32 = WM_APP + 42;
+pub const WM_APP_HOST_DPI: u32 = WM_APP + 43;
+
+/// 网页区相对面板四边的内缩（像素），防止网页子 HWND 顶出 DWM 圆角。
+const WEB_INSET_PX: i32 = 2;
+/// 弹窗上限，防止被网页脚本无限弹窗拖垮。
+const MAX_POPUPS: usize = 8;
+
+const LIGHT_BG: COLORREF = 0x00FF_FFFF; // #FFFFFF
+const DARK_BG: COLORREF = 0x001F_1A18; // #181A1F (COLORREF = 0x00BBGGRR)
+const LIGHT_BORDER: COLORREF = 0x00D9_D9D9;
+const DARK_BORDER: COLORREF = 0x0034_2D2A; // #2A2D34
+
+const FOCUS_INPUT_SCRIPT: &str = "(() => { try { \
+    const el = document.querySelector('textarea, input[type=text], input[type=search], [contenteditable=true]'); \
+    if (el) { el.focus(); } \
+} catch (e) {} })();";
+
+struct SiteSession {
+    url: String,
+    controller: Option<ICoreWebView2Controller>,
+    webview: Option<ICoreWebView2>,
+    /// 已发起 CreateCoreWebView2Controller、等待完成回调
+    pending: bool,
+}
+
+struct PopupEntry {
+    hwnd: HWND,
+    controller: Option<ICoreWebView2Controller>,
+    webview: Option<ICoreWebView2>,
+}
+
+struct HostCore {
+    panel_hwnd: HWND,
+    controller_hwnd: HWND,
+    env: Option<ICoreWebView2Environment>,
+    env_failed: Option<String>,
+    sessions: Vec<SiteSession>,
+    active: usize,
+    max_preload: usize,
+    visible: bool,
+    web_bounds: RECT,
+    theme: Theme,
+    ua: String,
+    popups: Vec<PopupEntry>,
+}
+
+impl HostCore {
+    fn background_color(&self) -> COLORREF {
+        match self.theme {
+            Theme::Light => LIGHT_BG,
+            Theme::Dark => DARK_BG,
+        }
+    }
+
+    /// 仅当前站点可见（且铺满网页区），其余站点保持隐藏但存活。
+    fn apply_active(&self) {
+        for (i, session) in self.sessions.iter().enumerate() {
+            let Some(ctrl) = &session.controller else {
+                continue;
+            };
+            let is_active = i == self.active;
+            unsafe {
+                if is_active {
+                    let _ = ctrl.SetBounds(WinRect {
+                        left: self.web_bounds.left,
+                        top: self.web_bounds.top,
+                        right: self.web_bounds.right,
+                        bottom: self.web_bounds.bottom,
+                    });
+                }
+                let _ = ctrl.SetIsVisible(if is_active { WinBool(1) } else { WinBool(0) });
+            }
+        }
+    }
+
+    fn apply_theme_to_pages(&self, theme: Theme) {
+        let scheme = if theme == Theme::Dark {
+            COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK
+        } else {
+            COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT
+        };
+        let (a, r, g, b) = match theme {
+            Theme::Light => (255u8, 255u8, 255u8, 255u8),
+            Theme::Dark => (255u8, 0x18u8, 0x1Au8, 0x1Fu8),
+        };
+        let bg = COREWEBVIEW2_COLOR {
+            A: a,
+            R: r,
+            G: g,
+            B: b,
+        };
+        for session in &self.sessions {
+            if let Some(ctrl) = &session.controller {
+                if let Ok(ctrl2) = ctrl.cast::<ICoreWebView2Controller2>() {
+                    unsafe {
+                        let _ = ctrl2.SetDefaultBackgroundColor(bg);
+                    }
+                }
+            }
+            if let Some(webview) = &session.webview {
+                set_webview_theme(webview, scheme);
+            }
+        }
+    }
+
+    /// 按 URL 差量同步站点；返回本次需要新建 controller 的 URL 列表（已标记 pending）。
+    fn plan_creations(&mut self, sites: &[SiteEntry], max_preload: usize) -> Vec<String> {
+        self.max_preload = max_preload;
+        let mut old = std::mem::take(&mut self.sessions);
+        self.sessions = sites
+            .iter()
+            .map(|site| match old.iter().position(|s| s.url == site.url) {
+                Some(pos) => old.remove(pos),
+                None => SiteSession {
+                    url: site.url.clone(),
+                    controller: None,
+                    webview: None,
+                    pending: false,
+                },
+            })
+            .collect();
+        // 被移除站点的会话由调用方负责关闭（这里借道返回值之外的 old）。
+        for removed in old {
+            close_session(removed);
+        }
+        if self.active >= self.sessions.len() {
+            self.active = 0;
+        }
+        self.collect_pending()
+    }
+
+    /// 选取应启动的会话：激活站优先，其次按配置顺序；受 max_preload 上限约束（0=不限）。
+    fn collect_pending(&mut self) -> Vec<String> {
+        if self.env.is_none() {
+            return Vec::new();
+        }
+        let limit = if self.max_preload == 0 {
+            self.sessions.len()
+        } else {
+            self.max_preload.min(self.sessions.len())
+        };
+        let mut order: Vec<usize> = (0..self.sessions.len()).collect();
+        if let Some(pos) = order.iter().position(|&i| i == self.active) {
+            order.remove(pos);
+            order.insert(0, pos);
+        }
+        let mut out = Vec::new();
+        for idx in order.into_iter().take(limit) {
+            let session = &mut self.sessions[idx];
+            if session.controller.is_none() && !session.pending {
+                session.pending = true;
+                out.push(session.url.clone());
+            }
+        }
+        out
+    }
+}
+
+fn close_session(session: SiteSession) {
+    if let Some(ctrl) = session.controller {
+        unsafe {
+            let _ = ctrl.Close();
+        }
+    }
+}
+
+fn set_webview_theme(webview: &ICoreWebView2, scheme: COREWEBVIEW2_PREFERRED_COLOR_SCHEME) {
+    if let Ok(core13) = webview.cast::<ICoreWebView2_13>() {
+        if let Ok(profile) = unsafe { core13.Profile() } {
+            unsafe {
+                let _ = profile.SetPreferredColorScheme(scheme);
+            }
+        }
+    }
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+unsafe fn take_pwstr(p: PWSTR) -> String {
+    if p.is_null() {
+        return String::new();
+    }
+    let text = p.to_string().unwrap_or_default();
+    windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as *const c_void));
+    text
+}
+
+/// 用户数据目录：便携模式（配置或 EXE 同目录 `portable.txt`）放 EXE 同目录，否则 `%LOCALAPPDATA%\TopPeek\WebView2Data`。
+pub fn user_data_dir(portable: bool, exe_dir: Option<&Path>) -> PathBuf {
+    if portable {
+        if let Some(dir) = exe_dir {
+            return dir.join("WebView2Data");
+        }
+    }
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .or_else(|| exe_dir.map(Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("TopPeek").join("WebView2Data")
+}
+
+/// 标准桌面 Edge UA（用运行时主版本号拼装，避免 WebView2 默认 UA 暴露 WebView 标记）。
+fn desktop_edge_ua(browser_version: &str) -> String {
+    let major = browser_version
+        .split('.')
+        .next()
+        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+        .unwrap_or("131");
+    format!(
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) \
+         Chrome/{major}.0.0.0 Safari/537.36 Edg/{major}.0.0.0"
+    )
+}
+
+/// 判断前台窗口是否属于本面板：面板自身、WebView2 子 HWND（GetAncestor 回到家面板）、
+/// 或面板拥有的 OAuth 弹窗（GW_OWNER == 面板）。
+pub fn is_panel_foreground(fg: HWND, panel_hwnd: HWND) -> bool {
+    if fg.is_null() || panel_hwnd.is_null() {
+        return false;
+    }
+    if fg == panel_hwnd {
+        return true;
+    }
+    unsafe {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetAncestor, GA_ROOT};
+        if GetAncestor(fg, GA_ROOT) == panel_hwnd {
+            return true;
+        }
+        if GetWindow(fg, GW_OWNER) == panel_hwnd {
+            return true;
+        }
+    }
+    false
+}
+
+/// 宿主面板窗口句柄。
+pub struct PanelHost {
+    core: Rc<RefCell<HostCore>>,
+    hwnd: HWND,
+}
+
+impl PanelHost {
+    /// 创建隐藏的面板宿主窗口并异步启动共享环境。失败（窗口创建失败）返回 `None`，调用方回退旧逻辑。
+    pub fn create(
+        controller_hwnd: HWND,
+        cfg: &Config,
+        _mon: &MonitorInfo,
+        exe_dir: Option<&Path>,
+    ) -> Option<PanelHost> {
+        let class = wide("TopPeekWebPanel");
+        unsafe {
+            let hinst = GetModuleHandleW(std::ptr::null());
+            let mut wc: WNDCLASSEXW = std::mem::zeroed();
+            wc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
+            wc.lpfnWndProc = Some(panel_wnd_proc);
+            wc.hInstance = hinst;
+            wc.hCursor = LoadCursorW(std::ptr::null_mut(), IDC_ARROW);
+            wc.lpszClassName = class.as_ptr();
+            RegisterClassExW(&wc);
+
+            let core = Rc::new(RefCell::new(HostCore {
+                panel_hwnd: std::ptr::null_mut(),
+                controller_hwnd,
+                env: None,
+                env_failed: None,
+                sessions: Vec::new(),
+                active: 0,
+                max_preload: cfg.max_preload_sites,
+                visible: false,
+                web_bounds: RECT {
+                    left: WEB_INSET_PX,
+                    top: 0,
+                    right: 600,
+                    bottom: 400,
+                },
+                theme: cfg.theme,
+                ua: desktop_edge_ua(""),
+                popups: Vec::new(),
+            }));
+
+            let hwnd = CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                class.as_ptr(),
+                wide("TopPeek").as_ptr(),
+                WS_POPUP | WS_CLIPCHILDREN,
+                0,
+                -4000,
+                600,
+                400,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                hinst,
+                Rc::as_ptr(&core) as *mut c_void,
+            );
+            if hwnd.is_null() {
+                return None;
+            }
+            core.borrow_mut().panel_hwnd = hwnd;
+            apply_dwm_attrs(hwnd, cfg.theme);
+
+            let portable_file = exe_dir.is_some_and(|d| d.join("portable.txt").exists());
+            let data_dir = user_data_dir(cfg.portable || portable_file, exe_dir);
+            if let Err(err) = std::fs::create_dir_all(&data_dir) {
+                crate::trace(&format!(
+                    "WebView2: 创建用户数据目录失败 {}: {err}",
+                    data_dir.display()
+                ));
+            }
+            let data_wide = wide(&data_dir.to_string_lossy());
+
+            let rc = core.clone();
+            let handler = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(
+                move |hr: windows::core::Result<()>,
+                      env: Option<ICoreWebView2Environment>|
+                      -> windows::core::Result<()> {
+                    let failure = match (hr.is_ok(), env) {
+                        (true, Some(env)) => {
+                            let mut raw = PWSTR::null();
+                            let ok = env.BrowserVersionString(&mut raw).is_ok();
+                            let version = if ok { take_pwstr(raw) } else { String::new() };
+                            let mut core = rc.borrow_mut();
+                            core.ua = desktop_edge_ua(&version);
+                            core.env = Some(env);
+                            drop(core);
+                            start_pending_controllers(&rc);
+                            None
+                        }
+                        _ => Some(format!(
+                            "CreateCoreWebView2Environment 失败: {}",
+                            hr.err()
+                                .map(|e| format!("0x{:08X} {}", e.code().0 as u32, e.message()))
+                                .unwrap_or_else(|| "未知错误".to_string())
+                        )),
+                    };
+                    if let Some(reason) = failure {
+                        crate::trace(&format!("WebView2: {reason}"));
+                        let ctrl = rc.borrow().controller_hwnd;
+                        rc.borrow_mut().env_failed = Some(reason);
+                        PostMessageW(ctrl, WM_APP_HOST_ENV_FAILED, 0, 0);
+                    }
+                    Ok(())
+                },
+            ));
+            let hr = CreateCoreWebView2EnvironmentWithOptions(
+                PCWSTR(std::ptr::null()),
+                PCWSTR(data_wide.as_ptr()),
+                None,
+                &handler,
+            );
+            if let Err(err) = hr {
+                crate::trace(&format!(
+                    "WebView2: CreateCoreWebView2EnvironmentWithOptions 调用失败: {err:?}"
+                ));
+                core.borrow_mut().env_failed = Some(format!("{err:?}"));
+                let ctrl = controller_hwnd;
+                PostMessageW(ctrl, WM_APP_HOST_ENV_FAILED, 0, 0);
+            }
+            Some(Self { core, hwnd })
+        }
+    }
+
+    /// 宿主面板窗口句柄。
+    pub fn hwnd(&self) -> HWND {
+        self.hwnd
+    }
+
+    /// 是否有 OAuth 等由页面触发的新窗口在打开（期间暂停自动收起）。
+    pub fn popup_active(&self) -> bool {
+        !self.core.borrow().popups.is_empty()
+    }
+
+    /// 按 URL 差量同步站点，不销毁未改动的会话；新站点按预加载上限启动。
+    pub fn sync_sites(&mut self, sites: &[SiteEntry], max_preload: usize) {
+        let urls = self.core.borrow_mut().plan_creations(sites, max_preload);
+        for url in urls {
+            start_controller(&self.core, url);
+        }
+    }
+
+    pub fn set_active(&mut self, idx: usize) {
+        let mut core = self.core.borrow_mut();
+        if idx < core.sessions.len() {
+            core.active = idx;
+        }
+        core.apply_active();
+    }
+
+    pub fn set_geometry(&mut self, geom: &PanelGeometry, window_y: i32) {
+        unsafe {
+            let visible = self.core.borrow().visible;
+            let mut flags = SWP_NOACTIVATE;
+            if !visible {
+                flags |= SWP_NOZORDER;
+            }
+            SetWindowPos(
+                self.hwnd,
+                if visible {
+                    HWND_TOPMOST
+                } else {
+                    std::ptr::null_mut()
+                },
+                geom.vis_x,
+                window_y,
+                geom.vis_w,
+                geom.vis_h,
+                flags,
+            );
+        }
+        let bounds = RECT {
+            left: WEB_INSET_PX,
+            top: geom.tab_bar_h,
+            right: (geom.vis_w - WEB_INSET_PX).max(WEB_INSET_PX + 1),
+            bottom: (geom.vis_h - WEB_INSET_PX).max(geom.tab_bar_h + 1),
+        };
+        let mut core = self.core.borrow_mut();
+        if core.web_bounds.left != bounds.left
+            || core.web_bounds.top != bounds.top
+            || core.web_bounds.right != bounds.right
+            || core.web_bounds.bottom != bounds.bottom
+        {
+            core.web_bounds = bounds;
+            core.apply_active();
+        }
+        unsafe {
+            InvalidateRect(self.hwnd, std::ptr::null(), 1);
+        }
+    }
+
+    pub fn set_visible(&mut self, visible: bool) {
+        self.core.borrow_mut().visible = visible;
+        unsafe {
+            ShowWindow(self.hwnd, if visible { SW_SHOWNOACTIVATE } else { SW_HIDE });
+        }
+    }
+
+    pub fn set_theme(&mut self, theme: Theme) {
+        {
+            let mut core = self.core.borrow_mut();
+            core.theme = theme;
+            core.apply_theme_to_pages(theme);
+        }
+        apply_dwm_attrs(self.hwnd, theme);
+        unsafe {
+            InvalidateRect(self.hwnd, std::ptr::null(), 1);
+            UpdateWindow(self.hwnd);
+        }
+    }
+
+    pub fn reload_active(&mut self) {
+        let webview = {
+            let core = self.core.borrow();
+            core.sessions
+                .get(core.active)
+                .and_then(|s| s.webview.clone())
+        };
+        if let Some(webview) = webview {
+            unsafe {
+                let _ = webview.Reload();
+            }
+        }
+    }
+
+    /// 激活当前站点并把焦点交给页面（MoveFocus(PROGRAMMATIC) + 尽量聚焦可输入元素）。
+    pub fn focus_active_input(&mut self) {
+        let (controller, webview) = {
+            let core = self.core.borrow();
+            match core.sessions.get(core.active) {
+                Some(s) => (s.controller.clone(), s.webview.clone()),
+                None => (None, None),
+            }
+        };
+        if let Some(ctrl) = controller {
+            unsafe {
+                let _ = ctrl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+            }
+        }
+        if let Some(webview) = webview {
+            let script = HSTRING::from(FOCUS_INPUT_SCRIPT);
+            let handler = ExecuteScriptCompletedHandler::create(Box::new(|_hr, _json| Ok(())));
+            unsafe {
+                let _ = webview.ExecuteScript(PCWSTR(script.as_ptr()), &handler);
+            }
+        }
+    }
+
+    /// 弹出托盘气泡提示（由主程序调用 tray，本模块只提供文本）。
+    pub fn env_failure_text(&self) -> Option<String> {
+        self.core.borrow().env_failed.clone()
+    }
+}
+
+impl Drop for PanelHost {
+    fn drop(&mut self) {
+        let popup_hwnds: Vec<HWND> = self.core.borrow().popups.iter().map(|p| p.hwnd).collect();
+        for h in popup_hwnds {
+            if unsafe { IsWindow(h) } != 0 {
+                unsafe {
+                    DestroyWindow(h);
+                }
+            }
+        }
+        if unsafe { IsWindow(self.hwnd) } != 0 {
+            unsafe {
+                DestroyWindow(self.hwnd);
+            }
+        }
+        let sessions = std::mem::take(&mut self.core.borrow_mut().sessions);
+        for session in sessions {
+            close_session(session);
+        }
+        self.core.borrow_mut().env = None;
+    }
+}
+
+fn apply_dwm_attrs(hwnd: HWND, theme: Theme) {
+    unsafe {
+        let corner = DWMWCP_ROUND;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+            &corner as *const i32 as *const c_void,
+            std::mem::size_of::<i32>() as u32,
+        );
+        let border: COLORREF = match theme {
+            Theme::Light => LIGHT_BORDER,
+            Theme::Dark => DARK_BORDER,
+        };
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR as u32,
+            &border as *const u32 as *const c_void,
+            std::mem::size_of::<u32>() as u32,
+        );
+        let dark: i32 = i32::from(theme == Theme::Dark);
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+            &dark as *const i32 as *const c_void,
+            std::mem::size_of::<i32>() as u32,
+        );
+    }
+}
+
+fn start_pending_controllers(rc: &Rc<RefCell<HostCore>>) {
+    let urls = rc.borrow_mut().collect_pending();
+    for url in urls {
+        start_controller(rc, url);
+    }
+}
+
+fn start_controller(rc: &Rc<RefCell<HostCore>>, url: String) {
+    let (env, panel_hwnd) = {
+        let core = rc.borrow();
+        (core.env.clone(), core.panel_hwnd)
+    };
+    let Some(env) = env else {
+        return;
+    };
+    let rc_cb = rc.clone();
+    let url_cb = url.clone();
+    let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
+        move |hr: windows::core::Result<()>,
+              controller: Option<ICoreWebView2Controller>|
+              -> windows::core::Result<()> {
+            let controller = match (hr.is_ok(), controller) {
+                (true, Some(c)) => c,
+                _ => {
+                    crate::trace(&format!("WebView2: 创建 controller 失败: {url_cb}"));
+                    if let Some(s) = rc_cb
+                        .borrow_mut()
+                        .sessions
+                        .iter_mut()
+                        .find(|s| s.url == url_cb)
+                    {
+                        s.pending = false;
+                    }
+                    return Ok(());
+                }
+            };
+            let webview = match unsafe { controller.CoreWebView2() } {
+                Ok(w) => w,
+                Err(err) => {
+                    crate::trace(&format!("WebView2: CoreWebView2 失败: {err:?}"));
+                    let _ = unsafe { controller.Close() };
+                    if let Some(s) = rc_cb
+                        .borrow_mut()
+                        .sessions
+                        .iter_mut()
+                        .find(|s| s.url == url_cb)
+                    {
+                        s.pending = false;
+                    }
+                    return Ok(());
+                }
+            };
+            configure_page(&controller, &webview, &rc_cb);
+
+            let mut matched = false;
+            {
+                let mut core = rc_cb.borrow_mut();
+                if let Some(session) = core.sessions.iter_mut().find(|s| s.url == url_cb) {
+                    session.pending = false;
+                    session.controller = Some(controller.clone());
+                    session.webview = Some(webview.clone());
+                    matched = true;
+                }
+                if matched {
+                    core.apply_active();
+                }
+            }
+            if !matched {
+                // 会话在等待期间已被差量移除：直接关闭。
+                let _ = unsafe { controller.Close() };
+                return Ok(());
+            }
+            let _ = unsafe { webview.Navigate(&HSTRING::from(url_cb.as_str())) };
+            Ok(())
+        },
+    ));
+    if let Err(err) = unsafe { env.CreateCoreWebView2Controller(WinHWND(panel_hwnd), &handler) } {
+        crate::trace(&format!(
+            "WebView2: CreateCoreWebView2Controller 调用失败: {err:?}"
+        ));
+        if let Some(s) = rc.borrow_mut().sessions.iter_mut().find(|s| s.url == url) {
+            s.pending = false;
+        }
+    }
+}
+
+fn configure_page(
+    controller: &ICoreWebView2Controller,
+    webview: &ICoreWebView2,
+    rc: &Rc<RefCell<HostCore>>,
+) {
+    let (theme, ua, bounds, scheme) = {
+        let core = rc.borrow();
+        (core.theme, core.ua.clone(), core.web_bounds, {
+            if core.theme == Theme::Dark {
+                COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK
+            } else {
+                COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT
+            }
+        })
+    };
+
+    unsafe {
+        let _ = controller.SetBounds(WinRect {
+            left: bounds.left,
+            top: bounds.top,
+            right: bounds.right,
+            bottom: bounds.bottom,
+        });
+        if let Ok(ctrl2) = controller.cast::<ICoreWebView2Controller2>() {
+            let (a, r, g, b) = match theme {
+                Theme::Light => (255u8, 255u8, 255u8, 255u8),
+                Theme::Dark => (255u8, 0x18u8, 0x1Au8, 0x1Fu8),
+            };
+            let _ = ctrl2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR {
+                A: a,
+                R: r,
+                G: g,
+                B: b,
+            });
+        }
+        if let Ok(settings) = webview.Settings() {
+            let _ = settings.SetAreDefaultContextMenusEnabled(WinBool(1));
+            let _ = settings.SetIsStatusBarEnabled(WinBool(0));
+            let _ = settings.SetIsZoomControlEnabled(WinBool(0));
+            if let Ok(settings2) = settings.cast::<ICoreWebView2Settings2>() {
+                let _ = settings2.SetUserAgent(PCWSTR(HSTRING::from(ua.as_str()).as_ptr()));
+            }
+        }
+    }
+    set_webview_theme(webview, scheme);
+
+    // OAuth 等新窗口：deferral 挂起直到我们自建弹窗完成，期间暂停自动收起。
+    let rc_nw = rc.clone();
+    let mut token = EventRegistrationToken::default();
+    let nw_handler = NewWindowRequestedEventHandler::create(Box::new(
+        move |_sender, args: Option<ICoreWebView2NewWindowRequestedEventArgs>| {
+            if let Some(args) = args {
+                handle_new_window(&rc_nw, args);
+            }
+            Ok(())
+        },
+    ));
+    if unsafe { webview.add_NewWindowRequested(&nw_handler, &mut token) }.is_err() {
+        crate::trace("WebView2: add_NewWindowRequested 注册失败");
+    }
+
+    // 快捷键兜底：WH_KEYBOARD_LL 未吞掉时，Tab/Esc 交给主状态处理（Tab 切站、Esc 收起）。
+    let ctrl_hwnd = rc.borrow().controller_hwnd;
+    let mut token2 = EventRegistrationToken::default();
+    let accel_handler = AcceleratorKeyPressedEventHandler::create(Box::new(
+        move |_sender, args: Option<ICoreWebView2AcceleratorKeyPressedEventArgs>| {
+            let Some(args) = args else {
+                return Ok(());
+            };
+            let mut vk = 0u32;
+            if unsafe { args.VirtualKey(&mut vk) }.is_err() {
+                return Ok(());
+            }
+            if vk != VK_TAB as u32 && vk != VK_ESCAPE as u32 {
+                return Ok(());
+            }
+            unsafe {
+                let modifier_mask =
+                    |vk_code: i32| -> bool { (GetAsyncKeyState(vk_code) as u16 & 0x8000) != 0 };
+                if modifier_mask(VK_CONTROL as i32)
+                    || modifier_mask(VK_MENU as i32)
+                    || modifier_mask(VK_SHIFT as i32)
+                    || modifier_mask(VK_LWIN as i32)
+                    || modifier_mask(VK_RWIN as i32)
+                {
+                    return Ok(());
+                }
+                let msg = if vk == VK_TAB as u32 {
+                    WM_APP_HOST_TAB
+                } else {
+                    WM_APP_HOST_ESC
+                };
+                let _ = args.SetHandled(WinBool(1));
+                PostMessageW(ctrl_hwnd, msg, 0, 0);
+            }
+            Ok(())
+        },
+    ));
+    if unsafe { controller.add_AcceleratorKeyPressed(&accel_handler, &mut token2) }.is_err() {
+        crate::trace("WebView2: add_AcceleratorKeyPressed 注册失败");
+    }
+}
+
+fn handle_new_window(rc: &Rc<RefCell<HostCore>>, args: ICoreWebView2NewWindowRequestedEventArgs) {
+    let deferral = match unsafe { args.GetDeferral() } {
+        Ok(d) => d,
+        Err(_) => return,
+    };
+    let uri = unsafe {
+        let mut raw = PWSTR::null();
+        if args.Uri(&mut raw).is_ok() {
+            take_pwstr(raw)
+        } else {
+            String::new()
+        }
+    };
+    let (env, panel_hwnd, allow) = {
+        let core = rc.borrow();
+        (
+            core.env.clone(),
+            core.panel_hwnd,
+            core.popups.len() < MAX_POPUPS,
+        )
+    };
+    let Some(env) = env.filter(|_| allow) else {
+        let _ = unsafe { deferral.Complete() };
+        return;
+    };
+    let Some(popup_hwnd) = create_popup_window(panel_hwnd, &uri, rc) else {
+        let _ = unsafe { deferral.Complete() };
+        return;
+    };
+    with_popup_entry(rc, popup_hwnd, |core| {
+        core.popups.push(PopupEntry {
+            hwnd: popup_hwnd,
+            controller: None,
+            webview: None,
+        });
+    });
+
+    let rc_cb = rc.clone();
+    let deferral_cb = deferral.clone();
+    let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
+        move |hr: windows::core::Result<()>,
+              controller: Option<ICoreWebView2Controller>|
+              -> windows::core::Result<()> {
+            let mut delivered = false;
+            if let (true, Some(controller)) = (hr.is_ok(), controller) {
+                if let Ok(webview) = unsafe { controller.CoreWebView2() } {
+                    let bounds = client_rect(popup_hwnd);
+                    unsafe {
+                        let _ = controller.SetBounds(WinRect {
+                            left: 0,
+                            top: 0,
+                            right: bounds.0,
+                            bottom: bounds.1,
+                        });
+                        let _ = controller.SetIsVisible(WinBool(1));
+                        let _ = args.SetNewWindow(&webview);
+                    }
+                    with_popup_entry(&rc_cb, popup_hwnd, |core| {
+                        for p in core.popups.iter_mut().filter(|p| p.hwnd == popup_hwnd) {
+                            p.controller = Some(controller.clone());
+                            p.webview = Some(webview.clone());
+                        }
+                    });
+                    delivered = true;
+                }
+            }
+            if !delivered {
+                crate::trace("WebView2: OAuth 弹窗 controller 创建失败，回退默认行为");
+                unsafe {
+                    let _ = args.SetHandled(WinBool(0));
+                    if IsWindow(popup_hwnd) != 0 {
+                        DestroyWindow(popup_hwnd);
+                    }
+                }
+            }
+            let _ = unsafe { deferral_cb.Complete() };
+            Ok(())
+        },
+    ));
+    if let Err(err) = unsafe { env.CreateCoreWebView2Controller(WinHWND(popup_hwnd), &handler) } {
+        crate::trace(&format!(
+            "WebView2: 弹窗 CreateCoreWebView2Controller 失败: {err:?}"
+        ));
+        unsafe {
+            let _ = deferral.Complete();
+            if IsWindow(popup_hwnd) != 0 {
+                DestroyWindow(popup_hwnd);
+            }
+        }
+    }
+}
+
+fn with_popup_entry(rc: &Rc<RefCell<HostCore>>, _hwnd: HWND, f: impl FnOnce(&mut HostCore)) {
+    if let Ok(mut core) = rc.try_borrow_mut() {
+        f(&mut core);
+    }
+}
+
+fn client_rect(hwnd: HWND) -> (i32, i32) {
+    unsafe {
+        let mut rc: RECT = std::mem::zeroed();
+        if GetClientRect(hwnd, &mut rc) != 0 {
+            ((rc.right - rc.left).max(1), (rc.bottom - rc.top).max(1))
+        } else {
+            (960, 700)
+        }
+    }
+}
+
+fn create_popup_window(owner: HWND, uri: &str, rc: &Rc<RefCell<HostCore>>) -> Option<HWND> {
+    unsafe {
+        let hinst = GetModuleHandleW(std::ptr::null());
+        let class = wide("TopPeekWebPopup");
+        let mut wc: WNDCLASSEXW = std::mem::zeroed();
+        wc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
+        wc.lpfnWndProc = Some(popup_wnd_proc);
+        wc.hInstance = hinst;
+        wc.hCursor = LoadCursorW(std::ptr::null_mut(), IDC_ARROW);
+        wc.lpszClassName = class.as_ptr();
+        RegisterClassExW(&wc);
+
+        // 以面板为中心摆一个常规可缩放窗口。
+        let mut panel_rc: RECT = std::mem::zeroed();
+        if GetWindowRect(owner, &mut panel_rc) == 0 {
+            panel_rc = RECT {
+                left: 0,
+                top: 0,
+                right: 1280,
+                bottom: 800,
+            };
+        }
+        let w = 1000.min((panel_rc.right - panel_rc.left).max(640));
+        let h = 720.min((panel_rc.bottom - panel_rc.top).max(480));
+        let x = panel_rc.left + ((panel_rc.right - panel_rc.left) - w) / 2;
+        let y = panel_rc.top + 48;
+
+        let leaked = Rc::into_raw(rc.clone());
+        let title = wide(if uri.is_empty() { "TopPeek" } else { uri });
+        let hwnd = CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            class.as_ptr(),
+            title.as_ptr(),
+            WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_CLIPCHILDREN | WS_VISIBLE,
+            x,
+            y,
+            w,
+            h,
+            owner,
+            std::ptr::null_mut(),
+            hinst,
+            leaked as *mut c_void,
+        );
+        if hwnd.is_null() {
+            drop(Rc::from_raw(leaked));
+            return None;
+        }
+        ShowWindow(hwnd, SW_SHOWNORMAL);
+        SetForegroundWindow(hwnd);
+        Some(hwnd)
+    }
+}
+
+/// 从弹窗记录中取走匹配项（返回后由调用方关闭 controller）。
+fn take_popup(rc_ptr: *const RefCell<HostCore>, hwnd: HWND) -> Option<PopupEntry> {
+    if rc_ptr.is_null() {
+        return None;
+    }
+    let rc = unsafe { &*rc_ptr };
+    match rc.try_borrow_mut() {
+        Ok(mut core) => core
+            .popups
+            .iter()
+            .position(|p| p.hwnd == hwnd)
+            .map(|pos| core.popups.remove(pos)),
+        Err(_) => None,
+    }
+}
+
+unsafe fn popup_refresh_bounds(rc_ptr: *const RefCell<HostCore>, hwnd: HWND) {
+    if rc_ptr.is_null() {
+        return;
+    }
+    let controller = {
+        let rc = &*rc_ptr;
+        match rc.try_borrow() {
+            Ok(core) => core
+                .popups
+                .iter()
+                .find(|p| p.hwnd == hwnd)
+                .and_then(|p| p.controller.clone()),
+            Err(_) => None,
+        }
+    };
+    if let Some(controller) = controller {
+        let (w, h) = client_rect(hwnd);
+        let _ = controller.SetBounds(WinRect {
+            left: 0,
+            top: 0,
+            right: w,
+            bottom: h,
+        });
+    }
+}
+
+unsafe extern "system" fn popup_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_CREATE => {
+            let cs = &*(lparam as *const CREATESTRUCTW);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
+            0
+        }
+        WM_SIZE => {
+            let rc_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<HostCore>;
+            popup_refresh_bounds(rc_ptr, hwnd);
+            0
+        }
+        WM_CLOSE => {
+            DestroyWindow(hwnd);
+            0
+        }
+        WM_DESTROY => {
+            let rc_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<HostCore>;
+            if let Some(entry) = take_popup(rc_ptr, hwnd) {
+                if let Some(controller) = entry.controller {
+                    let _ = controller.Close();
+                }
+            }
+            0
+        }
+        WM_NCDESTROY => {
+            let rc_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut RefCell<HostCore>;
+            if !rc_ptr.is_null() {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                drop(Rc::from_raw(rc_ptr));
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+unsafe extern "system" fn panel_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_CREATE => {
+            let cs = &*(lparam as *const CREATESTRUCTW);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
+            0
+        }
+        WM_ERASEBKGND => 1,
+        WM_PAINT => {
+            let mut ps: PAINTSTRUCT = std::mem::zeroed();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            let rc_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<HostCore>;
+            let color = if rc_ptr.is_null() {
+                LIGHT_BG
+            } else {
+                (&*rc_ptr)
+                    .try_borrow()
+                    .map(|c| c.background_color())
+                    .unwrap_or(LIGHT_BG)
+            };
+            let brush: HBRUSH = CreateSolidBrush(color);
+            FillRect(hdc, &ps.rcPaint, brush);
+            DeleteObject(brush as _);
+            EndPaint(hwnd, &ps);
+            0
+        }
+        WM_CLOSE => {
+            // 点击关闭不销毁宿主，只请求收起面板。
+            let rc_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<HostCore>;
+            if !rc_ptr.is_null() {
+                let ctrl = (&*rc_ptr)
+                    .try_borrow()
+                    .map(|c| c.controller_hwnd)
+                    .unwrap_or(std::ptr::null_mut());
+                if !ctrl.is_null() {
+                    PostMessageW(ctrl, crate::tabbar::WM_TAB_HIDE_NOW, 0, 0);
+                }
+            }
+            0
+        }
+        WM_DISPLAYCHANGE => {
+            let rc_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<HostCore>;
+            if !rc_ptr.is_null() {
+                let ctrl = (&*rc_ptr)
+                    .try_borrow()
+                    .map(|c| c.controller_hwnd)
+                    .unwrap_or(std::ptr::null_mut());
+                if !ctrl.is_null() {
+                    PostMessageW(ctrl, WM_APP_HOST_DPI, 0, 0);
+                }
+            }
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}

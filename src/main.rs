@@ -11,7 +11,11 @@ mod settings_dialog;
 mod tab_switcher;
 mod tabbar;
 mod tray;
+mod webview_host;
 
+use crate::webview_host::{
+    PanelHost, WM_APP_HOST_DPI, WM_APP_HOST_ENV_FAILED, WM_APP_HOST_ESC, WM_APP_HOST_TAB,
+};
 use animator::{
     animation_progress, capture_screen_rect, slide_distance, wake_threshold, AnimProxy,
     SiteSnapshot,
@@ -19,7 +23,7 @@ use animator::{
 use config::{
     config_path, format_dimension, format_horizontal_pos, format_pct_value, format_theme,
     load_or_create_config, normalize_hot_zone, save_ini_sites, update_ini_key, Config, Dimension,
-    HorizontalPos, HotkeySpec, SiteEntry, Theme,
+    HorizontalPos, HostType, HotkeySpec, SiteEntry, Theme,
 };
 use edge::{
     activate_edge_window, apply_edge_window_theme, close_edge_window, find_edge_exe,
@@ -168,7 +172,9 @@ unsafe extern "system" fn keyboard_hook_proc(
                             || (GetAsyncKeyState(VK_RWIN as i32) as u16 & 0x8000) != 0;
                         if !alt_down && !win_down {
                             let fg = GetForegroundWindow();
-                            let fg_on_panel = !fg.is_null() && is_owned_by_edge(fg, active_edge);
+                            let fg_on_panel = !fg.is_null()
+                                && (webview_host::is_panel_foreground(fg, active_edge)
+                                    || is_owned_by_edge(fg, active_edge));
                             let tb_hwnd = TABBAR_HWND.load(Ordering::Relaxed);
                             let mut pt: POINT = std::mem::zeroed();
                             let over_tabbar = tb_hwnd != 0
@@ -239,7 +245,9 @@ unsafe extern "system" fn keyboard_hook_proc(
                             || (GetAsyncKeyState(VK_RWIN as i32) as u16 & 0x8000) != 0;
                         if !ctrl_down && !alt_down && !shift_down && !win_down {
                             let fg = GetForegroundWindow();
-                            let fg_is_panel = !fg.is_null() && fg == active_edge;
+                            let fg_is_panel = !fg.is_null()
+                                && (webview_host::is_panel_foreground(fg, active_edge)
+                                    || fg == active_edge);
                             let tb_hwnd = TABBAR_HWND.load(Ordering::Relaxed);
                             let mut pt: POINT = std::mem::zeroed();
                             let over_tabbar = tb_hwnd != 0
@@ -344,6 +352,8 @@ struct AppState {
     external_resize_dirty: bool,
     hotkey_registered: bool,
     spawning: bool,
+    /// WebView2 宿主（HostType=webview2 时启用；None 表示旧 Edge 窗口逻辑）
+    host: Option<PanelHost>,
 }
 
 impl AppState {
@@ -392,6 +402,98 @@ impl AppState {
             external_resize_dirty: false,
             hotkey_registered: false,
             spawning: false,
+            host: None,
+        }
+    }
+
+    fn webview_mode(&self) -> bool {
+        self.cfg.host_type == HostType::WebView2 && self.host.is_some()
+    }
+
+    fn is_panel_fg(&self, fg: HWND, panel_hwnd: HWND) -> bool {
+        if self.webview_mode() {
+            webview_host::is_panel_foreground(fg, panel_hwnd)
+        } else {
+            is_owned_by_edge(fg, panel_hwnd)
+        }
+    }
+
+    fn active_panel_hwnd(&self) -> Option<HWND> {
+        if self.webview_mode() {
+            self.host.as_ref().map(|h| h.hwnd())
+        } else {
+            self.site_hwnds
+                .get(self.active_site)
+                .and_then(|&h| h)
+                .filter(|&h| is_valid_window(h))
+        }
+    }
+
+    fn ensure_web_host(&mut self) -> bool {
+        if self.host.is_some() {
+            return true;
+        }
+        let exe_dir = self.cfg_path.parent().map(|p| p.to_path_buf());
+        match PanelHost::create(
+            self.controller_hwnd,
+            &self.cfg,
+            &self.mon,
+            exe_dir.as_deref(),
+        ) {
+            Some(host) => {
+                trace("WebView2: 宿主面板已创建");
+                self.host = Some(host);
+                self.sync_web_sites();
+                true
+            }
+            None => {
+                trace("WebView2: 宿主窗口创建失败，回退旧 Edge 宿主");
+                false
+            }
+        }
+    }
+
+    fn sync_web_sites(&mut self) {
+        let Some(host) = &mut self.host else {
+            return;
+        };
+        host.sync_sites(&self.cfg.sites, self.cfg.max_preload_sites);
+        if self.active_site < self.cfg.sites.len() {
+            host.set_active(self.active_site);
+        }
+    }
+
+    /// 关闭 WebView2 宿主并改回旧版 Edge 宿主（环境缺失/创建失败时回退）。
+    fn fallback_to_edge_host(&mut self) {
+        self.host.take();
+        self.tab_bar.take();
+        self.cfg.host_type = HostType::Edge;
+        self.edge_exe = find_edge_exe(&self.cfg.edge_path);
+        self.site_urls = self.cfg.sites.iter().map(|s| s.url.clone()).collect();
+        self.site_hwnds = vec![None; self.site_urls.len()];
+        self.site_snapshots = (0..self.site_urls.len()).map(|_| None).collect();
+        self.current_top_y = self.mon.top - self.geom.vis_h;
+        self.anim_progress = 0.0;
+        self.panel_state = PanelState::Hidden;
+        self.hot_since = None;
+        self.away_since = None;
+        self.tab_bar = TabBar::create(
+            self.controller_hwnd,
+            &self.cfg.sites,
+            self.mon.dpi,
+            self.cfg.theme,
+        );
+        if let Some(tb) = &mut self.tab_bar {
+            TABBAR_HWND.store(tb.hwnd() as isize, Ordering::Relaxed);
+            tb.update_data(
+                &self.cfg.sites,
+                self.active_site,
+                self.pinned,
+                self.mon.dpi,
+                self.cfg.theme,
+            );
+        } else {
+            TABBAR_HWND.store(0, Ordering::Relaxed);
         }
     }
 
@@ -451,13 +553,8 @@ impl AppState {
 
     fn sync_keyboard_hook(&mut self) {
         if matches!(self.panel_state, PanelState::Shown) && !self.modal_open {
-            if let Some(edge_hwnd) = self
-                .site_hwnds
-                .get(self.active_site)
-                .and_then(|&h| h)
-                .filter(|&h| is_valid_window(h))
-            {
-                self.install_keyboard_hook(edge_hwnd, self.cfg.sites.len() > 1);
+            if let Some(panel_hwnd) = self.active_panel_hwnd() {
+                self.install_keyboard_hook(panel_hwnd, self.cfg.sites.len() > 1);
                 return;
             }
         }
@@ -484,6 +581,9 @@ impl AppState {
         }
         if let Some(proxy) = &self.anim_proxy {
             list.push(proxy.hwnd());
+        }
+        if let Some(host) = &self.host {
+            list.push(host.hwnd());
         }
         list
     }
@@ -705,8 +805,186 @@ impl AppState {
         }
     }
 
+    fn activate_web_panel(&mut self, activate: bool) {
+        let Some(hwnd) = self.host.as_ref().map(|h| h.hwnd()) else {
+            return;
+        };
+        if activate {
+            if !focus::force_foreground_window(hwnd) {
+                set_edge_topmost(hwnd, true);
+            }
+            if self.cfg.auto_focus_on_show {
+                if let Some(host) = &mut self.host {
+                    host.focus_active_input();
+                }
+            }
+            if let Some(tb) = &self.tab_bar {
+                tb.bring_to_top();
+            }
+        } else {
+            set_edge_topmost(hwnd, true);
+        }
+    }
+
+    fn start_slide_in_webview(&mut self, activate_on_finish: bool) {
+        if matches!(self.panel_state, PanelState::Hidden) {
+            self.focus_acquired_since_show = false;
+            self.edge_focused_since = None;
+        }
+        self.hot_rearm_required = false;
+        self.focus_lost_since = None;
+        let reversing = matches!(self.panel_state, PanelState::Hiding { .. });
+        if !reversing {
+            self.refresh_monitor_geometry();
+        }
+        let idx = self.active_site.min(self.cfg.sites.len() - 1);
+        self.active_site = idx;
+        self.hot_since = None;
+        self.away_since = None;
+
+        if let Some(tb) = &mut self.tab_bar {
+            tb.update_data(
+                &self.cfg.sites,
+                idx,
+                self.pinned,
+                self.mon.dpi,
+                self.cfg.theme,
+            );
+            tb.position(&self.geom, self.mon.top, true);
+        }
+        self.sync_web_sites();
+
+        let drop_px = slide_distance(self.cfg.anim_style, self.mon.dpi);
+        let start_y = if reversing {
+            self.current_top_y
+        } else {
+            self.mon.top - drop_px
+        };
+        {
+            let Some(host) = &mut self.host else {
+                return;
+            };
+            host.set_geometry(&self.geom, start_y);
+            host.set_visible(true);
+            if self.cfg.anim_duration_ms == 0 {
+                host.set_geometry(&self.geom, self.mon.top);
+            }
+        }
+
+        if self.cfg.anim_duration_ms == 0 {
+            self.current_top_y = self.mon.top;
+            self.anim_progress = 1.0;
+            self.mark_shown_cursor_state();
+            self.panel_state = PanelState::Shown;
+            self.activate_web_panel(activate_on_finish);
+            self.sync_keyboard_hook();
+            return;
+        }
+        self.current_top_y = start_y;
+        self.panel_state = PanelState::Showing {
+            start: Instant::now(),
+            from_progress: 0.0,
+            from_y: start_y,
+            activate_on_finish,
+            use_proxy: false,
+            edge_woken: true,
+        };
+    }
+
+    fn start_slide_out_webview(&mut self) {
+        self.reset_tab_hold();
+        if matches!(
+            self.panel_state,
+            PanelState::Hidden | PanelState::Hiding { .. }
+        ) {
+            return;
+        }
+        self.hot_since = None;
+        self.away_since = None;
+        self.edge_focused_since = None;
+        self.focus_lost_since = None;
+        self.uninstall_keyboard_hook();
+        if self.cfg.anim_duration_ms == 0
+            || !matches!(
+                self.panel_state,
+                PanelState::Shown | PanelState::Showing { .. }
+            )
+        {
+            if let Some(host) = &mut self.host {
+                host.set_visible(false);
+            }
+            self.finish_hide_cleanup();
+            return;
+        }
+        self.panel_state = PanelState::Hiding {
+            start: Instant::now(),
+            from_progress: self.anim_progress,
+            from_y: self.current_top_y,
+            use_proxy: false,
+        };
+    }
+
+    fn step_webview_animation(&mut self) {
+        match self.panel_state {
+            PanelState::Showing {
+                start,
+                from_y,
+                activate_on_finish,
+                ..
+            } => {
+                let dur = (self.cfg.anim_duration_ms as f32).max(1.0);
+                let raw_t = (start.elapsed().as_secs_f32() * 1000.0 / dur).clamp(0.0, 1.0);
+                let t = ease_out_cubic(raw_t);
+                let y = from_y + (((self.mon.top - from_y) as f32) * t).round() as i32;
+                let y = if raw_t >= 1.0 { self.mon.top } else { y };
+                if let Some(host) = &mut self.host {
+                    host.set_geometry(&self.geom, y);
+                }
+                self.current_top_y = y;
+                self.anim_progress = raw_t;
+                if raw_t >= 1.0 {
+                    self.mark_shown_cursor_state();
+                    self.panel_state = PanelState::Shown;
+                    self.away_since = None;
+                    self.activate_web_panel(activate_on_finish);
+                    self.sync_keyboard_hook();
+                }
+            }
+            PanelState::Hiding { start, from_y, .. } => {
+                let dur = (self.cfg.anim_duration_ms as f32).max(1.0);
+                let t = (start.elapsed().as_secs_f32() * 1000.0 / dur).clamp(0.0, 1.0);
+                let eased = ease_out_cubic(t);
+                let offscreen_y = self.mon.top - self.geom.vis_h - 80;
+                let y = from_y + (((offscreen_y - from_y) as f32) * eased).round() as i32;
+                let target = if t >= 1.0 { offscreen_y } else { y };
+                if let Some(host) = &mut self.host {
+                    host.set_geometry(&self.geom, target);
+                }
+                self.current_top_y = target;
+                self.anim_progress = 1.0 - t;
+                if t >= 1.0 {
+                    self.finish_hide_cleanup();
+                }
+            }
+            PanelState::Switching { start, duration_ms } => {
+                if start.elapsed().as_millis() >= duration_ms as u128 {
+                    self.mark_shown_cursor_state();
+                    self.panel_state = PanelState::Shown;
+                    self.away_since = None;
+                    self.activate_web_panel(true);
+                    self.sync_keyboard_hook();
+                }
+            }
+            PanelState::Hidden | PanelState::Shown => {}
+        }
+    }
+
     fn start_slide_in(&mut self, activate_on_finish: bool) {
         if self.cfg.sites.is_empty() {
+            return;
+        }
+        if self.cfg.host_type == HostType::WebView2 && self.ensure_web_host() {
+            self.start_slide_in_webview(activate_on_finish);
             return;
         }
         if matches!(self.panel_state, PanelState::Hidden) {
@@ -883,6 +1161,10 @@ impl AppState {
     }
 
     fn start_slide_out(&mut self) {
+        if self.webview_mode() {
+            self.start_slide_out_webview();
+            return;
+        }
         self.reset_tab_hold();
         if matches!(
             self.panel_state,
@@ -1024,6 +1306,10 @@ impl AppState {
     }
 
     fn step_animation(&mut self) {
+        if self.webview_mode() {
+            self.step_webview_animation();
+            return;
+        }
         let insets = self.current_insets();
         let active_hwnd = self.site_hwnds.get(self.active_site).and_then(|&h| h);
         let tb_hwnd = self.visible_tabbar_hwnd();
@@ -1269,6 +1555,13 @@ impl AppState {
     }
 
     fn hide_panel_immediately(&mut self) {
+        if self.webview_mode() {
+            if let Some(host) = &mut self.host {
+                host.set_visible(false);
+            }
+            self.finish_hide_cleanup();
+            return;
+        }
         if let Some(hwnd) = self
             .site_hwnds
             .get(self.active_site)
@@ -1295,6 +1588,12 @@ impl AppState {
         if matches!(self.panel_state, PanelState::Shown) {
             if let Some(tb) = &mut self.tab_bar {
                 tb.position(&self.geom, self.mon.top, false);
+            }
+            if self.webview_mode() {
+                if let Some(host) = &mut self.host {
+                    host.set_geometry(&self.geom, self.mon.top);
+                }
+                return;
             }
             let tb_hwnd = self.visible_tabbar_hwnd();
             if let Some(hwnd) = self
@@ -1397,7 +1696,14 @@ impl AppState {
                 .clamp(1.0, 100.0) as i32;
 
             if matches!(self.panel_state, PanelState::Shown) {
-                if let Some(edge_hwnd) = self
+                if self.webview_mode() {
+                    if let Some(host) = &mut self.host {
+                        host.set_geometry(&self.geom, self.mon.top);
+                    }
+                    if let Some(tb) = &mut self.tab_bar {
+                        tb.position(&self.geom, self.mon.top, true);
+                    }
+                } else if let Some(edge_hwnd) = self
                     .site_hwnds
                     .get(self.active_site)
                     .and_then(|&h| h)
@@ -1513,6 +1819,11 @@ impl AppState {
     }
 
     fn finish_hide_cleanup(&mut self) {
+        if self.webview_mode() {
+            if let Some(host) = &mut self.host {
+                host.set_visible(false);
+            }
+        }
         self.uninstall_keyboard_hook();
         if let Some(proxy) = &mut self.anim_proxy {
             proxy.stop();
@@ -2038,6 +2349,11 @@ impl AppState {
             return;
         }
 
+        if self.webview_mode() {
+            self.switch_site_webview(idx, show_if_hidden);
+            return;
+        }
+
         let was_shown = matches!(self.panel_state, PanelState::Shown);
         let was_switching = matches!(self.panel_state, PanelState::Switching { .. });
         let old_idx = self.active_site;
@@ -2180,7 +2496,50 @@ impl AppState {
         }
     }
 
+    fn switch_site_webview(&mut self, idx: usize, show_if_hidden: bool) {
+        self.active_site = idx;
+        if let Some(tb) = &mut self.tab_bar {
+            tb.update_data(
+                &self.cfg.sites,
+                idx,
+                self.pinned,
+                self.mon.dpi,
+                self.cfg.theme,
+            );
+            tb.paint_now();
+        }
+        let shown = matches!(
+            self.panel_state,
+            PanelState::Shown | PanelState::Showing { .. } | PanelState::Switching { .. }
+        );
+        if shown {
+            self.sync_web_sites();
+            if let Some(host) = &mut self.host {
+                host.set_active(idx);
+                if self.cfg.auto_focus_on_show {
+                    host.focus_active_input();
+                }
+            }
+            self.edge_focused_since = None;
+            self.focus_lost_since = None;
+            self.away_since = None;
+            self.mark_shown_cursor_state();
+            self.sync_keyboard_hook();
+        } else {
+            self.sync_web_sites();
+            if show_if_hidden {
+                self.start_slide_in(true);
+            }
+        }
+    }
+
     fn refresh_current_site(&mut self) {
+        if self.webview_mode() {
+            if let Some(host) = &mut self.host {
+                host.reload_active();
+            }
+            return;
+        }
         if let Some(Some(hwnd)) = self.site_hwnds.get(self.active_site).copied() {
             if is_valid_window(hwnd) {
                 refresh_edge_window(hwnd);
@@ -2196,9 +2555,9 @@ impl AppState {
         self.away_since = None;
         self.focus_lost_since = None;
         if !self.pinned && matches!(self.panel_state, PanelState::Shown) {
-            if let Some(hwnd) = self.site_hwnds.get(self.active_site).and_then(|&h| h) {
+            if let Some(hwnd) = self.active_panel_hwnd() {
                 let fg = unsafe { GetForegroundWindow() };
-                if fg.is_null() || !is_owned_by_edge(fg, hwnd) {
+                if fg.is_null() || !self.is_panel_fg(fg, hwnd) {
                     self.focus_lost_since = Some(Instant::now());
                 }
             }
@@ -2213,15 +2572,10 @@ impl AppState {
             );
         }
         if matches!(self.panel_state, PanelState::Shown) {
-            if let Some(edge_hwnd) = self
-                .site_hwnds
-                .get(self.active_site)
-                .and_then(|&h| h)
-                .filter(|&h| is_valid_window(h))
-            {
+            if let Some(panel_hwnd) = self.active_panel_hwnd() {
                 let fg = unsafe { GetForegroundWindow() };
-                let focused = !fg.is_null() && is_owned_by_edge(fg, edge_hwnd);
-                set_edge_topmost(edge_hwnd, self.pinned && !focused);
+                let focused = !fg.is_null() && self.is_panel_fg(fg, panel_hwnd);
+                set_edge_topmost(panel_hwnd, self.pinned && !focused);
                 if let Some(tb) = &self.tab_bar {
                     tb.bring_to_top();
                 }
@@ -2247,6 +2601,9 @@ impl AppState {
         for hwnd in self.site_hwnds.iter().flatten().copied() {
             apply_edge_window_theme(hwnd, self.cfg.theme);
         }
+        if let Some(host) = &mut self.host {
+            host.set_theme(self.cfg.theme);
+        }
         if let Some(tb) = &mut self.tab_bar {
             tb.update_data(
                 &self.cfg.sites,
@@ -2260,6 +2617,10 @@ impl AppState {
     }
 
     fn reload_config(&mut self) {
+        if self.cfg.host_type == HostType::WebView2 || self.webview_mode() {
+            self.reload_config_webview();
+            return;
+        }
         self.close_tab_switcher();
         let new_cfg = load_or_create_config(&self.cfg_path);
         let new_urls: Vec<String> = new_cfg.sites.iter().map(|s| s.url.clone()).collect();
@@ -2352,6 +2713,47 @@ impl AppState {
         }
     }
 
+    fn reload_config_webview(&mut self) {
+        self.close_tab_switcher();
+        let new_cfg = load_or_create_config(&self.cfg_path);
+        let new_urls: Vec<String> = new_cfg.sites.iter().map(|s| s.url.clone()).collect();
+        self.cfg = new_cfg;
+        self.site_urls = new_urls;
+        self.site_hwnds = vec![None; self.site_urls.len()];
+        self.site_snapshots = (0..self.site_urls.len()).map(|_| None).collect();
+        if self.active_site >= self.cfg.sites.len() {
+            self.active_site = 0;
+        }
+        if self.cfg.host_type != HostType::WebView2 {
+            // 配置改回 HostType=edge：立即切回旧宿主。
+            self.fallback_to_edge_host();
+            return;
+        }
+        self.refresh_monitor_geometry();
+        self.register_configured_hotkey();
+        self.sync_web_sites();
+        if let Some(host) = &mut self.host {
+            host.set_theme(self.cfg.theme);
+        }
+        let shown = matches!(self.panel_state, PanelState::Shown);
+        if let Some(tb) = &mut self.tab_bar {
+            tb.update_data(
+                &self.cfg.sites,
+                self.active_site,
+                self.pinned,
+                self.mon.dpi,
+                self.cfg.theme,
+            );
+            tb.position(&self.geom, self.mon.top, shown);
+        }
+        if shown {
+            if let Some(host) = &mut self.host {
+                host.set_geometry(&self.geom, self.mon.top);
+            }
+            self.sync_keyboard_hook();
+        }
+    }
+
     fn poll(&mut self) {
         if TAB_SWITCHER_OPEN.load(Ordering::Relaxed) {
             self.focus_lost_since = None;
@@ -2401,7 +2803,11 @@ impl AppState {
                 }
             }
             PanelState::Shown => {
-                let active_hwnd = self.site_hwnds.get(self.active_site).and_then(|&h| h);
+                let active_hwnd = if self.webview_mode() {
+                    self.host.as_ref().map(|h| h.hwnd())
+                } else {
+                    self.site_hwnds.get(self.active_site).and_then(|&h| h)
+                };
                 let Some(hwnd) = active_hwnd.filter(|&h| is_window_showing(h)) else {
                     if self.active_site < self.site_hwnds.len() {
                         if let Some(old) = self.site_hwnds[self.active_site] {
@@ -2415,7 +2821,7 @@ impl AppState {
                 };
 
                 let fg = unsafe { GetForegroundWindow() };
-                let edge_focused = !fg.is_null() && is_owned_by_edge(fg, hwnd);
+                let edge_focused = !fg.is_null() && self.is_panel_fg(fg, hwnd);
                 if !edge_focused {
                     self.edge_focused_since = None;
                 }
@@ -2428,7 +2834,9 @@ impl AppState {
                         && now.duration_since(since).as_millis() >= FOCUS_STABLE_MS
                     {
                         self.focus_acquired_since_show = true;
-                        set_edge_topmost(hwnd, false);
+                        if !self.webview_mode() {
+                            set_edge_topmost(hwnd, false);
+                        }
                     }
                     self.focus_lost_since = None;
                 } else if !self.modal_open
@@ -2460,7 +2868,7 @@ impl AppState {
                     }
                 }
 
-                if !self.modal_open && self.geom.tab_bar_h > 0 {
+                if !self.webview_mode() && !self.modal_open && self.geom.tab_bar_h > 0 {
                     if let Some(tb) = &self.tab_bar {
                         if !is_window_above(tb.hwnd(), hwnd) {
                             tb.bring_to_top();
@@ -2469,7 +2877,7 @@ impl AppState {
                 }
 
                 // Live-sync TopBar & persist if user directly drags Edge's own window borders.
-                if self.active_drag.is_none() {
+                if !self.webview_mode() && self.active_drag.is_none() {
                     if let Some((rx, _web_top, rw, rh)) = read_edge_visible_rect(
                         hwnd,
                         self.current_insets(),
@@ -2511,6 +2919,11 @@ impl AppState {
                     }
                 }
 
+                if self.host.as_ref().is_some_and(|h| h.popup_active()) {
+                    self.away_since = None;
+                    return;
+                }
+
                 if self.pinned
                     || self.modal_open
                     || self.active_drag.is_some()
@@ -2549,9 +2962,9 @@ impl AppState {
                 }
 
                 if !fg.is_null() {
-                    let is_owned_popup = fg != hwnd && is_owned_by_edge(fg, hwnd);
+                    let is_owned_popup = fg != hwnd && self.is_panel_fg(fg, hwnd);
                     let keep_focused =
-                        self.cfg.keep_open_when_focused && is_owned_by_edge(fg, hwnd);
+                        self.cfg.keep_open_when_focused && self.is_panel_fg(fg, hwnd);
                     if is_owned_popup || keep_focused {
                         self.away_since = None;
                         return;
@@ -2605,6 +3018,7 @@ impl AppState {
         self.anim_proxy.take();
         self.tab_switcher.take();
         self.site_snapshots.clear();
+        self.host.take();
         self.tab_bar.take();
         for slot in &mut self.site_hwnds {
             if let Some(hwnd) = slot.take() {
@@ -2641,7 +3055,13 @@ unsafe extern "system" fn controller_wnd_proc(
                 TIMER_PRELOAD => {
                     KillTimer(hwnd, TIMER_PRELOAD);
                     if state.cfg.preload_default_site && !state.cfg.sites.is_empty() {
-                        let _ = state.ensure_site_window(state.active_site);
+                        if state.cfg.host_type == HostType::WebView2 {
+                            if state.ensure_web_host() {
+                                state.sync_web_sites();
+                            }
+                        } else {
+                            let _ = state.ensure_site_window(state.active_site);
+                        }
                     }
                 }
                 TIMER_TAB_HOLD => {
@@ -2762,6 +3182,50 @@ unsafe extern "system" fn controller_wnd_proc(
             state.show_tabbar_context_menu(site_idx);
             0
         }
+        WM_APP_HOST_ENV_FAILED => {
+            let detail = state
+                .host
+                .as_ref()
+                .and_then(|h| h.env_failure_text())
+                .unwrap_or_default();
+            trace(&format!("WebView2: 环境不可用，回退旧 Edge 宿主: {detail}"));
+            if let Some(tray) = &state.tray {
+                tray.show_balloon(
+                    "TopPeek",
+                    "WebView2 运行时不可用或初始化失败，已回退到 Edge 模式。\n可安装 Microsoft Edge WebView2 Runtime 后重试，或在 config.ini 保留 HostType=edge。",
+                );
+            }
+            if state.cfg.host_type == HostType::WebView2 {
+                state.fallback_to_edge_host();
+            }
+            0
+        }
+        WM_APP_HOST_TAB => {
+            state.cycle_site(true);
+            0
+        }
+        WM_APP_HOST_ESC => {
+            state.pinned = false;
+            if let Some(tb) = &mut state.tab_bar {
+                tb.update_data(
+                    &state.cfg.sites,
+                    state.active_site,
+                    false,
+                    state.mon.dpi,
+                    state.cfg.theme,
+                );
+            }
+            state.start_slide_out();
+            0
+        }
+        WM_APP_HOST_DPI => {
+            if matches!(state.panel_state, PanelState::Hidden) {
+                state.refresh_monitor_geometry();
+            } else {
+                state.apply_layout_live();
+            }
+            0
+        }
         WM_APP_TAB_HOLD_DOWN => {
             TAB_FORWARD.store(wparam != 0, Ordering::Relaxed);
             if TAB_IS_HELD.load(Ordering::Relaxed) {
@@ -2791,8 +3255,8 @@ unsafe extern "system" fn controller_wnd_proc(
                 && !matches!(state.panel_state, PanelState::Hidden)
             {
                 let fg_hwnd = wparam as HWND;
-                if let Some(edge_hwnd) = state.site_hwnds.get(state.active_site).and_then(|&h| h) {
-                    if !fg_hwnd.is_null() && is_owned_by_edge(fg_hwnd, edge_hwnd) {
+                if let Some(panel_hwnd) = state.active_panel_hwnd() {
+                    if !fg_hwnd.is_null() && state.is_panel_fg(fg_hwnd, panel_hwnd) {
                         state.edge_focused_since.get_or_insert_with(Instant::now);
                         state.focus_lost_since = None;
                         if state.anim_proxy.as_ref().is_some_and(|p| p.is_active()) {
@@ -2812,7 +3276,7 @@ unsafe extern "system" fn controller_wnd_proc(
                             && is_fullscreen_active(&state.mon, &state.managed_hwnds())
                         {
                             state.hide_panel_immediately();
-                        } else {
+                        } else if !state.host.as_ref().is_some_and(|h| h.popup_active()) {
                             if !state.pinned
                                 && state.focus_acquired_since_show
                                 && state.active_drag.is_none()
@@ -2828,7 +3292,7 @@ unsafe extern "system" fn controller_wnd_proc(
                                 state.focus_lost_since.get_or_insert(Instant::now());
                             }
                             if state.pinned && matches!(state.panel_state, PanelState::Shown) {
-                                set_edge_topmost(edge_hwnd, true);
+                                set_edge_topmost(panel_hwnd, true);
                                 if let Some(tb) = &state.tab_bar {
                                     tb.bring_to_top();
                                 }
@@ -3013,12 +3477,34 @@ unsafe fn run_app() {
         let state_ref = &mut *state_ptr;
         state_ref.tray = TrayIcon::create(hwnd);
         state_ref.anim_proxy = AnimProxy::create();
-        state_ref.tab_bar = TabBar::create(
-            hwnd,
-            &state_ref.cfg.sites,
-            state_ref.mon.dpi,
-            state_ref.cfg.theme,
-        );
+        let host_hwnd = if state_ref.cfg.host_type == HostType::WebView2 {
+            if state_ref.ensure_web_host() {
+                state_ref.host.as_ref().map(|h| h.hwnd())
+            } else {
+                // 宿主窗口创建失败：本次会话直接回退旧 Edge 宿主。
+                state_ref.cfg.host_type = HostType::Edge;
+                state_ref.edge_exe = find_edge_exe(&state_ref.cfg.edge_path);
+                None
+            }
+        } else {
+            None
+        };
+        state_ref.tab_bar = if let Some(host_hwnd) = host_hwnd {
+            TabBar::create_child(
+                host_hwnd,
+                hwnd,
+                &state_ref.cfg.sites,
+                state_ref.mon.dpi,
+                state_ref.cfg.theme,
+            )
+        } else {
+            TabBar::create(
+                hwnd,
+                &state_ref.cfg.sites,
+                state_ref.mon.dpi,
+                state_ref.cfg.theme,
+            )
+        };
         state_ref.tab_switcher = TabSwitcher::create(hwnd);
         if let Some(tb) = &mut state_ref.tab_bar {
             TABBAR_HWND.store(tb.hwnd() as isize, Ordering::Relaxed);

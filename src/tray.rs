@@ -4,7 +4,8 @@ use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{HWND, POINT};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+    Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE,
+    NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos, GetSystemMetrics,
@@ -68,6 +69,28 @@ impl TrayIcon {
                 icon,
                 added: true,
             })
+        }
+    }
+
+    /// 托盘气泡提示（系统通知区信息气泡）。
+    pub fn show_balloon(&self, title: &str, body: &str) {
+        if !self.added {
+            return;
+        }
+        unsafe {
+            let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
+            nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+            nid.hWnd = self.hwnd;
+            nid.uID = 1;
+            nid.uFlags = NIF_INFO;
+            nid.dwInfoFlags = NIIF_INFO;
+            let t = to_wide(title);
+            let t_len = t.len().saturating_sub(1).min(nid.szInfoTitle.len() - 1);
+            nid.szInfoTitle[..t_len].copy_from_slice(&t[..t_len]);
+            let b = to_wide(body);
+            let b_len = b.len().saturating_sub(1).min(nid.szInfo.len() - 1);
+            nid.szInfo[..b_len].copy_from_slice(&b[..b_len]);
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
         }
     }
 

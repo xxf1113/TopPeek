@@ -40,6 +40,13 @@ pub enum Theme {
     Dark,
 }
 
+/// 面板宿主类型：内置 WebView2（默认）或旧版托管 Edge 窗口（可回退）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostType {
+    WebView2,
+    Edge,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HotkeySpec {
     pub modifiers: u32,
@@ -72,6 +79,12 @@ pub struct Config {
     pub auto_focus_on_show: bool,
     pub edge_path: String,
     pub edge_profile: String,
+    /// [Behavior] HostType：webview2（默认）/ edge（旧版逻辑，可回退）
+    pub host_type: HostType,
+    /// [Behavior] MaxPreloadSites：WebView2 宿主预加载上限，0 = 不限（全站预加载）
+    pub max_preload_sites: usize,
+    /// [Behavior] Portable：1 = WebView2 用户数据目录放到 EXE 同目录
+    pub portable: bool,
 }
 
 const DEFAULT_HIDE_DELAY_MS: u32 = 120;
@@ -136,6 +149,12 @@ AutoFocusOnShow=1
 EdgePath=
 ; Edge 配置文件目录名（留空使用 Edge 默认配置，如 Default 或 Profile 1）
 EdgeProfile=
+; 面板宿主类型：webview2（内置 WebView2，默认）/ edge（旧版托管 Edge 窗口，可回退）
+HostType=webview2
+; WebView2 宿主预加载站点数量上限（0=不限，全站预加载）
+MaxPreloadSites=0
+; 便携模式：1=WebView2 用户数据目录放到 EXE 同目录（默认放 %LOCALAPPDATA%\TopPeek\WebView2Data）
+Portable=0
 "#;
 
 impl Default for Config {
@@ -177,6 +196,9 @@ impl Default for Config {
             auto_focus_on_show: true,
             edge_path: String::new(),
             edge_profile: String::new(),
+            host_type: HostType::WebView2,
+            max_preload_sites: 0,
+            portable: false,
         }
     }
 }
@@ -362,6 +384,19 @@ pub fn parse_ini(content: &str) -> Config {
                 }
                 "edgepath" => cfg.edge_path = val.to_string(),
                 "edgeprofile" => cfg.edge_profile = val.to_string(),
+                "hosttype" => {
+                    cfg.host_type = if val.trim().eq_ignore_ascii_case("edge") {
+                        HostType::Edge
+                    } else {
+                        HostType::WebView2
+                    };
+                }
+                "maxpreloadsites" => {
+                    if let Ok(n) = val.parse::<usize>() {
+                        cfg.max_preload_sites = n.min(64);
+                    }
+                }
+                "portable" => cfg.portable = parse_bool(val, cfg.portable),
                 _ => {}
             },
             "appearance" if key.eq_ignore_ascii_case("theme") => {
