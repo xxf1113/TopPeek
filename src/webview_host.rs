@@ -264,14 +264,19 @@ fn pending_plan(
     };
     let active = active.min(loaded.len() - 1);
     let mut out = Vec::new();
-    if !loaded[active] && !pending[active] {
+    let active_new = !loaded[active] && !pending[active];
+    if active_new {
         out.push(active);
     }
+    // 活动站点本身也算占用一个名额：否则首次启动时总数会变成 max_preload + 1。
     let mut alive = loaded
         .iter()
         .zip(pending.iter())
         .filter(|(loaded, pending)| **loaded || **pending)
         .count();
+    if active_new {
+        alive += 1;
+    }
     for idx in 0..loaded.len() {
         if alive >= limit {
             break;
@@ -1264,6 +1269,14 @@ mod tests {
         let loaded = vec![true, false, false, false, false, false, false];
         let pending = vec![false; 7];
         assert_eq!(pending_plan(&loaded, &pending, 4, 1), vec![4]);
+    }
+
+    #[test]
+    fn fresh_start_active_counts_toward_preload_budget() {
+        // 首次启动（无任何已加载会话），MaxPreloadSites=2、活动站点 0：总共只应建 2 个 controller。
+        let loaded = vec![false; 4];
+        let pending = vec![false; 4];
+        assert_eq!(pending_plan(&loaded, &pending, 0, 2), vec![0, 1]);
     }
 
     #[test]
