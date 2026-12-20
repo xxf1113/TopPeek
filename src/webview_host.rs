@@ -229,43 +229,60 @@ impl HostCore {
         if self.env.is_none() || self.sessions.is_empty() {
             return Vec::new();
         }
-        let limit = if self.max_preload == 0 {
-            usize::MAX
-        } else {
-            self.max_preload.max(1)
-        };
-        let mut out = Vec::new();
-        let active = self.active.min(self.sessions.len() - 1);
-        // 1) 活动站点：不受预加载上限约束（切换时必须立刻有内容，避免白屏）。
-        {
-            let session = &mut self.sessions[active];
-            if session.controller.is_none() && !session.pending {
-                session.pending = true;
-                out.push(session.url.clone());
-            }
-        }
-        // 2) 其余站点：按配置顺序补齐，直到达到上限（含已存在与在建会话）。
-        let mut alive = self
+        let loaded: Vec<bool> = self
             .sessions
             .iter()
-            .filter(|s| s.controller.is_some() || s.pending)
-            .count();
-        for idx in 0..self.sessions.len() {
-            if alive >= limit {
-                break;
-            }
-            if idx == active {
-                continue;
-            }
+            .map(|s| s.controller.is_some())
+            .collect();
+        let pending: Vec<bool> = self.sessions.iter().map(|s| s.pending).collect();
+        let mut out = Vec::new();
+        for idx in pending_plan(&loaded, &pending, self.active, self.max_preload) {
             let session = &mut self.sessions[idx];
-            if session.controller.is_none() && !session.pending {
-                session.pending = true;
-                out.push(session.url.clone());
-                alive += 1;
-            }
+            session.pending = true;
+            out.push(session.url.clone());
         }
         out
     }
+}
+
+/// 计算本轮应该新建 controller 的会话下标（与 COM 无关，便于单测）：
+/// 活动站点总是入选（不受预加载上限约束）；其余站点按配置顺序补齐，
+/// 直到“已加载 + 在建”的会话数达到 `max_preload`（`0` = 不限）。
+fn pending_plan(
+    loaded: &[bool],
+    pending: &[bool],
+    active: usize,
+    max_preload: usize,
+) -> Vec<usize> {
+    if loaded.is_empty() || loaded.len() != pending.len() {
+        return Vec::new();
+    }
+    let limit = if max_preload == 0 {
+        usize::MAX
+    } else {
+        max_preload.max(1)
+    };
+    let active = active.min(loaded.len() - 1);
+    let mut out = Vec::new();
+    if !loaded[active] && !pending[active] {
+        out.push(active);
+    }
+    let mut alive = loaded
+        .iter()
+        .zip(pending.iter())
+        .filter(|(loaded, pending)| **loaded || **pending)
+        .count();
+    for idx in 0..loaded.len() {
+        if alive >= limit {
+            break;
+        }
+        if idx == active || loaded[idx] || pending[idx] {
+            continue;
+        }
+        out.push(idx);
+        alive += 1;
+    }
+    out
 }
 
 fn close_session(session: SiteSession) {
@@ -1234,5 +1251,33 @@ unsafe extern "system" fn panel_wnd_proc(
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pending_plan;
+
+    #[test]
+    fn active_site_loads_even_when_preload_budget_is_full() {
+        // MaxPreloadSites=1，站点 0 已加载；切到第 5 个站点时必须立刻懒加载它（否则白屏）。
+        let loaded = vec![true, false, false, false, false, false, false];
+        let pending = vec![false; 7];
+        assert_eq!(pending_plan(&loaded, &pending, 4, 1), vec![4]);
+    }
+
+    #[test]
+    fn preload_fills_budget_after_counting_loaded_sessions() {
+        // 已加载 1 个、限额 2：只再补 1 个，且按配置顺序取第一个未加载站点。
+        let loaded = vec![true, false, false, false];
+        let pending = vec![false; 4];
+        assert_eq!(pending_plan(&loaded, &pending, 0, 2), vec![1]);
+    }
+
+    #[test]
+    fn unlimited_preload_starts_everything_active_first() {
+        let loaded = vec![false; 4];
+        let pending = vec![false; 4];
+        assert_eq!(pending_plan(&loaded, &pending, 2, 0), vec![2, 0, 1, 3]);
     }
 }
