@@ -21,7 +21,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, ExecuteScriptCompletedHandler,
-    NewWindowRequestedEventHandler,
+    NewWindowRequestedEventHandler, WindowCloseRequestedEventHandler,
 };
 use windows::core::{Interface, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{BOOL as WinBool, HWND as WinHWND, RECT as WinRect};
@@ -65,10 +65,49 @@ const DARK_BG: COLORREF = 0x001F_1A18; // #181A1F (COLORREF = 0x00BBGGRR)
 const LIGHT_BORDER: COLORREF = 0x00D9_D9D9;
 const DARK_BORDER: COLORREF = 0x0034_2D2A; // #2A2D34
 
-const FOCUS_INPUT_SCRIPT: &str = "(() => { try { \
-    const el = document.querySelector('textarea, input[type=text], input[type=search], [contenteditable=true]'); \
-    if (el) { el.focus(); } \
-} catch (e) {} })();";
+/// 聚焦网页输入区域：过滤不可见/只读/搜索框，按“页面靠下 + 宽度大 + 提示词命中”打分后聚焦。
+/// 返回 `focused:<TAG>:<score>`（失败返回空串），便于在日志里核对命中结果。
+const FOCUS_INPUT_SCRIPT: &str = r#"(() => {
+  try {
+    const hint = /prompt|message|ask|提问|输入/i;
+    const visible = (el) => {
+      if (el.disabled || el.readOnly) return false;
+      if (el.offsetParent === null) return false;
+      if (!el.getClientRects || el.getClientRects().length === 0) return false;
+      const st = window.getComputedStyle(el);
+      if (!st || st.visibility === 'hidden' || st.display === 'none') return false;
+      const r = el.getBoundingClientRect();
+      if (r.width < 4 || r.height < 4) return false;
+      return true;
+    };
+    const selector = 'textarea, [contenteditable="true"], input[type="text"], input:not([type])';
+    let best = null;
+    let bestScore = -Infinity;
+    const nodes = document.querySelectorAll(selector);
+    for (let i = 0; i < nodes.length; i++) {
+      const el = nodes[i];
+      if (el.tagName === 'INPUT' && el.type === 'search') continue;
+      if (!visible(el)) continue;
+      const r = el.getBoundingClientRect();
+      const text = [el.placeholder, el.getAttribute('aria-label'), el.name, el.id]
+        .filter(Boolean)
+        .join(' ');
+      let score = r.top + r.width * 0.5;
+      if (hint.test(text)) score += 500;
+      if (score > bestScore) {
+        bestScore = score;
+        best = el;
+      }
+    }
+    if (!best) return '';
+    best.focus();
+    best.scrollIntoView({ block: 'center' });
+    return 'focused:' + (best.tagName || '') + ':' + Math.round(bestScore);
+  } catch (e) {
+    return '';
+  }
+})();
+"#;
 
 struct SiteSession {
     url: String,
@@ -184,27 +223,45 @@ impl HostCore {
         self.collect_pending()
     }
 
-    /// 选取应启动的会话：激活站优先，其次按配置顺序；受 max_preload 上限约束（0=不限）。
+    /// 选取应启动的会话：活动站点总是可以懒加载；其余站点受 max_preload 上限约束（0=不限）。
+    /// 上限按“已有/在建会话”计数，避免把名额浪费在已加载站点上导致目标站点白屏。
     fn collect_pending(&mut self) -> Vec<String> {
-        if self.env.is_none() {
+        if self.env.is_none() || self.sessions.is_empty() {
             return Vec::new();
         }
         let limit = if self.max_preload == 0 {
-            self.sessions.len()
+            usize::MAX
         } else {
-            self.max_preload.min(self.sessions.len())
+            self.max_preload.max(1)
         };
-        let mut order: Vec<usize> = (0..self.sessions.len()).collect();
-        if let Some(pos) = order.iter().position(|&i| i == self.active) {
-            order.remove(pos);
-            order.insert(0, pos);
-        }
         let mut out = Vec::new();
-        for idx in order.into_iter().take(limit) {
+        let active = self.active.min(self.sessions.len() - 1);
+        // 1) 活动站点：不受预加载上限约束（切换时必须立刻有内容，避免白屏）。
+        {
+            let session = &mut self.sessions[active];
+            if session.controller.is_none() && !session.pending {
+                session.pending = true;
+                out.push(session.url.clone());
+            }
+        }
+        // 2) 其余站点：按配置顺序补齐，直到达到上限（含已存在与在建会话）。
+        let mut alive = self
+            .sessions
+            .iter()
+            .filter(|s| s.controller.is_some() || s.pending)
+            .count();
+        for idx in 0..self.sessions.len() {
+            if alive >= limit {
+                break;
+            }
+            if idx == active {
+                continue;
+            }
             let session = &mut self.sessions[idx];
             if session.controller.is_none() && !session.pending {
                 session.pending = true;
                 out.push(session.url.clone());
+                alive += 1;
             }
         }
         out
@@ -446,11 +503,15 @@ impl PanelHost {
     }
 
     pub fn set_active(&mut self, idx: usize) {
-        let mut core = self.core.borrow_mut();
-        if idx < core.sessions.len() {
-            core.active = idx;
+        {
+            let mut core = self.core.borrow_mut();
+            if idx < core.sessions.len() {
+                core.active = idx;
+            }
+            core.apply_active();
         }
-        core.apply_active();
+        // 先 drop 掉可变借用，再触发懒加载：目标站点不在初始预加载窗口内时也能立刻出内容。
+        start_pending_controllers(&self.core);
     }
 
     pub fn set_geometry(&mut self, geom: &PanelGeometry, window_y: i32) {
@@ -544,7 +605,12 @@ impl PanelHost {
         }
         if let Some(webview) = webview {
             let script = HSTRING::from(FOCUS_INPUT_SCRIPT);
-            let handler = ExecuteScriptCompletedHandler::create(Box::new(|_hr, _json| Ok(())));
+            let handler = ExecuteScriptCompletedHandler::create(Box::new(|_hr, json: String| {
+                if !json.is_empty() {
+                    crate::trace(&format!("WebView2: focus -> {json}"));
+                }
+                Ok(())
+            }));
             unsafe {
                 let _ = webview.ExecuteScript(PCWSTR(script.as_ptr()), &handler);
             }
@@ -695,29 +761,19 @@ fn start_controller(rc: &Rc<RefCell<HostCore>>, url: String) {
     }
 }
 
-fn configure_page(
+/// 统一给某个 webview 套用主题与 UA/背景色（主站点与 OAuth 弹窗共用，避免两份拼装逻辑）。
+fn apply_page_appearance(
     controller: &ICoreWebView2Controller,
     webview: &ICoreWebView2,
-    rc: &Rc<RefCell<HostCore>>,
+    theme: Theme,
+    ua: &str,
 ) {
-    let (theme, ua, bounds, scheme) = {
-        let core = rc.borrow();
-        (core.theme, core.ua.clone(), core.web_bounds, {
-            if core.theme == Theme::Dark {
-                COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK
-            } else {
-                COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT
-            }
-        })
+    let scheme = if theme == Theme::Dark {
+        COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK
+    } else {
+        COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT
     };
-
     unsafe {
-        let _ = controller.SetBounds(WinRect {
-            left: bounds.left,
-            top: bounds.top,
-            right: bounds.right,
-            bottom: bounds.bottom,
-        });
         if let Ok(ctrl2) = controller.cast::<ICoreWebView2Controller2>() {
             let (a, r, g, b) = match theme {
                 Theme::Light => (255u8, 255u8, 255u8, 255u8),
@@ -735,11 +791,32 @@ fn configure_page(
             let _ = settings.SetIsStatusBarEnabled(WinBool(0));
             let _ = settings.SetIsZoomControlEnabled(WinBool(0));
             if let Ok(settings2) = settings.cast::<ICoreWebView2Settings2>() {
-                let _ = settings2.SetUserAgent(PCWSTR(HSTRING::from(ua.as_str()).as_ptr()));
+                let _ = settings2.SetUserAgent(PCWSTR(HSTRING::from(ua).as_ptr()));
             }
         }
     }
     set_webview_theme(webview, scheme);
+}
+
+fn configure_page(
+    controller: &ICoreWebView2Controller,
+    webview: &ICoreWebView2,
+    rc: &Rc<RefCell<HostCore>>,
+) {
+    let (theme, ua, bounds) = {
+        let core = rc.borrow();
+        (core.theme, core.ua.clone(), core.web_bounds)
+    };
+
+    unsafe {
+        let _ = controller.SetBounds(WinRect {
+            left: bounds.left,
+            top: bounds.top,
+            right: bounds.right,
+            bottom: bounds.bottom,
+        });
+    }
+    apply_page_appearance(controller, webview, theme, &ua);
 
     // OAuth 等新窗口：deferral 挂起直到我们自建弹窗完成，期间暂停自动收起。
     let rc_nw = rc.clone();
@@ -764,6 +841,14 @@ fn configure_page(
             let Some(args) = args else {
                 return Ok(());
             };
+            // 只处理 KEY_DOWN：KEY_UP / SYSTEM_KEY_DOWN / SYSTEM_KEY_UP 直接放过，
+            // 否则一次按键会转发两次（短按变成连切两站）。
+            let mut kind: COREWEBVIEW2_KEY_EVENT_KIND = COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN;
+            if unsafe { args.KeyEventKind(&mut kind) }.is_err()
+                || kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
+            {
+                return Ok(());
+            }
             let mut vk = 0u32;
             if unsafe { args.VirtualKey(&mut vk) }.is_err() {
                 return Ok(());
@@ -811,11 +896,12 @@ fn handle_new_window(rc: &Rc<RefCell<HostCore>>, args: ICoreWebView2NewWindowReq
             String::new()
         }
     };
-    let (env, panel_hwnd, allow) = {
+    let (env, panel_hwnd, theme, allow) = {
         let core = rc.borrow();
         (
             core.env.clone(),
             core.panel_hwnd,
+            core.theme,
             core.popups.len() < MAX_POPUPS,
         )
     };
@@ -823,7 +909,7 @@ fn handle_new_window(rc: &Rc<RefCell<HostCore>>, args: ICoreWebView2NewWindowReq
         let _ = unsafe { deferral.Complete() };
         return;
     };
-    let Some(popup_hwnd) = create_popup_window(panel_hwnd, &uri, rc) else {
+    let Some(popup_hwnd) = create_popup_window(panel_hwnd, &uri, rc, theme) else {
         let _ = unsafe { deferral.Complete() };
         return;
     };
@@ -853,15 +939,48 @@ fn handle_new_window(rc: &Rc<RefCell<HostCore>>, args: ICoreWebView2NewWindowReq
                             bottom: bounds.1,
                         });
                         let _ = controller.SetIsVisible(WinBool(1));
-                        let _ = args.SetNewWindow(&webview);
                     }
+                    // 弹窗也套用主题/UA/背景色（与主站点同一份逻辑）。
+                    let (theme, ua) = {
+                        let core = rc_cb.borrow();
+                        (core.theme, core.ua.clone())
+                    };
+                    apply_page_appearance(&controller, &webview, theme, &ua);
+                    // 页面自己发起关闭（window.close）时销毁弹窗；计数与 controller 清理
+                    // 统一在 popup_wnd_proc 的 WM_DESTROY 里做一次，这里不重复递减。
+                    let popup_isize = popup_hwnd as isize;
+                    let mut close_token = EventRegistrationToken::default();
+                    let close_handler = WindowCloseRequestedEventHandler::create(Box::new(
+                        move |_sender, _args| {
+                            let h = popup_isize as HWND;
+                            unsafe {
+                                if IsWindow(h) != 0 {
+                                    DestroyWindow(h);
+                                }
+                            }
+                            Ok(())
+                        },
+                    ));
+                    if unsafe { webview.add_WindowCloseRequested(&close_handler, &mut close_token) }
+                        .is_err()
+                    {
+                        crate::trace("WebView2: 弹窗 add_WindowCloseRequested 注册失败");
+                    }
+                    // 先把 controller/webview 记进弹窗条目，确保任何失败路径下 WM_DESTROY 都能 Close() 掉它。
                     with_popup_entry(&rc_cb, popup_hwnd, |core| {
                         for p in core.popups.iter_mut().filter(|p| p.hwnd == popup_hwnd) {
                             p.controller = Some(controller.clone());
                             p.webview = Some(webview.clone());
                         }
                     });
-                    delivered = true;
+                    if unsafe { args.SetNewWindow(&webview) }.is_ok() {
+                        if let Err(err) =
+                            unsafe { args.SetHandled(windows::Win32::Foundation::BOOL(1)) }
+                        {
+                            crate::trace(&format!("WebView2: 弹窗 SetHandled 失败: {err:?}"));
+                        }
+                        delivered = true;
+                    }
                 }
             }
             if !delivered {
@@ -907,7 +1026,12 @@ fn client_rect(hwnd: HWND) -> (i32, i32) {
     }
 }
 
-fn create_popup_window(owner: HWND, uri: &str, rc: &Rc<RefCell<HostCore>>) -> Option<HWND> {
+fn create_popup_window(
+    owner: HWND,
+    uri: &str,
+    rc: &Rc<RefCell<HostCore>>,
+    theme: Theme,
+) -> Option<HWND> {
     unsafe {
         let hinst = GetModuleHandleW(std::ptr::null());
         let class = wide("TopPeekWebPopup");
@@ -955,6 +1079,7 @@ fn create_popup_window(owner: HWND, uri: &str, rc: &Rc<RefCell<HostCore>>) -> Op
             return None;
         }
         ShowWindow(hwnd, SW_SHOWNORMAL);
+        apply_dwm_attrs(hwnd, theme);
         SetForegroundWindow(hwnd);
         Some(hwnd)
     }

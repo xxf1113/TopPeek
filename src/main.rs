@@ -2513,10 +2513,13 @@ impl AppState {
             PanelState::Shown | PanelState::Showing { .. } | PanelState::Switching { .. }
         );
         if shown {
-            self.sync_web_sites();
+            // 先更新 active 再同步站点：目标站点可能不在预加载窗口内，需要立刻懒加载（避免白屏）。
             if let Some(host) = &mut self.host {
                 host.set_active(idx);
-                if self.cfg.auto_focus_on_show {
+            }
+            self.sync_web_sites();
+            if self.cfg.auto_focus_on_show {
+                if let Some(host) = &mut self.host {
                     host.focus_active_input();
                 }
             }
