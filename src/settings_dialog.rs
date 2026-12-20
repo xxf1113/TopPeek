@@ -16,7 +16,6 @@ use windows_sys::Win32::Graphics::Gdi::{
     OUT_DEFAULT_PRECIS, PAINTSTRUCT, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::UI::Controls::{BST_CHECKED, BST_UNCHECKED};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyState, SetFocus, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, VK_BACK, VK_CONTROL,
     VK_DELETE, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
@@ -24,18 +23,16 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
     GetWindowLongPtrW, IsDialogMessageW, LoadCursorW, PostQuitMessage, RegisterClassExW,
-    SendMessageW, SetWindowLongPtrW, SetWindowTextW, ShowWindow, TranslateMessage, BM_GETCHECK,
-    BM_SETCHECK, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CREATESTRUCTW, DLGC_WANTALLKEYS,
-    GWLP_USERDATA, IDCANCEL, IDC_ARROW, IDOK, MSG, SW_SHOW, WM_CHAR, WM_CLOSE, WM_COMMAND,
-    WM_CREATE, WM_CTLCOLORBTN, WM_CTLCOLORDLG, WM_CTLCOLORSTATIC, WM_ERASEBKGND, WM_GETDLGCODE,
-    WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_PAINT, WM_SETFOCUS, WM_SYSCHAR, WM_SYSKEYDOWN,
-    WM_SYSKEYUP, WNDCLASSEXW, WS_CAPTION, WS_CHILD, WS_EX_DLGMODALFRAME, WS_EX_TOPMOST, WS_POPUP,
-    WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    SendMessageW, SetWindowLongPtrW, SetWindowTextW, ShowWindow, TranslateMessage,
+    BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CREATESTRUCTW, DLGC_WANTALLKEYS, GWLP_USERDATA, IDCANCEL,
+    IDC_ARROW, IDOK, MSG, SW_SHOW, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_CTLCOLORDLG,
+    WM_CTLCOLORSTATIC, WM_ERASEBKGND, WM_GETDLGCODE, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
+    WM_PAINT, WM_SETFOCUS, WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSEXW, WS_CAPTION,
+    WS_CHILD, WS_EX_DLGMODALFRAME, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
 
 pub struct SettingsDialogResult {
     pub toggle_hotkey: Option<HotkeySpec>,
-    pub preload_all_sites: bool,
 }
 
 const fn rgb(r: u8, g: u8, b: u8) -> u32 {
@@ -60,7 +57,6 @@ const COL_DARK_ACCENT: u32 = rgb(96, 165, 250);
 
 const ID_RESTORE_DEFAULT: i32 = 301;
 const ID_CLEAR_HOTKEY: i32 = 302;
-const ID_PRELOAD_CHECK: i32 = 303;
 
 const BOX_CLASS: &str = "TopHoverPanelHotkeyBox";
 
@@ -70,7 +66,6 @@ struct SettingsState {
     hotkey_label: HWND,
     hint_label: HWND,
     err_label: HWND,
-    preload_check: HWND,
     draft: Option<HotkeySpec>,
     recording: bool,
     bg_col: u32,
@@ -112,7 +107,6 @@ unsafe fn end_recording(state: &mut SettingsState) {
 
 pub fn show_settings_dialog(
     current: Option<&HotkeySpec>,
-    current_preload_all: bool,
     anchor_x: i32,
     anchor_y: i32,
     dpi: u32,
@@ -157,28 +151,25 @@ pub fn show_settings_dialog(
 
         let hinst = GetModuleHandleW(null_mut());
         let class_name = to_wide("TopHoverPanelSettingsDialog");
-        let box_class = to_wide(BOX_CLASS);
-        static REGISTERED: std::sync::Once = std::sync::Once::new();
-        REGISTERED.call_once(|| {
-            let mut wc: WNDCLASSEXW = std::mem::zeroed();
-            wc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
-            wc.lpfnWndProc = Some(settings_dialog_proc);
-            wc.hInstance = hinst;
-            wc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
-            wc.lpszClassName = class_name.as_ptr();
-            RegisterClassExW(&wc);
+        let mut wc: WNDCLASSEXW = std::mem::zeroed();
+        wc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
+        wc.lpfnWndProc = Some(settings_dialog_proc);
+        wc.hInstance = hinst;
+        wc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
+        wc.lpszClassName = class_name.as_ptr();
+        RegisterClassExW(&wc);
 
-            let mut bwc: WNDCLASSEXW = std::mem::zeroed();
-            bwc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
-            bwc.lpfnWndProc = Some(hotkey_box_proc);
-            bwc.hInstance = hinst;
-            bwc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
-            bwc.lpszClassName = box_class.as_ptr();
-            RegisterClassExW(&bwc);
-        });
+        let box_class = to_wide(BOX_CLASS);
+        let mut bwc: WNDCLASSEXW = std::mem::zeroed();
+        bwc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
+        bwc.lpfnWndProc = Some(hotkey_box_proc);
+        bwc.hInstance = hinst;
+        bwc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
+        bwc.lpszClassName = box_class.as_ptr();
+        RegisterClassExW(&bwc);
 
         let win_w = scale(430, dpi);
-        let win_h = scale(280, dpi);
+        let win_h = scale(236, dpi);
         let mon = primary_monitor();
         let x = anchor_x.clamp(
             mon.work_left + 8,
@@ -200,7 +191,6 @@ pub fn show_settings_dialog(
             hotkey_label: null_mut(),
             hint_label: null_mut(),
             err_label: null_mut(),
-            preload_check: null_mut(),
             draft: current.cloned(),
             recording: false,
             bg_col,
@@ -273,7 +263,7 @@ pub fn show_settings_dialog(
         let cw = win_w - pad * 2;
         let label_h = scale(18, dpi);
         let card_top = scale(30, dpi);
-        let card_h = scale(168, dpi);
+        let card_h = scale(124, dpi);
         let card_pad = scale(12, dpi);
         let box_h = scale(30, dpi);
         let btn_w = scale(84, dpi);
@@ -391,32 +381,6 @@ pub fn show_settings_dialog(
             hinst,
             null_mut(),
         );
-        let preload_check = CreateWindowExW(
-            0,
-            btn_cls.as_ptr(),
-            to_wide("启动时预加载全部站点（切换免等待，会闪窗且占内存）").as_ptr(),
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | (BS_AUTOCHECKBOX as u32),
-            pad + card_pad,
-            card_top + scale(138, dpi),
-            cw - card_pad * 2,
-            scale(20, dpi),
-            dlg,
-            ID_PRELOAD_CHECK as isize as HWND,
-            hinst,
-            null_mut(),
-        );
-        if !preload_check.is_null() {
-            SendMessageW(
-                preload_check,
-                BM_SETCHECK,
-                if current_preload_all {
-                    BST_CHECKED as WPARAM
-                } else {
-                    BST_UNCHECKED as WPARAM
-                },
-                0,
-            );
-        }
 
         let btn_y = card_top + card_h + scale(22, dpi);
         let ok_btn = CreateWindowExW(
@@ -456,7 +420,6 @@ pub fn show_settings_dialog(
             clear_btn,
             hint_label,
             err_label,
-            preload_check,
             ok_btn,
             cancel_btn,
         ] {
@@ -472,7 +435,6 @@ pub fn show_settings_dialog(
             st.hotkey_label = hotkey_label;
             st.hint_label = hint_label;
             st.err_label = err_label;
-            st.preload_check = preload_check;
         }
 
         ShowWindow(dlg, SW_SHOW);
@@ -658,7 +620,7 @@ unsafe fn paint_hotkey_box(hdc: HDC, hwnd: HWND, state: &SettingsState) {
     DeleteObject(border_brush);
 
     SetBkMode(hdc, TRANSPARENT as i32);
-    let old_font = SelectObject(hdc, state.font);
+    SelectObject(hdc, state.font);
     let (text, color) = if state.recording {
         ("请按下组合键...".to_string(), state.muted_col)
     } else if let Some(hk) = &state.draft {
@@ -681,7 +643,6 @@ unsafe fn paint_hotkey_box(hdc: HDC, hwnd: HWND, state: &SettingsState) {
         &mut text_rect,
         DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX,
     );
-    SelectObject(hdc, old_font);
 }
 
 unsafe extern "system" fn settings_dialog_proc(
@@ -712,7 +673,7 @@ unsafe extern "system" fn settings_dialog_proc(
             FillRect(hdc, &rc, state.bg_brush);
             let pad = scale(16, state.dpi);
             let card_top = scale(30, state.dpi);
-            let card_bottom = card_top + scale(168, state.dpi);
+            let card_bottom = card_top + scale(124, state.dpi);
             let old_brush = SelectObject(hdc, state.card_brush);
             let old_pen = SelectObject(hdc, GetStockObject(NULL_PEN));
             RoundRect(
@@ -730,17 +691,6 @@ unsafe extern "system" fn settings_dialog_proc(
             0
         }
         WM_CTLCOLORDLG => state.bg_brush as LRESULT,
-        WM_CTLCOLORBTN => {
-            let ctrl = lparam as HWND;
-            if ctrl == state.preload_check {
-                let hdc = wparam as HDC;
-                SetBkColor(hdc, state.card_col);
-                SetTextColor(hdc, state.text_col);
-                state.card_brush as LRESULT
-            } else {
-                DefWindowProcW(hwnd, msg, wparam, lparam)
-            }
-        }
         WM_CTLCOLORSTATIC => {
             let hdc = wparam as HDC;
             let ctrl = lparam as HWND;
@@ -783,8 +733,6 @@ unsafe extern "system" fn settings_dialog_proc(
                 }
                 state.result = Some(SettingsDialogResult {
                     toggle_hotkey: state.draft.clone(),
-                    preload_all_sites: SendMessageW(state.preload_check, BM_GETCHECK, 0, 0)
-                        == BST_CHECKED as LRESULT,
                 });
                 state.done = true;
                 return 0;

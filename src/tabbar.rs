@@ -169,7 +169,6 @@ struct TabBarState {
     theme: Theme,
     dpi: u32,
     hover: Option<HitTarget>,
-    pressed: Option<HitTarget>,
     dragging_site: Option<usize>,
     tracking_leave: bool,
     seg_rect: Option<RECT>,
@@ -213,7 +212,6 @@ impl TabBar {
                 theme,
                 dpi,
                 hover: None,
-                pressed: None,
                 dragging_site: None,
                 tracking_leave: false,
                 seg_rect: None,
@@ -508,10 +506,6 @@ impl TabBar {
 
     pub fn hide(&self) {
         unsafe {
-            let state = &mut *self.state_ptr;
-            state.hover = None;
-            state.pressed = None;
-            state.tracking_leave = false;
             ShowWindow(self.hwnd, SW_HIDE);
         }
     }
@@ -642,13 +636,10 @@ fn recompute_layout(state: &mut TabBarState) {
 
     let site_count = state.sites.len();
     let drag_reserve = scale(12, dpi);
-    let hard_max_seg_right = (right_edge - seg_pad).max(margin);
-    let max_seg_right = (right_edge - drag_reserve)
-        .max(margin)
-        .min(hard_max_seg_right);
-    let avail_inner = (max_seg_right - margin - seg_pad * 2).max(0);
+    let max_seg_right = (right_edge - drag_reserve).max(margin + scale(72, dpi));
+    let avail_inner = (max_seg_right - margin - seg_pad * 2).max(48);
 
-    if site_count > 0 && avail_inner >= scale(36, dpi) {
+    if site_count > 0 {
         let ideal_widths: Vec<i32> = state
             .sites
             .iter()
@@ -667,11 +658,10 @@ fn recompute_layout(state: &mut TabBarState) {
             } else {
                 ideal_widths[idx]
             };
-            let room = max_seg_right - seg_pad - tab_x;
-            if room < scale(24, dpi) || (tab_w > room && idx > 0) {
+            if tab_x + tab_w > max_seg_right - seg_pad && idx > 0 {
                 break;
             }
-            let clamped_w = tab_w.min(room).max(1);
+            let clamped_w = tab_w.min((max_seg_right - seg_pad - tab_x).max(scale(36, dpi)));
             state.buttons.push(ButtonRect {
                 rect: RECT {
                     left: tab_x,
@@ -816,7 +806,6 @@ unsafe extern "system" fn tabbar_wnd_proc(
         }
         WM_MOUSELEAVE => {
             state.tracking_leave = false;
-            state.pressed = None;
             if state.hover.is_some() {
                 state.hover = None;
                 InvalidateRect(hwnd, null_mut(), 0);
@@ -828,9 +817,7 @@ unsafe extern "system" fn tabbar_wnd_proc(
                 x: (lparam as i16) as i32,
                 y: ((lparam >> 16) as i16) as i32,
             };
-            let hit = hit_test(state, pt);
-            state.pressed = hit;
-            match hit {
+            match hit_test(state, pt) {
                 None => {
                     PostMessageW(state.controller_hwnd, WM_TAB_BEGIN_DRAG, 0, 0);
                 }
@@ -852,31 +839,28 @@ unsafe extern "system" fn tabbar_wnd_proc(
                 x: (lparam as i16) as i32,
                 y: ((lparam >> 16) as i16) as i32,
             };
-            let pressed = state.pressed.take();
             if let Some(target) = hit_test(state, pt) {
-                if pressed == Some(target) {
-                    match target {
-                        HitTarget::Site(_) => {}
-                        HitTarget::Narrow => {
-                            PostMessageW(state.controller_hwnd, WM_TAB_NARROW, 0, 0);
-                        }
-                        HitTarget::Widen => {
-                            PostMessageW(state.controller_hwnd, WM_TAB_WIDEN, 0, 0);
-                        }
-                        HitTarget::Refresh => {
-                            PostMessageW(state.controller_hwnd, WM_TAB_REFRESH, 0, 0);
-                        }
-                        HitTarget::Settings => {
-                            PostMessageW(state.controller_hwnd, WM_TAB_OPEN_SETTINGS, 0, 0);
-                        }
-                        HitTarget::Pin => {
-                            PostMessageW(state.controller_hwnd, WM_TAB_TOGGLE_PIN, 0, 0);
-                        }
-                        HitTarget::Hide => {
-                            PostMessageW(state.controller_hwnd, WM_TAB_HIDE_NOW, 0, 0);
-                        }
-                        HitTarget::ResizeLeft | HitTarget::ResizeRight => {}
+                match target {
+                    HitTarget::Site(_) => {}
+                    HitTarget::Narrow => {
+                        PostMessageW(state.controller_hwnd, WM_TAB_NARROW, 0, 0);
                     }
+                    HitTarget::Widen => {
+                        PostMessageW(state.controller_hwnd, WM_TAB_WIDEN, 0, 0);
+                    }
+                    HitTarget::Refresh => {
+                        PostMessageW(state.controller_hwnd, WM_TAB_REFRESH, 0, 0);
+                    }
+                    HitTarget::Settings => {
+                        PostMessageW(state.controller_hwnd, WM_TAB_OPEN_SETTINGS, 0, 0);
+                    }
+                    HitTarget::Pin => {
+                        PostMessageW(state.controller_hwnd, WM_TAB_TOGGLE_PIN, 0, 0);
+                    }
+                    HitTarget::Hide => {
+                        PostMessageW(state.controller_hwnd, WM_TAB_HIDE_NOW, 0, 0);
+                    }
+                    HitTarget::ResizeLeft | HitTarget::ResizeRight => {}
                 }
             }
             0
@@ -1407,7 +1391,7 @@ pub fn to_wide(s: &str) -> Vec<u16> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::compute_reorder_target;
 
     #[test]
     fn reorder_target_prevents_oscillation_on_unequal_widths() {
@@ -1419,60 +1403,5 @@ mod tests {
         // Once swapped into slot 1, dragging left back into tab 0 requires crossing tab 0 midpoint (35)
         assert_eq!(compute_reorder_target(&spans, 1, 50), 1);
         assert_eq!(compute_reorder_target(&spans, 1, 34), 0);
-    }
-
-    #[test]
-    fn recompute_layout_never_overlaps_tabs_with_right_controls() {
-        let sites: Vec<SiteEntry> = (0..10)
-            .map(|i| SiteEntry {
-                name: format!("LongSiteName{i}"),
-                url: format!("https://site{i}.example"),
-            })
-            .collect();
-        for width in [240, 300, 360, 480, 900] {
-            let mut state = TabBarState {
-                controller_hwnd: null_mut(),
-                tooltip_hwnd: null_mut(),
-                tooltip_registered: false,
-                sites: sites.clone(),
-                active_index: 0,
-                pinned: false,
-                theme: Theme::Light,
-                dpi: 96,
-                hover: None,
-                pressed: None,
-                dragging_site: None,
-                tracking_leave: false,
-                seg_rect: None,
-                divider_x: None,
-                buttons: Vec::new(),
-                width,
-                height: 40,
-            };
-            recompute_layout(&mut state);
-            let right_left = state
-                .buttons
-                .iter()
-                .filter(|b| !matches!(b.target, HitTarget::Site(_)))
-                .map(|b| b.rect.left)
-                .min()
-                .unwrap_or(width);
-            if let Some(seg) = state.seg_rect {
-                assert!(
-                    seg.right <= right_left,
-                    "width={width}: seg.right={} > right_left={right_left}",
-                    seg.right
-                );
-            }
-            for b in &state.buttons {
-                if matches!(b.target, HitTarget::Site(_)) {
-                    assert!(
-                        b.rect.right <= right_left,
-                        "width={width}: tab right={} > right_left={right_left}",
-                        b.rect.right
-                    );
-                }
-            }
-        }
     }
 }

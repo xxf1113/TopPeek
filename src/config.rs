@@ -47,12 +47,6 @@ pub struct HotkeySpec {
     pub display: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WindowMode {
-    Tabs,
-    App,
-}
-
 #[derive(Debug, Clone)]
 pub struct Config {
     pub fallback_url: String,
@@ -75,11 +69,9 @@ pub struct Config {
     pub toggle_hotkey: Option<HotkeySpec>,
     pub keep_open_when_focused: bool,
     pub preload_default_site: bool,
-    pub preload_all_sites: bool,
     pub auto_focus_on_show: bool,
     pub edge_path: String,
     pub edge_profile: String,
-    pub window_mode: WindowMode,
 }
 
 const DEFAULT_HIDE_DELAY_MS: u32 = 120;
@@ -138,16 +130,12 @@ ToggleHotkey=Ctrl+Alt+Space
 KeepOpenWhenFocused=0
 ; 启动时自动预加载第一个站点：1=是，0=首次滑出时再打开
 PreloadDefaultSite=1
-; 启动时后台静默预加载全部站点（切换免等待；复用运行中的 Edge 时会短暂弹窗且增加内存）：1=是，0=仅按 PreloadDefaultSite
-PreloadAllSites=0
 ; 面板滑出或切换站点时自动聚焦到网页输入框：1=是，0=否
 AutoFocusOnShow=1
 ; Edge 可执行文件路径（留空则自动探测系统安装的 Edge）
 EdgePath=
 ; Edge 配置文件目录名（留空使用 Edge 默认配置，如 Default 或 Profile 1）
 EdgeProfile=
-; 窗口托管模式：tabs（推荐，单窗口多标签，切换网址零弹窗且保留页面状态）/ app（每站点独立 Edge 应用窗口）
-WindowMode=tabs
 "#;
 
 impl Default for Config {
@@ -186,11 +174,9 @@ impl Default for Config {
             toggle_hotkey: parse_hotkey("Ctrl+Alt+Space"),
             keep_open_when_focused: false,
             preload_default_site: true,
-            preload_all_sites: false,
             auto_focus_on_show: true,
             edge_path: String::new(),
             edge_profile: String::new(),
-            window_mode: WindowMode::Tabs,
         }
     }
 }
@@ -371,15 +357,11 @@ pub fn parse_ini(content: &str) -> Config {
                 "preloaddefaultsite" => {
                     cfg.preload_default_site = parse_bool(val, cfg.preload_default_site);
                 }
-                "preloadallsites" => {
-                    cfg.preload_all_sites = parse_bool(val, cfg.preload_all_sites);
-                }
                 "autofocusonshow" => {
                     cfg.auto_focus_on_show = parse_bool(val, cfg.auto_focus_on_show);
                 }
                 "edgepath" => cfg.edge_path = val.to_string(),
                 "edgeprofile" => cfg.edge_profile = val.to_string(),
-                "windowmode" => cfg.window_mode = parse_window_mode(val),
                 _ => {}
             },
             "appearance" if key.eq_ignore_ascii_case("theme") => {
@@ -464,13 +446,6 @@ pub fn format_dimension(dim: Dimension) -> String {
             }
         }
         Dimension::Pixels(px) => px.to_string(),
-    }
-}
-
-pub fn parse_window_mode(s: &str) -> WindowMode {
-    match s.trim().to_ascii_lowercase().as_str() {
-        "app" | "multi" | "popup" | "separate" => WindowMode::App,
-        _ => WindowMode::Tabs,
     }
 }
 
@@ -569,24 +544,11 @@ pub fn normalize_site_url(raw: &str) -> Option<String> {
     if s.is_empty() || s.chars().any(char::is_whitespace) {
         return None;
     }
-    if let Some((scheme, rest)) = s.split_once("://") {
-        let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-        if scheme.is_empty() || host.is_empty() {
-            return None;
-        }
+    if s.contains("://") {
         Some(s.to_string())
     } else {
         Some(format!("https://{s}"))
     }
-}
-
-pub fn sanitize_site_name(name: &str) -> String {
-    name.chars()
-        .filter(|&c| c != '\r' && c != '\n')
-        .map(|c| if c == '|' { '/' } else { c })
-        .collect::<String>()
-        .trim()
-        .to_string()
 }
 
 pub fn save_ini_sites(path: &Path, sites: &[SiteEntry]) -> bool {
@@ -604,13 +566,7 @@ pub fn save_ini_sites(path: &Path, sites: &[SiteEntry]) -> bool {
 
     let append_site_lines = |dst: &mut Vec<String>| {
         for (idx, site) in sites.iter().enumerate() {
-            let safe_name = sanitize_site_name(&site.name);
-            let safe_name = if safe_name.is_empty() {
-                infer_site_name(&site.url)
-            } else {
-                safe_name
-            };
-            dst.push(format!("{}={}|{}", idx + 1, safe_name, site.url));
+            dst.push(format!("{}={}|{}", idx + 1, site.name, site.url));
         }
     };
 
@@ -989,26 +945,7 @@ mod tests {
         assert!(cfg.pause_on_fullscreen);
         assert!(!cfg.keep_open_when_focused);
         assert!(cfg.preload_default_site);
-        assert!(!cfg.preload_all_sites);
         assert!(cfg.auto_focus_on_show);
-        assert_eq!(cfg.window_mode, WindowMode::Tabs);
-    }
-
-    #[test]
-    fn parses_window_mode_with_tabs_default() {
-        assert_eq!(parse_ini("[Behavior]\n").window_mode, WindowMode::Tabs);
-        assert_eq!(
-            parse_ini("[Behavior]\nWindowMode=tabs\n").window_mode,
-            WindowMode::Tabs
-        );
-        assert_eq!(
-            parse_ini("[Behavior]\nWindowMode=app\n").window_mode,
-            WindowMode::App
-        );
-        assert_eq!(
-            parse_ini("[Behavior]\nWindowMode=MULTI\n").window_mode,
-            WindowMode::App
-        );
     }
 
     #[test]
@@ -1072,21 +1009,6 @@ mod tests {
         assert!(is_valid_global_hotkey(0, VK_F1 as u32 + 8));
         assert!(is_valid_global_hotkey(MOD_WIN, u32::from(b'Q')));
         assert!(is_valid_global_hotkey(MOD_ALT, VK_OEM_3 as u32));
-    }
-
-    #[test]
-    fn parses_preload_all_sites_switch_with_default_off() {
-        let cfg = parse_ini("[Behavior]\n");
-        assert!(!cfg.preload_all_sites);
-        assert!(cfg.preload_default_site);
-
-        let cfg = parse_ini("[Behavior]\nPreloadAllSites=0\n");
-        assert!(!cfg.preload_all_sites);
-        assert!(cfg.preload_default_site);
-
-        let cfg = parse_ini("[Behavior]\nPreloadAllSites=1\nPreloadDefaultSite=0\n");
-        assert!(cfg.preload_all_sites);
-        assert!(!cfg.preload_default_site);
     }
 
     #[test]
@@ -1208,9 +1130,6 @@ mod tests {
     fn normalizes_site_urls() {
         assert_eq!(normalize_site_url("  "), None);
         assert_eq!(normalize_site_url("https://a b.com"), None);
-        assert_eq!(normalize_site_url("https://"), None);
-        assert_eq!(normalize_site_url("http:///path"), None);
-        assert_eq!(normalize_site_url("://example.com"), None);
         assert_eq!(
             normalize_site_url("chatgpt.com"),
             Some("https://chatgpt.com".to_string())
@@ -1256,26 +1175,6 @@ mod tests {
 
         let reparsed = parse_ini(&saved);
         assert_eq!(reparsed.sites, reordered);
-    }
-
-    #[test]
-    fn sanitizes_delimiters_and_newlines_in_saved_site_names() {
-        assert_eq!(sanitize_site_name("Foo|Bar\r\nBaz"), "Foo/BarBaz");
-        let dir =
-            std::env::temp_dir().join(format!("tophover_sanitize_{}.ini", std::process::id()));
-        let sample = "[Sites]\r\n1=Old|https://old.example\r\n";
-        fs::write(&dir, sample).unwrap();
-        let sites = vec![SiteEntry {
-            name: "AI|Chat\r\n2=Evil".to_string(),
-            url: "https://chat.example".to_string(),
-        }];
-        assert!(save_ini_sites(&dir, &sites));
-        let saved = fs::read_to_string(&dir).unwrap();
-        let _ = fs::remove_file(&dir);
-        let reparsed = parse_ini(&saved);
-        assert_eq!(reparsed.sites.len(), 1);
-        assert_eq!(reparsed.sites[0].name, "AI/Chat2=Evil");
-        assert_eq!(reparsed.sites[0].url, "https://chat.example");
     }
 
     #[test]
