@@ -1,5 +1,19 @@
 # 更新日志 (Changelog)
 
+## v1.4.3
+- **彻底修复 `ClipHost` 单窗口模式下切换标签失灵与垂直标签栏展开遮挡**：
+  - 移除在 `SetParent` 子窗口下失效的 `Ctrl+1..8` 快捷键切站路径，恢复带代次取消的异步 UIA `EdgeTab` 切换（`select_edge_tab_async`）。
+  - 针对 UIA `EdgeTab.Select()` 使 Edge Views `FocusManager` 焦点滞留导致 `EdgeVerticalTabContainerView` 从 `62px` 展开为 `386px` 的问题，切换完成且面板持有前台时先将焦点移至已裁剪到屏幕外的 `OmniboxViewViews`（必要时经内容区回弹触发失焦收起），再等待新的可见 `Chrome_RenderWidgetHostHWND` 就绪并归还输入焦点。
+- **修复 `tabs` 模式下刷新、新增、删除标签页**：
+  - 刷新改为异步调用 UIA `ReloadButton` `InvokePattern`（`reload_edge_tab_async`），新增优先调用 `EdgeNewTabButton` `InvokePattern` 并精准锁定 `OmniboxViewViews` 导航（仅持有前台时发送回车，失败自动回滚）。
+  - 删除标签页改为向目标 `EdgeTab` 中心投递中键点击（`WM_MBUTTONDOWN/UP`）替代在折叠态和 `SetParent` 下失效的 `EdgeTabCloseButton` / `Ctrl+W`，随后发送 `WM_MOUSEMOVE` + `WM_MOUSELEAVE` 清除合成悬停残留防止垂直标签栏保持展开；删除非当前项后同步切回激活站点标签，删除失败时回退重建 `ClipHost`。
+- **修复 `KeepOpenWhenFocused=0` 自动收起、网页弹窗失焦与全屏误判**：
+  - 新增 `is_edge_popup_window` 区分网页内容子窗口与真正的独立顶层弹窗；`is_owned_by_edge` 遍历 `GW_OWNER` 链（最多 8 层）识别被 `ch.child()` 拥有的右键菜单、`<select>` 下拉框与扩展弹窗；`is_fullscreen_active` 同步兼容 `ClipHost` 深层子窗口。
+- **修复交互、焦点竞态、资源泄漏与边界防护**：
+  - 异步聚焦 `focus_webpage_input_async` 新增 `FOCUS_INPUT_SEQ` 取消令牌与前台/窗口边界校验，配合 `tabs_select_in_flight` 消除切换期提前聚焦与错误快照污染。
+  - 顶栏修复快速点击/触控板轻点被 `begin_tab_reorder` 丢弃的问题，补充 `pressed` 按下校验防止拖入松手误触，隐藏/离开时清理悬停状态，收紧窄屏布局避免标签覆盖右侧按钮。
+  - 托盘右键菜单与 `WM_HOTKEY` / `WM_APP_TRAY` / `WM_COMMAND` / `WM_TAB_*` 补齐 `modal_open` 防护；`GdiplusStartup` 移至单实例锁后并改为 RAII 释放；`shutdown_cleanup()` 增加幂等保护并在 `WM_QUIT` 退出路径兜底调用；`dialog.rs` / `settings_dialog.rs` / `hotzone_editor.rs` 统一改为 `std::sync::Once` 单次注册窗口类，消除 `dialog.rs` 画刷泄漏并修复 `settings_dialog.rs` 深色复选框文字色；`save_ini_sites` 清洗站点名中的 `|` 与换行，`normalize_site_url` 拒绝空 scheme/host 的无效 URL。
+
 ## v1.4.2
 - **修复切换标签后 Edge 垂直标签栏展开遮挡网页 & 消除高频 `SWP_FRAMECHANGED` 抖动**：
   - `ClipHost` 切换站点时，若焦点已在 Edge 子窗口内且目标标签位于前 8 个，优先发送 `Ctrl+1..8` 原生切标签（毫秒级响应，不触碰 Edge 垂直标签栏）；其余场景使用 UIA `EdgeTab` 切换后立即将焦点移至网页 `Document`，避免折叠态垂直标签栏保持展开遮挡页面。
