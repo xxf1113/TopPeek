@@ -23,10 +23,14 @@ windows-sys = { version = "0.59", features = [
 
 windows = { version = "0.58", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_System_Com",
     "Win32_System_Variant",
+    "Win32_System_WinRT",
     "Win32_UI_Accessibility",
 ] }
+
+webview2-com = "0.33"
 
 [profile.release]
 opt-level = "z"

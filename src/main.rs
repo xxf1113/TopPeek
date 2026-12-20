@@ -48,6 +48,8 @@ use tray::{
     ID_SITE_BASE, ID_TOGGLE, ID_TOGGLE_THEME, ID_WIDTH_100, ID_WIDTH_24, ID_WIDTH_35, ID_WIDTH_50,
     ID_WIDTH_75, WM_APP_TRAY,
 };
+use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
+use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM,
 };
@@ -2887,154 +2889,208 @@ mod tests {
 }
 
 fn main() {
+    let com = init_com_apartment();
     unsafe {
-        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        run_app();
+    }
+    if matches!(com, ComInit::Initialized) {
+        // 与 init_com_apartment() 的 CoInitializeEx(Ok) 成对调用。
+        unsafe { CoUninitialize() };
+    }
+}
 
-        let icc = INITCOMMONCONTROLSEX {
-            dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
-            dwICC: ICC_WIN95_CLASSES,
-        };
-        InitCommonControlsEx(&icc);
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ComInit {
+    Initialized,
+    AlreadyMta,
+    Failed,
+}
 
-        let mut gdip_token: usize = 0;
-        let gdip_input = GdiplusStartupInput {
-            GdiplusVersion: 1,
-            DebugEventCallback: 0,
-            SuppressBackgroundThread: 0,
-            SuppressExternalCodecs: 0,
-        };
-        GdiplusStartup(&mut gdip_token, &gdip_input, null_mut());
-
-        let mutex_name = to_wide("Local\\TopHoverPanel_SingleInstance_v1");
-        let mutex = CreateMutexW(null_mut(), 0, mutex_name.as_ptr());
-        if !mutex.is_null() && GetLastError() == ERROR_ALREADY_EXISTS {
-            CloseHandle(mutex);
-            return;
+fn init_com_apartment() -> ComInit {
+    // WebView2 与 shell 对话框都按 STA 使用；放在最开头，早于任何窗口/托盘调用。
+    unsafe {
+        let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        if hr.is_ok() {
+            ComInit::Initialized
+        } else if hr == RPC_E_CHANGED_MODE {
+            trace("COM: 当前线程已以非 STA 模式初始化（RPC_E_CHANGED_MODE），跳过 CoInitializeEx");
+            ComInit::AlreadyMta
+        } else {
+            trace(&format!(
+                "COM: CoInitializeEx(APARTMENTTHREADED) 失败: 0x{:08X} {}",
+                hr.0 as u32,
+                windows::core::Error::from(hr).message()
+            ));
+            ComInit::Failed
         }
+    }
+}
 
-        let cfg_path = config_path();
-        let cfg = load_or_create_config(&cfg_path);
-
-        let hinst = GetModuleHandleW(null_mut());
-        let class_name = to_wide("TopHoverPanelController");
-
-        let mut wc: WNDCLASSEXW = std::mem::zeroed();
-        wc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
-        wc.lpfnWndProc = Some(controller_wnd_proc);
-        wc.hInstance = hinst;
-        wc.lpszClassName = class_name.as_ptr();
-        RegisterClassExW(&wc);
-
-        let state = Box::new(AppState::new(null_mut(), cfg_path, cfg));
-        let state_ptr = Box::into_raw(state);
-
-        let hwnd = CreateWindowExW(
-            0,
-            class_name.as_ptr(),
-            to_wide("TopPeek").as_ptr(),
-            0,
-            0,
-            0,
-            0,
-            0,
-            null_mut(),
-            null_mut(),
-            hinst,
-            state_ptr as *mut _,
-        );
-
-        if hwnd.is_null() {
-            drop(Box::from_raw(state_ptr));
-            if !mutex.is_null() {
-                CloseHandle(mutex);
-            }
-            return;
-        }
-
+/// 轻量日志：GUI 子系统没有控制台，写到 %LOCALAPPDATA%\\TopPeek\\TopPeek.log。
+fn trace(msg: &str) {
+    let dir = std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .map(|p| p.join("TopPeek"));
+    if let Some(dir) = dir {
+        let _ = std::fs::create_dir_all(&dir);
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("TopPeek.log"))
         {
-            CONTROLLER_HWND.store(hwnd as isize, Ordering::Relaxed);
-            let state_ref = &mut *state_ptr;
-            state_ref.tray = TrayIcon::create(hwnd);
-            state_ref.anim_proxy = AnimProxy::create();
-            state_ref.tab_bar = TabBar::create(
-                hwnd,
+            use std::io::Write;
+            let _ = writeln!(file, "{msg}");
+        }
+    }
+}
+
+unsafe fn run_app() {
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+
+    let icc = INITCOMMONCONTROLSEX {
+        dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
+        dwICC: ICC_WIN95_CLASSES,
+    };
+    InitCommonControlsEx(&icc);
+
+    let mut gdip_token: usize = 0;
+    let gdip_input = GdiplusStartupInput {
+        GdiplusVersion: 1,
+        DebugEventCallback: 0,
+        SuppressBackgroundThread: 0,
+        SuppressExternalCodecs: 0,
+    };
+    GdiplusStartup(&mut gdip_token, &gdip_input, null_mut());
+
+    let mutex_name = to_wide("Local\\TopHoverPanel_SingleInstance_v1");
+    let mutex = CreateMutexW(null_mut(), 0, mutex_name.as_ptr());
+    if !mutex.is_null() && GetLastError() == ERROR_ALREADY_EXISTS {
+        CloseHandle(mutex);
+        return;
+    }
+
+    let cfg_path = config_path();
+    let cfg = load_or_create_config(&cfg_path);
+
+    let hinst = GetModuleHandleW(null_mut());
+    let class_name = to_wide("TopHoverPanelController");
+
+    let mut wc: WNDCLASSEXW = std::mem::zeroed();
+    wc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
+    wc.lpfnWndProc = Some(controller_wnd_proc);
+    wc.hInstance = hinst;
+    wc.lpszClassName = class_name.as_ptr();
+    RegisterClassExW(&wc);
+
+    let state = Box::new(AppState::new(null_mut(), cfg_path, cfg));
+    let state_ptr = Box::into_raw(state);
+
+    let hwnd = CreateWindowExW(
+        0,
+        class_name.as_ptr(),
+        to_wide("TopPeek").as_ptr(),
+        0,
+        0,
+        0,
+        0,
+        0,
+        null_mut(),
+        null_mut(),
+        hinst,
+        state_ptr as *mut _,
+    );
+
+    if hwnd.is_null() {
+        drop(Box::from_raw(state_ptr));
+        if !mutex.is_null() {
+            CloseHandle(mutex);
+        }
+        return;
+    }
+
+    {
+        CONTROLLER_HWND.store(hwnd as isize, Ordering::Relaxed);
+        let state_ref = &mut *state_ptr;
+        state_ref.tray = TrayIcon::create(hwnd);
+        state_ref.anim_proxy = AnimProxy::create();
+        state_ref.tab_bar = TabBar::create(
+            hwnd,
+            &state_ref.cfg.sites,
+            state_ref.mon.dpi,
+            state_ref.cfg.theme,
+        );
+        state_ref.tab_switcher = TabSwitcher::create(hwnd);
+        if let Some(tb) = &mut state_ref.tab_bar {
+            TABBAR_HWND.store(tb.hwnd() as isize, Ordering::Relaxed);
+            tb.update_data(
                 &state_ref.cfg.sites,
+                0,
+                false,
                 state_ref.mon.dpi,
                 state_ref.cfg.theme,
             );
-            state_ref.tab_switcher = TabSwitcher::create(hwnd);
-            if let Some(tb) = &mut state_ref.tab_bar {
-                TABBAR_HWND.store(tb.hwnd() as isize, Ordering::Relaxed);
-                tb.update_data(
-                    &state_ref.cfg.sites,
-                    0,
-                    false,
-                    state_ref.mon.dpi,
-                    state_ref.cfg.theme,
-                );
-            }
-            state_ref.register_configured_hotkey();
-            state_ref.fg_hook = SetWinEventHook(
-                EVENT_SYSTEM_FOREGROUND,
-                EVENT_SYSTEM_FOREGROUND,
-                null_mut(),
-                Some(win_event_proc),
-                0,
-                0,
-                WINEVENT_OUTOFCONTEXT,
-            );
-
-            SetTimer(hwnd, TIMER_POLL, POLL_INTERVAL_MS, None);
-            if state_ref.cfg.preload_default_site && !state_ref.cfg.sites.is_empty() {
-                SetTimer(hwnd, TIMER_PRELOAD, 150, None);
-            }
         }
+        state_ref.register_configured_hotkey();
+        state_ref.fg_hook = SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            null_mut(),
+            Some(win_event_proc),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        );
 
-        let mut msg: MSG = std::mem::zeroed();
-        'main_loop: loop {
-            let state_ref = &mut *state_ptr;
-            if state_ref.is_animating()
-                || state_ref.active_drag.is_some()
-                || state_ref.tab_reorder.is_some()
-            {
-                while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
-                    if msg.message == WM_QUIT {
-                        break 'main_loop;
-                    }
-                    TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
-                }
-                if state_ref.is_animating() {
-                    state_ref.step_animation();
-                }
-                if state_ref.active_drag.is_some() {
-                    state_ref.step_drag();
-                }
-                if state_ref.tab_reorder.is_some() {
-                    state_ref.step_tab_reorder();
-                }
-                if state_ref.is_animating()
-                    || state_ref.active_drag.is_some()
-                    || state_ref.tab_reorder.is_some()
-                {
-                    wait_vsync();
-                }
-            } else {
-                let ret = GetMessageW(&mut msg, null_mut(), 0, 0);
-                if ret <= 0 {
+        SetTimer(hwnd, TIMER_POLL, POLL_INTERVAL_MS, None);
+        if state_ref.cfg.preload_default_site && !state_ref.cfg.sites.is_empty() {
+            SetTimer(hwnd, TIMER_PRELOAD, 150, None);
+        }
+    }
+
+    let mut msg: MSG = std::mem::zeroed();
+    'main_loop: loop {
+        let state_ref = &mut *state_ptr;
+        if state_ref.is_animating()
+            || state_ref.active_drag.is_some()
+            || state_ref.tab_reorder.is_some()
+        {
+            while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                if msg.message == WM_QUIT {
                     break 'main_loop;
                 }
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
+            if state_ref.is_animating() {
+                state_ref.step_animation();
+            }
+            if state_ref.active_drag.is_some() {
+                state_ref.step_drag();
+            }
+            if state_ref.tab_reorder.is_some() {
+                state_ref.step_tab_reorder();
+            }
+            if state_ref.is_animating()
+                || state_ref.active_drag.is_some()
+                || state_ref.tab_reorder.is_some()
+            {
+                wait_vsync();
+            }
+        } else {
+            let ret = GetMessageW(&mut msg, null_mut(), 0, 0);
+            if ret <= 0 {
+                break 'main_loop;
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
         }
+    }
 
-        drop(Box::from_raw(state_ptr));
-        if gdip_token != 0 {
-            GdiplusShutdown(gdip_token);
-        }
-        if !mutex.is_null() {
-            CloseHandle(mutex);
-        }
+    drop(Box::from_raw(state_ptr));
+    if gdip_token != 0 {
+        GdiplusShutdown(gdip_token);
+    }
+    if !mutex.is_null() {
+        CloseHandle(mutex);
     }
 }
