@@ -1,4 +1,4 @@
-﻿[package]
+[package]
 name = "TopPeek"
 version = "1.4.0"
 edition = "2021"

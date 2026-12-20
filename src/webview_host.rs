@@ -1227,6 +1227,12 @@ unsafe extern "system" fn panel_wnd_proc(
             }
             0
         }
+        WM_NCDESTROY => {
+            // GWLP_USERDATA 里只存放 PanelHost 持有的 Rc 的非拥有指针（强引用在 PanelHost 里），
+            // 这里不需要也不能 Box::from_raw / Rc::from_raw；只清空槽位，避免后续消息读到失效指针。
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }
