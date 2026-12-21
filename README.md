@@ -1,132 +1,82 @@
 # TopPeek
 
-简体中文 | [English](README.en.md)
+**把常用网页放在 Windows 屏幕上沿。** 鼠标移到顶部，面板滑出；用完移开，回到刚才的窗口。
 
-![pasted-image.gif · 6631](https://img.cdn1.vip/i/6b18dba232192_1796791202.webp)
+[下载 Windows x64 单文件版](https://github.com/xxf1113/TopPeek/releases/latest/download/TopPeek.exe) · [最新版与校验文件](https://github.com/xxf1113/TopPeek/releases/latest) · [更新日志](https://github.com/xxf1113/TopPeek/blob/main/CHANGELOG.md) · [English](https://github.com/xxf1113/TopPeek/blob/main/README.en.md)
 
-TopPeek 是一个轻量级 Windows 11 顶部悬停网页面板。程序使用 Rust、原生 Win32、GDI+ 和**嵌入式 WebView2 宿主**实现：面板本身直接承载网页，每个站点一个独立的 WebView2 会话，不再需要外部 Edge 窗口。仍可通过 `[Behavior] HostType=edge` 回退到旧版托管 Edge `--app` 窗口（复用本机 Edge 登录态）的模式。
+![TopPeek 演示：从屏幕顶部展开网页面板并切换站点](https://img.cdn1.vip/i/6b18dba232192_1796791202.webp)
 
-面板默认水平居中，宽度为屏幕的 `55%`。将鼠标移动到主显示器顶部边缘的触发区域，即可展开常用站点。短按 `Tab` 快速轮换站点，长按 `Tab` 打开三列站点切换器。
+写代码时查一段报错，读文档时问一句 AI，开会时给 Todoist 记一条待办。TopPeek 把这些短暂的网页操作放到当前窗口上方，不需要先切到浏览器，再从一排标签里找页面。
 
-## 主要功能
+它打开的是你配置的网站，沿用网站自己的账号和功能。无需给 TopPeek 配置模型 API Key，也可以把常用的文档、消息或内部工具放进来。
 
-- **嵌入式 WebView2 宿主（默认）**。面板进程内直接承载网页，共享一个 WebView2 环境、每站点一个 controller；切换站点只切可见性与尺寸，秒切且保留各站会话。旧版托管 Edge `--app` 窗口的模式保留在 `HostType=edge`，可随时回退。
-- **登录态持久**。各站点登录状态保存在独立 WebView2 数据目录（默认 `%LOCALAPPDATA%\TopPeek\WebView2Data`，可用 `UserDataDir` / `Portable` 改路径），重启后保活；首次升级需在面板内重新登录一次。
-- **顶部悬停触发**。默认只在主显示器顶部最右侧四分之一区域响应，减少误触。
-- **长按 Tab 站点切换器**。短按 `Tab` / `Shift+Tab` 立即切换站点，长按约 `180ms` 打开三列磁贴网格。
-- **品牌图标**。内置 Muse、Gemini、ChatGPT、DeepSeek、Telegram、Todoist 和 LiteMonitor 图标，未知站点自动使用首字母徽章。
-- **多种选择方式**。切换器支持方向键、数字键 `1` 至 `9`、`Enter`、鼠标悬停和点击选择。
-- **浅色与深色主题**。支持 Win11 原生圆角、DWM 边框颜色、Per-Monitor DPI 和 GDI+ 双缓冲绘制。
-- **顶部控制条**。支持站点切换、拖动排序、增删改网址、刷新、置顶、缩小、放大和收起。
-- **宽度与位置调节**。可拖动顶部栏空白区域移动面板，也可拖动左右边缘或窗口边框调节宽度，结果自动保存到 `config.ini`。
-- **可视化触发区域编辑器**。可以在屏幕顶部直接调整触发范围、触发高度和常用预设。
-- **全屏避让与焦点处理**。检测到全屏应用时暂停触发，通过 `Alt+Tab` 离开面板后会按延时自动收起。
-- **系统托盘与全局热键**。默认使用 `Ctrl+Alt+Space` 显示或隐藏面板，并可从托盘重新加载配置、切换主题和暂停触发。
-- **单文件运行**。当前 Release 主程序约 `0.72 MiB`，静态链接 CRT 且静态链接 `WebView2Loader`，不需要额外运行库或外挂 DLL。
+## 第一次使用
 
-## 系统要求
+1. **运行**：下载 `TopPeek.exe`，放进一个有写入权限的固定文件夹，双击运行。程序常驻系统托盘，首次运行会在同目录生成 `config.ini`。
+2. **展开**：把鼠标贴到**主显示器顶边最右侧的四分之一**，停留约 200 毫秒。也可以直接按 `Ctrl + Alt + Space`，不必找热区。
+3. **添加常用网站**：右键顶栏 → **新增网址**，填入名称和网址。拖动标签即可调整顺序，右键已有标签可以编辑或删除。
+4. **收起**：鼠标移开约 120 毫秒后面板自动收起。想对照原文慢慢看，先点顶栏的图钉；需要立即收起时，按 `Esc` 或点 `×`。
 
-- Windows 11 x64（Windows 10 x64 也可运行）
-- **Microsoft Edge WebView2 Runtime**：Windows 11 已内置；若缺失或初始化失败，程序会弹出托盘气泡提示并自动回退到 `HostType=edge`（需要本机安装 Microsoft Edge）
-- 顶部热区检测作用于主显示器顶部边缘
+> **运行环境**：Windows x64，推荐 Windows 11。默认使用 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)，Windows 11 通常已预装。首次打开网站可能需要在面板中登录，默认不继承 Edge 的登录状态。
 
-## 下载与安装
+## 三种常用操作
 
-1. 打开 [Releases](https://github.com/xxf1113/TopPeek/releases)。
-2. 下载 `TopPeek.exe` 或 `TopPeek-<版本>-windows-x64.zip`。
-3. 将程序放到任意固定目录后双击运行。
-4. 首次启动时，程序会在 EXE 同目录自动生成 `config.ini`。
-5. 程序启动后没有主窗口，图标会出现在系统托盘中。
+| 想做什么 | 怎么操作 |
+| --- | --- |
+| 在两个网页之间来回看 | 面板获得焦点或鼠标停在顶栏时，短按 `Tab` 切到下一站，`Shift + Tab` 切回上一站。也可以直接点击标签。 |
+| 从多个站点里快速挑一个 | 按住 `Tab` 约 180 毫秒打开三列切换器。方向键移动，松开 `Tab` 或按 `Enter` 确认。也可按 `1`–`9` 或点击磁贴；`Esc` 只取消这次选择。 |
+| 一边看网页一边操作桌面 | 点击图钉固定面板，拖动顶栏空白处水平移动，拖动左右边缘调宽度。再次点击图钉恢复自动收起。 |
 
-Release 页面同时提供 `SHA256SUMS.txt`。下载后可以校验 EXE 或 ZIP 的完整性。
+### 顶栏怎么看？
 
-```powershell
-Get-FileHash .\TopPeek.exe -Algorithm SHA256
+左侧是站点标签，右侧依次是**设置、刷新、固定、缩小宽度、增大宽度、收起**。`×` 只收起面板；要结束程序，请右键托盘图标 → **退出**。
+
+从 **v1.4.4** 起，顶栏与切换器共用内置图标，支持 Gemini、Muse、ChatGPT、DeepSeek、Telegram、Todoist 和 LiteMonitor。标签变窄时，已识别的站点优先保留图标。其他站点在顶栏显示名称，在切换器中使用首字母徽章。
+
+## 把面板调顺手
+
+点击顶栏齿轮，或右键托盘图标 → **设置**。常用选项都可以直接改，无需手写配置文件。
+
+| 设置页 | 可以调整 | 建议从这里开始 |
+| --- | --- | --- |
+| 外观与布局 | 浅色 / 深色、面板宽高、水平位置、顶栏高度 | 默认宽 55%、高 72%、水平居中。对照文档时可以调窄并靠右。 |
+| 触发与动画 | 顶部热区、展开和收起延迟、动画样式与时长 | 经常误触就缩短热区或增加触发延迟；不想等动画就把时长设为 `0`。 |
+| 快捷键与行为 | 全局热键、全屏避让、焦点行为、启动预加载 | 全局热键冲突时在这里重新录制。打字时不想意外收起，可启用「面板获得焦点时阻止自动收起」。 |
+| 高级 | 预加载站点上限、宿主引擎、便携模式、数据目录 | 站点较多时，把预加载上限从 `0` 调至 `1` 或 `2`。切换宿主或数据目录后请重启。 |
+
+**调节热区**：在「触发与动画」中点击「可视化调节」，拖动左右手柄改变范围，滚动鼠标滚轮调整高度。热区只在主显示器顶边生效；全屏游戏或视频播放时默认暂停触发。
+
+## 站点和配置
+
+默认站点为 Muse、ChatGPT、Gemini。可以从顶栏逐个调整，也可以打开 EXE 同目录的 `config.ini`，将原来的 `[Sites]` 段替换为自己的列表。以下为示例，不是首次运行的默认配置：
+
+```ini
+[Sites]
+1=Gemini|https://gemini.google.com
+2=ChatGPT|https://chatgpt.com
+3=DeepSeek|https://chat.deepseek.com
+4=Telegram|https://web.telegram.org
+5=Todoist|https://app.todoist.com
 ```
 
-## 基本使用
+每行写成 `序号=显示名称|网址`。保存后，右键托盘图标 → **重新加载配置**。站点列表为空时使用 `[Panel]` 中的 `Url`。
 
-### 展开与收起
+<details>
+<summary>配置速查：布局、触发、快捷键和引擎</summary>
 
-将鼠标移动到主显示器顶部最右侧区域，停留约 `200ms` 后面板展开。鼠标离开面板约 `120ms` 后，面板自动收起。
-
-以下操作也可以控制面板：
-
-- 按 `Ctrl+Alt+Space` 全局显示或隐藏面板。
-- 面板展开且网页处于前台，或鼠标悬停在顶部切换栏时，按 `Esc` 立即收起面板。
-- 点击顶部栏右侧的收起按钮。
-- 通过托盘菜单显示或隐藏面板。
-
-### 短按 Tab
-
-多站点配置下，短按 `Tab` 切换到下一个站点。短按 `Shift+Tab` 切换到上一个站点。
-
-### 长按 Tab
-
-按住 `Tab` 约 `180ms`，面板中央会打开三列站点切换器。
-
-切换器打开后可以：
-
-- 按 `←` / `→` / `↑` / `↓` 移动高亮项。
-- 按数字键 `1` 至 `9` 直接选择对应站点。
-- 按 `Enter` 确认当前高亮项。
-- 将鼠标移到磁贴上更新高亮，左键点击立即确认。
-- 松开 `Tab` 确认当前高亮站点。
-- 按 `Esc` 取消选择并关闭切换器，面板保持展开。
-
-切换器展开期间，面板的自动收起逻辑会暂停，避免选择过程中面板突然消失。
-
-### 顶部控制条
-
-顶部控制条提供以下操作：
-
-- 左键站点标签切换页面。
-- 拖动站点标签调整顺序。
-- 拖动空白区域水平移动面板。
-- 拖动左右边缘调节面板宽度。
-- 右键空白区域或站点标签打开快捷菜单。
-- 点击刷新、置顶、缩小、放大和收起按钮。
-
-右键菜单支持新增、编辑和删除站点，也支持快速切换面板宽度、位置和触发区域。
-
-### 系统托盘
-
-托盘菜单支持：
-
-- 显示或隐藏面板。
-- 切换站点。
-- 固定面板。
-- 暂停或恢复顶部触发。
-- 切换浅色和深色主题。
-- 调节触发区域。
-- 切换面板宽度和位置。
-- 编辑并重新加载 `config.ini`。
-- 退出程序。
-
-## 配置文件
-
-配置文件位于 `TopPeek.exe` 同目录。首次运行会自动生成默认配置。修改后可以在托盘菜单或顶部栏右键菜单中选择“重新加载配置”。
-
-### 配置示例
+以下为常用默认值。修改已有配置时，更新对应分区内的键即可，不必重复添加分区。
 
 ```ini
 [Panel]
 Url=https://chatgpt.com
-Height=72%
 Width=55%
+Height=72%
 PosX=Center
-TitleBarCropDip=36
 TabBarHeightDip=40
+TitleBarCropDip=36
 
 [Appearance]
 Theme=light
-
-[Sites]
-1=Muse|https://muse.ai
-2=ChatGPT|https://chatgpt.com
-3=Gemini|https://gemini.google.com
-4=DeepSeek|https://chat.deepseek.com
-5=Telegram|https://web.telegram.org
 
 [Trigger]
 HotZonePx=2
@@ -139,175 +89,70 @@ AnimStyle=Pop
 BottomTolerancePx=8
 
 [Behavior]
-PauseOnFullscreen=1
 ToggleHotkey=Ctrl+Alt+Space
+PauseOnFullscreen=1
 KeepOpenWhenFocused=0
-PreloadDefaultSite=1
 AutoFocusOnShow=1
-HostType=webview2
+PreloadDefaultSite=1
 MaxPreloadSites=0
-UserDataDir=
+HostType=webview2
 Portable=0
+UserDataDir=
 EdgePath=
 EdgeProfile=
 ```
 
-### Panel
+- `Width`、`Height` 可填写百分比或像素值；`PosX` 支持 `Left`、`Center`、`Right` 或百分比。`TabBarHeightDip=0` 隐藏顶栏，仍可从托盘打开设置。
+- `Theme` 可选 `light`、`dark`。`AnimStyle` 可选 `Pop`（轻滑淡入）、`Slide`（滑动淡入）、`Reveal`（卷帘展开）。
+- `HotZonePx` 是热区高度，单位为物理像素；`HotZoneStartPct` 和 `HotZoneEndPct` 是相对屏幕宽度的起止百分比。`BottomTolerancePx` 用于减少鼠标擦过底边时的误收起。
+- 布尔选项用 `1` 开启、`0` 关闭。`AutoFocusOnShow` 控制展开或切站时是否尝试聚焦网页输入框，实际效果取决于页面结构。
+- `TitleBarCropDip`、`EdgePath`、`EdgeProfile` 用于旧版 Edge 窗口模式。`EdgeProfile` 填配置目录名，如 `Default` 或 `Profile 1`。
 
-| 键 | 默认值 | 说明 |
-|---|---|---|
-| `Url` | `https://chatgpt.com` | `[Sites]` 为空时使用的兜底网址 |
-| `Height` | `72%` | 面板总高度，支持百分比、`Full` 或像素值，例如 `900` |
-| `Width` | `55%` | 面板宽度，支持 `Full`、百分比或像素值，建议最小 `16%` 或 `360px` |
-| `PosX` | `Center` | 水平位置，支持 `Center`、`Right`、`Left` 或百分比 |
-| `TitleBarCropDip` | `36` | Edge 应用窗口标题栏裁剪高度，单位为 DIP，`0` 表示保留原生标题栏 |
-| `TabBarHeightDip` | `40` | 顶部站点切换条高度，单位为 DIP，`0` 表示隐藏 |
+</details>
 
-### Appearance
+## 登录、内存和数据位置
 
-| 键 | 默认值 | 说明 |
-|---|---|---|
-| `Theme` | `light` | 界面主题，支持 `light` 和 `dark` |
+**为什么浏览器已经登录，面板还要登录？** 默认的 `HostType=webview2` 在面板中直接加载网页，使用独立于 Edge 浏览器的用户数据目录。各站点有自己的页面，但共用同一 WebView2 环境，并非彼此隔离的浏览器配置。登录是否持续有效取决于网站的会话策略。
 
-### Sites
+| 使用方式 | WebView2 数据位置 |
+| --- | --- |
+| 默认 | `%LOCALAPPDATA%\TopPeek\WebView2Data` |
+| 便携模式 | 设置 `Portable=1` 或在 EXE 旁创建 `portable.txt`，使用同目录的 `WebView2Data` 文件夹。 |
+| 指定目录 | `UserDataDir` 可填绝对路径或相对 EXE 的路径。非空时优先于便携模式。 |
 
-站点格式为 `序号=显示名称|网址`。
+**想沿用 Edge 配置？** 在「高级」选择 Edge，或设置 `HostType=edge`，重启后使用本机 Edge 应用窗口。WebView2 Runtime 缺失或初始化失败时，程序也会尝试回退到 Edge。该模式需要已安装 Microsoft Edge。
 
-```ini
-[Sites]
-1=ChatGPT|https://chatgpt.com
-2=Gemini|https://gemini.google.com
-```
+**想减少启动时加载的网页？** `MaxPreloadSites=0` 表示不限量预加载。设为 `1` 时，其他站点会等到首次切换时再加载。这个值限制的是预加载数量，**不会关闭已经打开的页面**。EXE 的文件大小也不代表网页运行时的内存占用。
 
-每个站点拥有独立的页面状态。站点顺序可以修改，也可以直接在顶部栏右键菜单中增删改。
+## 用户脚本（可选，仅 WebView2）
 
-### Trigger
+例如，想调整 Gemini 对话宽度，可以查看仓库中的 [Gemini 网页增强助手](https://github.com/xxf1113/TopPeek/blob/main/scripts/gemini-web-enhancer.user.js)。示例脚本需要另行下载，不包含在 Release 压缩包中。
 
-| 键 | 默认值 | 说明 |
-|---|---|---|
-| `HotZonePx` | `2` | 顶部触发带高度，单位为物理像素 |
-| `HotZoneStartPct` | `75` | 触发区域水平起点百分比 |
-| `HotZoneEndPct` | `100` | 触发区域水平终点百分比 |
-| `ShowDelayMs` | `200` | 悬停多少毫秒后展开 |
-| `HideDelayMs` | `120` | 鼠标离开多少毫秒后收起 |
-| `AnimDurationMs` | `160` | 动画时长，单位为毫秒，`0` 表示关闭动画 |
-| `AnimStyle` | `Pop` | 动画风格，支持 `Pop`、`Slide` 和 `Reveal` |
-| `BottomTolerancePx` | `8` | 底部容差带，减少擦边时误收起 |
+1. 查看脚本源码，确认来源可信并检查它匹配的网站。
+2. 将 `*.user.js` 放入 EXE 同目录的 `scripts\`，或 `%LOCALAPPDATA%\TopPeek\scripts\`。文件同名时优先使用 EXE 旁的版本。
+3. 从托盘退出并重新启动 TopPeek，再打开匹配的网站。修改或移除脚本后也需要重启。
 
-### Behavior
+脚本在页面创建时运行（`document-start`），只作用于匹配的顶层页面，不注入 iframe 或 OAuth 登录弹窗。支持 `@name`、`@version`、`@match`，缺少 `@match` 时使用 `@include`，两者都没有则跳过。TopPeek 不提供完整的 Tampermonkey API。
 
-| 键 | 默认值 | 说明 |
-|---|---|---|
-| `PauseOnFullscreen` | `1` | 全屏应用运行时暂停顶部触发 |
-| `ToggleHotkey` | `Ctrl+Alt+Space` | 全局显隐热键，也支持 `^!Space` 格式 |
-| `KeepOpenWhenFocused` | `0` | `0` 表示鼠标离开后收起，`1` 表示获得焦点时保持展开 |
-| `PreloadDefaultSite` | `1` | 启动时预加载第一个站点 |
-| `AutoFocusOnShow` | `1` | 展开或切换站点时聚焦网页输入区域 |
-| `HostType` | `webview2` | 面板宿主：`webview2`（嵌入式，默认）或 `edge`（旧版托管 Edge `--app` 窗口，可回退） |
-| `MaxPreloadSites` | `0` | WebView2 宿主预加载站点数量上限，`0` 表示不限（全站预加载）；限制后可降低内存占用 |
-| `UserDataDir` | 空 | WebView2 用户数据目录；留空用默认位置，支持绝对路径或相对 EXE 目录的相对路径 |
-| `Portable` | `0` | `1` 表示 WebView2 数据目录放到 EXE 同目录 `WebView2Data`（也识别同级 `portable.txt`） |
-| `EdgePath` | 空 | 仅 `HostType=edge` 时生效：自定义 `msedge.exe` 路径，留空时自动探测 |
-| `EdgeProfile` | 空 | 仅 `HostType=edge` 时生效：Edge 配置文件目录名，例如 `Default` 或 `Profile 1` |
+## 更新与排查
 
-## 用户脚本（WebView2）
-
-TopPeek 的 WebView2 宿主自带一套轻量级用户脚本系统，在页面脚本执行前注入增强脚本，等价 Tampermonkey 的 `@run-at document-start`：
-
-- 把任意 `*.user.js` 放到 `TopPeek.exe` 同级的 `scripts/` 目录即可；也可以放到 `%LOCALAPPDATA%\TopPeek\scripts\`（与 WebView2 数据目录同级）。同名脚本以 `TopPeek.exe` 同级目录为准。
-- 只解析 `@name` / `@version` / `@match` / `@include`：没有 `@match`（或 `@include`）的脚本会被跳过；脚本外层带 top-frame 守卫与 `location.href` 精确校验，子 iframe 和 OAuth 登录弹窗都不会被注入。
-- 仓库内置 `scripts/gemini-web-enhancer.user.js`（Gemini 网页增强助手 v1.1.0）作为内置示例：打开 Gemini 站点后，在页面右下角边缘悬停即可唤出设置面板，可调整对话/输入框宽度、表格自适应、长对话渲染优化、侧边栏置顶分组、默认模型与推理强度、剩余额度圆环、默认主题等。
-- 新增或修改脚本后需重启 TopPeek 生效（脚本在 `PanelHost::create` 时扫描加载）。
-
-## 触发区域编辑器
-
-在顶部栏或托盘菜单中打开“调节触发区域”，可以直接调整顶部触发范围。
-
-- 拖动左右手柄调整水平范围。
-- 在空白刻度区域划选新的触发范围。
-- 使用滚轮或 `−` / `+` 调整触发高度。
-- 选择“右上 1/4”“右上 1/2”“顶部居中”“整条顶部”或“跟随面板”预设。
-- 确认后立即生效并写入 `config.ini`。
-
-## 开机自启
-
-1. 按 `Win + R` 打开运行窗口。
-2. 输入 `shell:startup` 并回车。
-3. 为 `TopPeek.exe` 创建快捷方式。
-4. 将快捷方式放入打开的启动文件夹。
+- **升级版本**：先从托盘退出，再用新版 `TopPeek.exe` 替换旧文件。保留 `config.ini`、`scripts\` 和原有数据目录，不要把个人数据目录分享给别人。
+- **开机启动**：按 `Win + R`，输入 `shell:startup`，把 `TopPeek.exe` 的快捷方式放进去。
+- **顶部没有反应**：先试全局热键，再检查是否在主显示器、托盘是否暂停触发、是否有全屏应用。高分屏可以适当增加热区高度。
+- **校验下载**：在下载目录运行 `Get-FileHash .\TopPeek.exe -Algorithm SHA256`，与同一版本的 `SHA256SUMS.txt` 比对。ZIP 请用对应的 ZIP 文件名校验。
+- **反馈问题**：请在 [Issues](https://github.com/xxf1113/TopPeek/issues) 提供复现步骤、TopPeek 版本、Windows 版本、显示缩放和宿主模式。请隐去私人网址、账号和登录信息。
 
 ## 从源码构建
 
-### 开发检查
+项目使用 Rust、Win32、GDI+ 和 WebView2。在 Windows 上安装 Rust stable（MSVC）、Visual Studio C++ 构建工具与 Windows SDK 后，在仓库根目录使用 PowerShell：
 
 ```powershell
+rustup target add x86_64-pc-windows-msvc
 cargo fmt --all -- --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
-```
-
-### 静态 Release 构建
-
-```powershell
 $env:RUSTFLAGS = "-C target-feature=+crt-static"
-cargo build --release --locked
+cargo build --release --locked --target x86_64-pc-windows-msvc
 ```
 
-构建结果位于：
-
-```text
-target\release\TopPeek.exe
-```
-
-仓库的 GitHub Actions 会在推送 `v*` 标签后自动运行测试、构建 Windows x64 静态版本，并上传 EXE、ZIP 和 SHA256 校验文件。
-
-## 故障排查
-
-### 鼠标移到顶部后没有展开
-
-- 确认鼠标位于主显示器顶部边缘。
-- 检查 `HotZoneStartPct` 和 `HotZoneEndPct` 是否覆盖当前位置。
-- 检查托盘菜单中的顶部触发是否被暂停。
-- 全屏应用运行时，`PauseOnFullscreen=1` 会暂停触发。
-- 尝试增大 `HotZonePx`，或使用触发区域编辑器重新设置。
-
-### 面板中显示的不是期望的 Edge 配置
-
-仅 `HostType=edge` 时生效：在 `config.ini` 中设置 `EdgeProfile`（常见值为 `Default` 或 `Profile 1`），修改后重新加载配置。`HostType=webview2`（默认）使用独立数据目录，不读取 Edge 配置文件。
-
-### 升级到 v1.4.0 后网站要求重新登录
-
-v1.4.0 默认使用嵌入式 WebView2 与独立数据目录（默认 `%LOCALAPPDATA%\TopPeek\WebView2Data`），不继承 Edge 浏览器的登录态，因此每个站点首次需要在面板内登录一次，之后重启依然保活。如果希望回退到复用 Edge 登录态的旧模式，在 `config.ini` 中设置 `HostType=edge`。
-
-### 提示 WebView2 运行时不可用
-
-安装 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)，或确认本机已安装 Microsoft Edge（Windows 11 已内置）。程序会弹出托盘气泡提示并自动回退到 `HostType=edge` 模式，不影响继续使用网页。
-
-### 内存占用偏高
-
-WebView2 会为每个站点拉起独立渲染进程。可在 `config.ini` 中设置 `[Behavior] MaxPreloadSites`（例如 `3`）限制同时预加载的站点数量，未预加载的站点会在首次切换时再创建。
-
-### Edge 无法启动
-
-检查 `EdgePath`。留空时程序会自动探测 Edge，也可以手动填写 `msedge.exe` 的完整路径。
-
-### 配置修改后没有生效
-
-通过托盘菜单或顶部栏右键菜单选择“重新加载配置”。部分窗口相关配置会在面板重新展开或重启程序后完全生效。
-
-### 手动关闭了面板窗口
-
-`HostType=webview2` 时面板窗口由程序自己持有，手动关闭只会收起面板；`HostType=edge` 时会复用受管的 Edge 应用窗口，关闭受管窗口后下次触发会重新启动对应窗口。
-
-## 已知限制
-
-- 顶部热区检测只作用于主显示器顶部边缘。
-- 网页自定义的浮层如果超出面板边界，会被窗口范围裁剪。原生 `<select>` 下拉框等系统控件不受影响。
-- `HostType=webview2` 时每个站点一个 WebView2 渲染进程，内存占用与预加载站点数正相关（可用 `MaxPreloadSites` 限制）；`HostType=edge` 时页面运行在 Microsoft Edge 进程中，会与 Edge 的进程生命周期联动。
-- 品牌图标目前内置 Muse、Gemini、ChatGPT、DeepSeek、Telegram、Todoist 和 LiteMonitor，其他站点使用首字母徽章。
-
-## 反馈与贡献
-
-遇到问题时，可以在 [Issues](https://github.com/xxf1113/TopPeek/issues) 中提交复现步骤、Windows 版本、DPI 缩放和 `config.ini` 中与问题相关的配置。
-
-提交代码前请运行本 README 中的开发检查命令，确保格式、Clippy 和测试全部通过。
+输出：`target\x86_64-pc-windows-msvc\release\TopPeek.exe`。发布版静态链接 CRT 和 WebView2Loader，不需要单独分发 `WebView2Loader.dll`；网页渲染仍需要 WebView2 Runtime 或回退使用 Edge。
