@@ -16,6 +16,8 @@ TopPeek 是一个从 Windows 屏幕顶边滑出的网页面板。写文档、开
 
 右键顶栏 → **新增网址**，就能把常用的 AI 网站、待办清单或知识库放在一起。TopPeek 打开的是各自的网页，使用你在这些网站上的账号，不需要给 TopPeek 配置模型 API Key。
 
+默认的 WebView2 模式还支持[自行安装油猴脚本](#自行安装油猴脚本)，无需另外安装浏览器扩展。例如，给 Gemini 加上对话宽度调节和回到顶部按钮，长对话读起来更方便。
+
 ## 第一次使用
 
 1. **运行**：下载 `TopPeek.exe`，放进一个有写入权限的固定文件夹，双击运行。程序常驻系统托盘，首次运行会在同目录生成 `config.ini`。
@@ -128,15 +130,25 @@ EdgeProfile=
 
 **想减少启动时加载的网页？** `MaxPreloadSites=0` 表示不限量预加载。设为 `1` 时，其他站点会等到首次切换时再加载。这个值限制的是预加载数量，**不会关闭已经打开的页面**。EXE 的文件大小也不代表网页运行时的内存占用。
 
-## 用户脚本（可选，仅 WebView2）
+## 自行安装油猴脚本
 
-例如，想调整 Gemini 对话宽度，可以查看仓库中的 [Gemini 网页增强助手](https://github.com/xxf1113/TopPeek/blob/main/scripts/gemini-web-enhancer.user.js)。示例脚本需要另行下载，不包含在 Release 压缩包中。
+TopPeek 在 **WebView2 模式**下可以直接加载兼容的油猴脚本（`.user.js`）。例如，安装 [Gemini 网页增强助手](https://github.com/xxf1113/TopPeek/blob/main/scripts/gemini-web-enhancer.user.js) 后，可以调整对话和输入框宽度、让表格适应面板宽度，或一键回到长对话顶部。示例脚本需要单独安装，不包含在 Release 压缩包中。
 
-1. 查看脚本源码，确认来源可信并检查它匹配的网站。
-2. 将 `*.user.js` 放入 EXE 同目录的 `scripts\`，或 `%LOCALAPPDATA%\TopPeek\scripts\`。文件同名时优先使用 EXE 旁的版本。
-3. 从托盘退出并重新启动 TopPeek，再打开匹配的网站。修改或移除脚本后也需要重启。
+### 安装与停用
 
-脚本在页面创建时运行（`document-start`），只作用于匹配的顶层页面，不注入 iframe 或 OAuth 登录弹窗。支持 `@name`、`@version`、`@match`，缺少 `@match` 时使用 `@include`，两者都没有则跳过。TopPeek 不提供完整的 Tampermonkey API。
+1. **下载脚本**：从可信来源取得 `.user.js` 文件。使用上面的示例时，打开链接，点击 GitHub 的 **Download raw file** 下载原始文件。确认文件名以 `.user.js` 结尾，而不是 `.user.js.txt`。
+2. **放入目录**：在 `TopPeek.exe` 旁新建 `scripts` 文件夹，把脚本直接放进去，例如 `scripts\gemini-web-enhancer.user.js`。
+3. **重启生效**：右键托盘图标 → **退出**，再运行 `TopPeek.exe`。打开脚本匹配的站点，例如 Gemini。仅收起面板再展开不会重新加载脚本。
+4. **停用或更新**：把脚本移出 `scripts` 文件夹即可停用；更新时用新版替换原文件。两种操作都需要重启 TopPeek。
+
+> 脚本可以读取和修改匹配网页的内容，包括你在页面中输入的信息。安装前请确认来源和适用网址。
+
+### 兼容范围
+
+- **目录**：还会扫描 WebView2 数据目录旁的 `scripts` 文件夹，默认是 `%LOCALAPPDATA%\TopPeek\scripts\`。两处存在同名脚本时，优先加载 EXE 旁的版本。
+- **匹配**：使用 UTF-8 编码，保留 `// ==UserScript==` 和 `// ==/UserScript==` 脚本头。支持 `@name`、`@version` 和 `@match`；没有 `@match` 时读取 `@include`，两者都没有则跳过。
+- **运行**：脚本在匹配的顶层页面创建时运行（`document-start`），不会注入 iframe 或 OAuth 登录弹窗。
+- **限制**：TopPeek 提供轻量级脚本支持，并非完整的 Tampermonkey 环境。依赖 `@require` 或必须使用 `GM_getValue`、`GM_setValue` 等扩展接口的脚本可能无法正常运行。
 
 ## 更新与排查
 
