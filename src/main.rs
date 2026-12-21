@@ -22,8 +22,8 @@ use animator::{
 };
 use config::{
     config_path, format_dimension, format_horizontal_pos, format_pct_value, format_theme,
-    load_or_create_config, normalize_hot_zone, save_ini_sites, update_ini_key, Config, Dimension,
-    HorizontalPos, HostType, HotkeySpec, SiteEntry, Theme,
+    load_or_create_config, normalize_hot_zone, save_ini_sites, update_ini_key, AnimStyle, Config,
+    Dimension, HorizontalPos, HostType, HotkeySpec, SiteEntry, Theme,
 };
 use edge::{
     activate_edge_window, apply_edge_window_theme, close_edge_window, find_edge_exe,
@@ -592,7 +592,8 @@ impl AppState {
         self.site_hwnds.iter().flatten().copied().collect()
     }
 
-    fn register_configured_hotkey(&mut self) {
+    /// 重新注册全局显隐热键；返回 false 表示配置了热键但注册失败（已被其他程序占用）。
+    fn register_configured_hotkey(&mut self) -> bool {
         unsafe {
             if self.hotkey_registered {
                 UnregisterHotKey(self.controller_hwnd, HOTKEY_ID);
@@ -601,8 +602,11 @@ impl AppState {
             if let Some(hk) = &self.cfg.toggle_hotkey {
                 if RegisterHotKey(self.controller_hwnd, HOTKEY_ID, hk.modifiers, hk.vk) != 0 {
                     self.hotkey_registered = true;
+                    return true;
                 }
+                return false;
             }
+            true
         }
     }
 
@@ -627,16 +631,18 @@ impl AppState {
         }
 
         let dpi = self.mon.dpi;
-        let half_w = ((215.0 * dpi as f64) / 96.0).round() as i32;
+        let win_w = ((620.0 * dpi as f64) / 96.0).round() as i32;
+        let win_h = ((440.0 * dpi as f64) / 96.0).round() as i32;
         let (anchor_x, anchor_y) = if matches!(self.panel_state, PanelState::Shown) {
             (
-                self.geom.vis_x + self.geom.vis_w / 2 - half_w,
+                self.geom.vis_x + self.geom.vis_w / 2 - win_w / 2,
                 self.mon.top + ((56.0 * dpi as f64) / 96.0).round() as i32,
             )
         } else {
+            let work_h = self.mon.work_bottom - self.mon.work_top;
             (
-                (self.mon.work_left + self.mon.work_right) / 2 - half_w,
-                self.mon.work_top + (self.mon.work_bottom - self.mon.work_top) / 4,
+                (self.mon.work_left + self.mon.work_right) / 2 - win_w / 2,
+                self.mon.work_top + ((work_h - win_h) / 2).max(0),
             )
         };
 
@@ -649,26 +655,239 @@ impl AppState {
                 false
             }
         };
+        let old_hotkey = self.cfg.toggle_hotkey.clone();
+        let old_theme = self.cfg.theme;
+        let old_width = self.cfg.width;
+        let old_height = self.cfg.height;
+        let old_pos_x = self.cfg.pos_x;
+        let old_tab_bar = self.cfg.tab_bar_height_dip;
+        let old_max_preload = self.cfg.max_preload_sites;
+        let old_host_type = self.cfg.host_type;
+        let old_portable = self.cfg.portable;
+        let old_user_data_dir = self.cfg.user_data_dir.clone();
+
         let result = settings_dialog::show_settings_dialog(
-            self.cfg.toggle_hotkey.as_ref(),
+            &self.cfg,
+            &self.mon,
+            &self.geom,
+            &self.cfg_path,
             anchor_x,
             anchor_y,
-            dpi,
-            self.cfg.theme,
             Box::new(validate),
         );
 
         if let Some(res) = result {
-            let raw = res
+            // ---- 写回 config.ini（节名/键名与 config.rs 解析保持一致） ----
+            update_ini_key(
+                &self.cfg_path,
+                "Appearance",
+                "Theme",
+                format_theme(res.theme),
+            );
+            update_ini_key(
+                &self.cfg_path,
+                "Panel",
+                "Width",
+                &format_dimension(res.width),
+            );
+            update_ini_key(
+                &self.cfg_path,
+                "Panel",
+                "Height",
+                &format!("{}%", res.height_pct),
+            );
+            update_ini_key(
+                &self.cfg_path,
+                "Panel",
+                "PosX",
+                &format_horizontal_pos(res.pos_x),
+            );
+            update_ini_key(
+                &self.cfg_path,
+                "Panel",
+                "TabBarHeightDip",
+                &res.tab_bar_height_dip.to_string(),
+            );
+            update_ini_key(
+                &self.cfg_path,
+                "Trigger",
+                "HotZoneStartPct",
+                &format_pct_value(res.hot_zone_start_pct),
+            );
+            update_ini_key(
+                &self.cfg_path,
+                "Trigger",
+                "HotZoneEndPct",
+                &format_pct_value(res.hot_zone_end_pct),
+            );
+            update_ini_key(
+                &self.cfg_path,
+                "Trigger",
+                "HotZonePx",
+                &res.hot_zone_px.to_string(),
+            );
+            update_ini_key(
+                &self.cfg_path,
+                "Trigger",
+                "ShowDelayMs",
+                &res.show_delay_ms.to_string(),
+            );
+            update_ini_key(
+                &self.cfg_path,
+                "Trigger",
+                "HideDelayMs",
+                &res.hide_delay_ms.to_string(),
+            );
+            update_ini_key(
+                &self.cfg_path,
+                "Trigger",
+                "AnimStyle",
+                match res.anim_style {
+                    AnimStyle::Pop => "Pop",
+                    AnimStyle::Slide => "Slide",
+                    AnimStyle::Reveal => "Reveal",
+                },
+            );
+            update_ini_key(
+                &self.cfg_path,
+                "Trigger",
+                "AnimDurationMs",
+                &res.anim_duration_ms.to_string(),
+            );
+            let raw_hotkey = res
                 .toggle_hotkey
                 .as_ref()
                 .map(|hk| hk.display.clone())
                 .unwrap_or_default();
-            self.cfg.toggle_hotkey = res.toggle_hotkey;
-            update_ini_key(&self.cfg_path, "Behavior", "ToggleHotkey", &raw);
+            update_ini_key(&self.cfg_path, "Behavior", "ToggleHotkey", &raw_hotkey);
+            update_ini_key(
+                &self.cfg_path,
+                "Behavior",
+                "PauseOnFullscreen",
+                bool_ini(res.pause_on_fullscreen),
+            );
+            update_ini_key(
+                &self.cfg_path,
+                "Behavior",
+                "KeepOpenWhenFocused",
+                bool_ini(res.keep_open_when_focused),
+            );
+            update_ini_key(
+                &self.cfg_path,
+                "Behavior",
+                "AutoFocusOnShow",
+                bool_ini(res.auto_focus_on_show),
+            );
+            update_ini_key(
+                &self.cfg_path,
+                "Behavior",
+                "PreloadDefaultSite",
+                bool_ini(res.preload_default_site),
+            );
+            update_ini_key(
+                &self.cfg_path,
+                "Behavior",
+                "MaxPreloadSites",
+                &res.max_preload_sites.to_string(),
+            );
+            update_ini_key(
+                &self.cfg_path,
+                "Behavior",
+                "HostType",
+                match res.host_type {
+                    HostType::WebView2 => "webview2",
+                    HostType::Edge => "edge",
+                },
+            );
+            update_ini_key(
+                &self.cfg_path,
+                "Behavior",
+                "Portable",
+                bool_ini(res.portable),
+            );
+            update_ini_key(
+                &self.cfg_path,
+                "Behavior",
+                "UserDataDir",
+                res.user_data_dir.trim(),
+            );
+
+            // ---- 更新运行态配置 ----
+            self.cfg.theme = res.theme;
+            self.cfg.width = res.width;
+            self.cfg.height = Dimension::Percent(res.height_pct as f32);
+            self.cfg.pos_x = res.pos_x;
+            self.cfg.tab_bar_height_dip = res.tab_bar_height_dip;
+            self.cfg.hot_zone_start_pct = res.hot_zone_start_pct;
+            self.cfg.hot_zone_end_pct = res.hot_zone_end_pct;
+            self.cfg.hot_zone_px = res.hot_zone_px;
+            self.cfg.show_delay_ms = res.show_delay_ms;
+            self.cfg.hide_delay_ms = res.hide_delay_ms;
+            self.cfg.anim_style = res.anim_style;
+            self.cfg.anim_duration_ms = res.anim_duration_ms;
+            self.cfg.pause_on_fullscreen = res.pause_on_fullscreen;
+            self.cfg.keep_open_when_focused = res.keep_open_when_focused;
+            self.cfg.auto_focus_on_show = res.auto_focus_on_show;
+            self.cfg.preload_default_site = res.preload_default_site;
+            self.cfg.max_preload_sites = res.max_preload_sites;
+            self.cfg.portable = res.portable;
+            self.cfg.user_data_dir = res.user_data_dir.trim().to_string();
+            // host_type 仅在重启后生效：运行态不中途切换引擎，避免面板状态错乱。
+
+            // ---- 热键：重新注册，失败回退旧热键并提示 ----
+            if res.toggle_hotkey != old_hotkey {
+                self.cfg.toggle_hotkey = res.toggle_hotkey.clone();
+            }
+            if !self.register_configured_hotkey() {
+                self.cfg.toggle_hotkey = old_hotkey.clone();
+                let raw_old = old_hotkey
+                    .as_ref()
+                    .map(|hk| hk.display.clone())
+                    .unwrap_or_default();
+                update_ini_key(&self.cfg_path, "Behavior", "ToggleHotkey", &raw_old);
+                let _ = self.register_configured_hotkey();
+                if let Some(tray) = &self.tray {
+                    tray.show_balloon(
+                        "TopPeek",
+                        "全局热键注册失败（可能被其他程序占用），已恢复原热键。",
+                    );
+                }
+            }
+
+            // ---- 主题 ----
+            if res.theme != old_theme {
+                self.apply_theme_runtime();
+            }
+
+            // ---- 布局：宽/高/位置/顶栏高度 ----
+            if res.width != old_width
+                || self.cfg.height != old_height
+                || res.pos_x != old_pos_x
+                || res.tab_bar_height_dip != old_tab_bar
+            {
+                self.apply_layout_live();
+            }
+
+            // ---- 预加载上限：WebView2 下按新上限重新规划 ----
+            if res.max_preload_sites != old_max_preload && self.webview_mode() {
+                self.sync_web_sites();
+            }
+
+            // ---- 宿主 / 数据目录：重启后生效，这里只提示 ----
+            let restart_needed = res.host_type != old_host_type
+                || res.portable != old_portable
+                || self.cfg.user_data_dir != old_user_data_dir;
+            if restart_needed {
+                if let Some(tray) = &self.tray {
+                    tray.show_balloon("TopPeek", "宿主/数据目录修改将在重启 TopPeek 后生效。");
+                }
+            }
         }
 
-        self.register_configured_hotkey();
+        // 取消对话框时热键已提前释放，这里补回注册。
+        if !self.hotkey_registered {
+            let _ = self.register_configured_hotkey();
+        }
         self.modal_open = false;
         self.hot_since = None;
         self.away_since = None;
@@ -678,6 +897,10 @@ impl AppState {
             }
         }
         self.sync_keyboard_hook();
+        // 对话框关闭后（无论保存或取消）把前台焦点交回面板。
+        if self.webview_mode() && matches!(self.panel_state, PanelState::Shown) {
+            self.activate_web_panel(false);
+        }
     }
 
     fn ensure_site_window(&mut self, index: usize) -> Option<HWND> {
@@ -2651,6 +2874,11 @@ impl AppState {
             "Theme",
             format_theme(self.cfg.theme),
         );
+        self.apply_theme_runtime();
+    }
+
+    /// 把 `self.cfg.theme` 同步到所有已存在的界面元素（顶栏、切站浮层、Edge 窗口、WebView2 宿主）。
+    fn apply_theme_runtime(&mut self) {
         for slot in &mut self.site_snapshots {
             *slot = None;
         }
@@ -2669,6 +2897,9 @@ impl AppState {
                 self.cfg.theme,
             );
             tb.paint_now();
+        }
+        if let Some(switcher) = &mut self.tab_switcher {
+            switcher.set_theme(self.cfg.theme);
         }
     }
 
@@ -3447,6 +3678,14 @@ fn init_com_apartment() -> ComInit {
 }
 
 /// 轻量日志：GUI 子系统没有控制台，写到 %LOCALAPPDATA%\\TopPeek\\TopPeek.log。
+fn bool_ini(v: bool) -> &'static str {
+    if v {
+        "1"
+    } else {
+        "0"
+    }
+}
+
 fn trace(msg: &str) {
     let dir = std::env::var_os("LOCALAPPDATA")
         .map(std::path::PathBuf::from)

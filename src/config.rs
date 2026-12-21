@@ -312,7 +312,7 @@ pub fn parse_ini(content: &str) -> Config {
                 }
                 "tabbarheightdip" => {
                     if let Ok(n) = val.parse::<i32>() {
-                        cfg.tab_bar_height_dip = n.clamp(0, 64);
+                        cfg.tab_bar_height_dip = n.clamp(0, 80);
                     }
                 }
                 _ => {}

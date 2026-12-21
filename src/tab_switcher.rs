@@ -437,6 +437,19 @@ impl TabSwitcher {
         unsafe { !self.hwnd.is_null() && IsWindowVisible(self.hwnd) != 0 }
     }
 
+    /// 主题切换后同步配色（下一次 show 也会带上新主题，这里保证已存在的窗口立即更新）。
+    pub fn set_theme(&mut self, theme: Theme) {
+        unsafe {
+            let state = &mut *self.state_ptr;
+            if state.theme != theme {
+                state.theme = theme;
+                if self.is_visible() {
+                    InvalidateRect(self.hwnd, null_mut(), 0);
+                }
+            }
+        }
+    }
+
     pub fn move_selection(&mut self, dx: i32, dy: i32) {
         unsafe {
             let state = &mut *self.state_ptr;
