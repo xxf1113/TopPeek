@@ -154,6 +154,7 @@ struct Candidate {
 
 #[derive(Default)]
 struct Changes {
+    backup: Option<String>,
     total: usize,
     pending: Vec<Candidate>,
     missing: BTreeSet<String>,
@@ -249,12 +250,14 @@ pub fn start(cfg: Settings, password: String, test_only: bool) -> Result<(), Str
         .name("webdav-sync".into())
         .spawn(move || {
             let result = dav_client::fetch(&cfg.url, &cfg.username, &password, test_only).and_then(
-                |files| {
-                    if test_only {
-                        Ok(None)
+                |download| {
+                    let mut changes = if test_only {
+                        Changes::default()
                     } else {
-                        compare(&script_dir(), files).map(Some)
-                    }
+                        compare(&script_dir(), download.scripts)?
+                    };
+                    changes.backup = download.backup;
+                    Ok(changes)
                 },
             );
             let mut state = STATE.lock().unwrap();
@@ -264,8 +267,11 @@ pub fn start(cfg: Settings, password: String, test_only: bool) -> Result<(), Str
             }
             state.message = match result {
                 Err(e) => e,
-                Ok(None) => "连接成功：可读取同步目录".into(),
-                Ok(Some(changes)) => {
+                Ok(changes) if test_only => match changes.backup {
+                    Some(name) => format!("连接成功，发现备份：{name}"),
+                    None => "连接成功：可读取同步目录".into(),
+                },
+                Ok(changes) => {
                     let pending = changes.pending.len();
                     let missing = changes.missing.len();
                     if (pending > 0 || missing > 0)
@@ -296,15 +302,19 @@ pub fn start(cfg: Settings, password: String, test_only: bool) -> Result<(), Str
 impl Changes {
     fn summary(&self) -> String {
         if self.total == 0 && self.missing.is_empty() {
-            return "目录中没有 .user.js，请检查是否选中了篡改猴的脚本同步目录。".into();
+            return "目录中没有 .user.js 或 backup-chrome-…Z.zip，请检查地址。".into();
         }
-        format!(
+        let summary = format!(
             "云端 {} · 待确认 {} · 云端未找到 {} · 跳过 {}",
             self.total,
             self.pending.len(),
             self.missing.len(),
             self.skipped
-        )
+        );
+        match &self.backup {
+            Some(name) => format!("{summary}\r\n备份：{name}"),
+            None => summary,
+        }
     }
 }
 
@@ -350,7 +360,7 @@ fn compare(dir: &Path, files: Vec<(String, String)>) -> Result<Changes, String> 
     let mut seen = BTreeSet::new();
     for (file, raw) in files {
         if !seen.insert(file.to_lowercase()) {
-            return Err("云端存在仅大小写不同的同名脚本，请先重命名。".into());
+            return Err("云端存在同名脚本（不区分大小写），请先重命名。".into());
         }
         let Ok(script) = parse_userscript(file.clone(), &raw) else {
             changes.skipped += 1;
@@ -454,7 +464,7 @@ pub unsafe fn review(hwnd: HWND) {
         if changes.pending.is_empty() {
             MessageBoxW(
                 hwnd,
-                to_wide("没有待确认的脚本。请先同步包含 .user.js 文件的目录。").as_ptr(),
+                to_wide("没有待确认的脚本。请先同步篡改猴 ZIP 备份或 .user.js 目录。").as_ptr(),
                 to_wide("脚本同步").as_ptr(),
                 MB_ICONINFORMATION,
             );
@@ -473,13 +483,16 @@ pub unsafe fn review(hwnd: HWND) {
         };
         let item = &changes.pending[i];
         let script = parse_userscript(item.file.clone(), &item.raw)?;
-        let source = STATE
+        let mut source = STATE
             .lock()
             .unwrap()
             .source
             .as_ref()
             .map(|s| s.url.clone())
             .unwrap_or_default();
+        if let Some(name) = &changes.backup {
+            source.push_str(&format!("\n备份：{name}"));
+        }
         let dir = script_dir();
         let disabled = local_path(&dir, &item.file, true)
             .try_exists()

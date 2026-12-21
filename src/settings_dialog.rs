@@ -1508,13 +1508,13 @@ pub fn show_settings_dialog(
         st.dav_password = password;
         for (text, offset, x) in [
             (
-                "HTTPS 同步目录示例：https://dav.jianguoyun.com/dav/Tampermonkey/sync/",
+                "备份目录示例：https://dav.jianguoyun.com/dav/Tampermonkey",
                 30,
                 content_x,
             ),
             ("地址和用户名不变时，留空可保留原密码。", 122, dav_x),
             (
-                "无需先保存即可立即同步。只读取云端文件，新脚本需逐个确认。",
+                "优先读取 .user.js，否则读取最新的篡改猴 ZIP。新增和更新需确认。",
                 270,
                 content_x,
             ),

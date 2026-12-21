@@ -5,12 +5,16 @@ use roxmltree::{Document, Node, ParsingOptions};
 use std::collections::BTreeSet;
 use std::ffi::c_void;
 use std::fmt::Write;
+use std::io::{Cursor, Read};
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::{Foundation::GetLastError, Networking::WinHttp::*};
 
 const MIB: usize = 1024 * 1024;
 const MAX_FILES: usize = 128;
+const MAX_SCRIPT: usize = 4 * MIB;
+const MAX_TOTAL: usize = 32 * MIB;
+const TOO_LARGE: &str = "数据过大：目录限 2 MiB，ZIP 和脚本总量各限 32 MiB，单脚本限 4 MiB。";
 const DAV: &str = "DAV:";
 const BAD_URL: &str = "请填写完整的 HTTPS WebDAV 目录地址，不含账号、密码、查询参数或片段。";
 
@@ -111,7 +115,8 @@ pub fn validate_url(url: &str) -> Result<(), String> {
 fn safe_script(name: &str) -> bool {
     if name.starts_with('.')
         || name.trim() != name
-        || name.contains(['/', '<', '>', '"', '|', '*'])
+        || name.contains(['/', '\\', ':', '?', '<', '>', '"', '|', '*'])
+        || name.chars().any(char::is_control)
         || name.encode_utf16().count() > 246
         || !name.to_ascii_lowercase().ends_with(".user.js")
     {
@@ -166,7 +171,32 @@ fn status(node: Node<'_, '_>) -> Option<u16> {
     line.split_ascii_whitespace().nth(1)?.parse().ok()
 }
 
-fn list_scripts(folder: &Folder<'_>, xml: &str) -> Result<BTreeSet<String>, String> {
+// 篡改猴的 UTC 时间戳为固定宽度，文件名顺序就是备份时间顺序。
+fn is_backup(name: &str) -> bool {
+    let Some(stamp) = name
+        .strip_prefix("backup-chrome-")
+        .and_then(|s| s.strip_suffix("Z.zip"))
+    else {
+        return false;
+    };
+    let pattern = b"0000-00-00T00-00-00-000";
+    stamp.len() == pattern.len()
+        && stamp.bytes().zip(pattern).all(|(b, &p)| {
+            if p == b'0' {
+                b.is_ascii_digit()
+            } else {
+                b == p
+            }
+        })
+}
+
+#[derive(Debug, Default)]
+struct Listing {
+    scripts: BTreeSet<String>,
+    backup: Option<String>,
+}
+
+fn list_scripts(folder: &Folder<'_>, xml: &str) -> Result<Listing, String> {
     let options = ParsingOptions {
         allow_dtd: false,
         nodes_limit: 60_000,
@@ -177,7 +207,7 @@ fn list_scripts(folder: &Folder<'_>, xml: &str) -> Result<BTreeSet<String>, Stri
     if !root.has_tag_name((DAV, "multistatus")) {
         return Err("服务器未返回 WebDAV 目录，请检查地址是否为 WebDAV 接口。".into());
     }
-    let mut names = BTreeSet::new();
+    let mut listing = Listing::default();
     for response in root
         .children()
         .filter(|n| n.has_tag_name((DAV, "response")))
@@ -207,20 +237,28 @@ fn list_scripts(folder: &Folder<'_>, xml: &str) -> Result<BTreeSet<String>, Stri
             }
             continue;
         }
-        if safe_script(&name)
-            && !response
-                .descendants()
-                .any(|n| n.has_tag_name((DAV, "collection")))
+        if response
+            .descendants()
+            .any(|n| n.has_tag_name((DAV, "collection")))
         {
-            names.insert(name);
-            if names.len() > MAX_FILES {
+            continue;
+        }
+        if safe_script(&name) {
+            listing.scripts.insert(name);
+            if listing.scripts.len() > MAX_FILES {
                 return Err(format!(
                     "WebDAV 目录脚本超过 {MAX_FILES} 个，请减少后重试。"
                 ));
             }
+        } else if is_backup(&name) && listing.backup.as_ref().is_none_or(|old| name > *old) {
+            listing.backup = Some(name);
         }
     }
-    Ok(names)
+    // 兼容原来的散装脚本目录，不把历史快照和当前脚本混在一起。
+    if !listing.scripts.is_empty() {
+        listing.backup = None;
+    }
+    Ok(listing)
 }
 
 fn http_error(code: u32) -> String {
@@ -284,7 +322,7 @@ struct Client {
 }
 
 impl Client {
-    fn request(&self, method: &str, path: &str, limit: usize) -> Result<String, String> {
+    fn request(&self, method: &str, path: &str, limit: usize) -> Result<Vec<u8>, String> {
         if Instant::now() >= self.deadline {
             return Err("WebDAV 同步超时。".into());
         }
@@ -375,15 +413,19 @@ impl Client {
                     break;
                 }
                 if data.len() + n as usize > limit {
-                    return Err(
-                        "WebDAV 数据过大（目录限 2 MiB、单个脚本 4 MiB、脚本总计 32 MiB）。".into(),
-                    );
+                    return Err(TOO_LARGE.into());
                 }
                 data.extend_from_slice(&buf[..n as usize]);
             }
         }
-        String::from_utf8(data).map_err(|_| "WebDAV 目录或脚本不是有效的 UTF-8。".into())
+        Ok(data)
     }
+}
+
+#[derive(Default)]
+pub struct Download {
+    pub backup: Option<String>,
+    pub scripts: Vec<(String, String)>,
 }
 
 pub fn fetch(
@@ -391,7 +433,7 @@ pub fn fetch(
     username: &str,
     password: &str,
     test_only: bool,
-) -> Result<Vec<(String, String)>, String> {
+) -> Result<Download, String> {
     let folder = folder(url)?;
     if username.is_empty() || username.contains([':', '\0']) || password.contains('\0') {
         return Err("请检查 WebDAV 账号和密码格式。".into());
@@ -422,7 +464,8 @@ pub fn fetch(
     };
     let path = encode_path(&folder.path);
     let xml = client.request("PROPFIND", &path, 2 * MIB)?;
-    read_listing(&folder, &xml, test_only, |target, limit| {
+    let xml = std::str::from_utf8(&xml).map_err(|_| "WebDAV 目录不是有效的 UTF-8。")?;
+    read_listing(&folder, xml, test_only, |target, limit| {
         client.request("GET", target, limit)
     })
 }
@@ -431,19 +474,75 @@ fn read_listing(
     folder: &Folder<'_>,
     xml: &str,
     test_only: bool,
-    mut get: impl FnMut(&str, usize) -> Result<String, String>,
-) -> Result<Vec<(String, String)>, String> {
-    let names = list_scripts(folder, xml)?;
+    mut get: impl FnMut(&str, usize) -> Result<Vec<u8>, String>,
+) -> Result<Download, String> {
+    let listing = list_scripts(folder, xml)?;
+    let mut download = Download {
+        backup: listing.backup,
+        ..Download::default()
+    };
+    if test_only {
+        return Ok(download);
+    }
     let path = encode_path(&folder.path);
-    let mut scripts = Vec::new();
-    if !test_only {
-        let mut remaining = 32 * MIB;
-        for name in names {
+    if let Some(name) = &download.backup {
+        let data = get(&format!("{path}{name}"), MAX_TOTAL)?;
+        download.scripts = read_backup(data)?;
+    } else {
+        let mut remaining = MAX_TOTAL;
+        for name in listing.scripts {
             let target = format!("{path}{}", encode_path(&name));
-            let raw = get(&target, remaining.min(4 * MIB))?;
+            let raw = String::from_utf8(get(&target, remaining.min(MAX_SCRIPT))?)
+                .map_err(|_| "WebDAV 脚本不是有效的 UTF-8。")?;
             remaining -= raw.len();
-            scripts.push((name, raw));
+            download.scripts.push((name, raw));
         }
+    }
+    Ok(download)
+}
+
+fn read_backup(data: Vec<u8>) -> Result<Vec<(String, String)>, String> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(data))
+        .map_err(|_| "无法打开最新的篡改猴 ZIP，请检查备份是否完整。")?;
+    let mut scripts = Vec::new();
+    let mut remaining = MAX_TOTAL;
+    for index in 0..archive.len() {
+        let entry = archive.by_index_data(index).map_err(|_| "ZIP 目录损坏。")?;
+        let path = entry.name().map_err(|_| "ZIP 文件名编码无效。")?;
+        // 只取普通文件的安全文件名，不在磁盘上解压目录、设置或脚本存储。
+        if !entry.is_file()
+            || path.contains(['\\', ':'])
+            || path.split('/').any(|s| matches!(s, "" | "." | ".."))
+        {
+            continue;
+        }
+        let name = path.rsplit('/').next().unwrap();
+        if !safe_script(name) {
+            continue;
+        }
+        if scripts.len() >= MAX_FILES {
+            return Err(format!("ZIP 中的脚本超过 {MAX_FILES} 个。"));
+        }
+        let limit = remaining.min(MAX_SCRIPT);
+        if entry.size() > limit as u64 {
+            return Err(TOO_LARGE.into());
+        }
+        let name = name.to_owned();
+        let file = archive
+            .by_index(index)
+            .map_err(|_| "无法读取 ZIP 脚本，请使用未加密的标准 ZIP。")?;
+        let mut raw = String::new();
+        file.take(limit as u64 + 1)
+            .read_to_string(&mut raw)
+            .map_err(|_| "ZIP 脚本损坏或不是有效的 UTF-8。")?;
+        if raw.len() > limit {
+            return Err(TOO_LARGE.into());
+        }
+        remaining -= raw.len();
+        scripts.push((name, raw));
+    }
+    if scripts.is_empty() {
+        return Err("最新的篡改猴 ZIP 中没有可读取的 .user.js 脚本。".into());
     }
     Ok(scripts)
 }
@@ -463,7 +562,11 @@ mod tests {
             <d:response><d:href>./A&amp;B.user.js</d:href><d:status>HTTP/1.1 204 No Content</d:status></d:response>
             <d:response><d:href>abc.user.js</d:href><d:status>HTTP/1.1 200 OK</d:status></d:response>
         </d:multistatus>"#;
-        let names: Vec<_> = list_scripts(&dir, xml).unwrap().into_iter().collect();
+        let names: Vec<_> = list_scripts(&dir, xml)
+            .unwrap()
+            .scripts
+            .into_iter()
+            .collect();
         assert_eq!(names, ["A&B.user.js", "abc.user.js", "猫 +.user.js"]);
         assert_eq!(encode_path(&names[2]), "%E7%8C%AB%20%2B.user.js");
     }
@@ -499,7 +602,7 @@ mod tests {
         xml.push_str(r#"<response><href>failed.user.js</href><propstat><status>HTTP/1.1 403 Forbidden</status></propstat></response>
             <response><href>dir.user.js</href><propstat><prop><resourcetype><collection/></resourcetype></prop><status>HTTP/1.1 200 OK</status></propstat></response>
             </multistatus>"#);
-        assert!(list_scripts(&dir, &xml).unwrap().is_empty());
+        assert!(list_scripts(&dir, &xml).unwrap().scripts.is_empty());
         assert!(list_scripts(&dir, "<html/>").is_err());
         let denied = r#"<multistatus xmlns="DAV:"><response><href>/sync/</href>
             <propstat><status>HTTP/1.1 403 Forbidden</status></propstat></response></multistatus>"#;
@@ -513,11 +616,12 @@ mod tests {
             <D:response><D:href>/dav/Tampermonkey/sync/01234567-89ab-cdef-0123-456789abcdef.user.js</D:href>
             <D:propstat><D:prop><D:resourcetype/></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>
             <D:response><D:href>/dav/Tampermonkey/sync/01234567-89ab-cdef-0123-456789abcdef.meta.json</D:href><D:status>HTTP/1.1 200 OK</D:status></D:response>
-            <D:response><D:href>/dav/Tampermonkey/sync/backup.zip</D:href><D:status>HTTP/1.1 200 OK</D:status></D:response>
+            <D:response><D:href>/dav/Tampermonkey/sync/backup-chrome-2026-12-19T05-52-38-182Z.zip</D:href><D:status>HTTP/1.1 200 OK</D:status></D:response>
             </D:multistatus>"#;
         assert!(
             read_listing(&dir, xml, true, |_, _| panic!("test must not GET"))
                 .unwrap()
+                .scripts
                 .is_empty()
         );
         let files = read_listing(&dir, xml, false, |target, _| {
@@ -528,9 +632,95 @@ mod tests {
             Ok("body".into())
         })
         .unwrap();
-        assert_eq!(files.len(), 1);
-        assert_eq!(files[0].1, "body");
+        assert_eq!(files.scripts.len(), 1);
+        assert_eq!(files.scripts[0].1, "body");
         assert!(read_listing(&dir, xml, false, |_, _| Err("offline".into())).is_err());
+    }
+
+    fn make_zip(entries: &[(&str, &str)]) -> Vec<u8> {
+        use std::io::Write;
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for &(name, text) in entries {
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            zip.start_file(name, options).unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn jianguoyun_uses_only_the_latest_backup_and_reads_its_scripts() {
+        let dir = folder("https://dav.jianguoyun.com/dav/Tampermonkey").unwrap();
+        let latest = "backup-chrome-2026-12-19T05-52-38-182Z.zip";
+        let xml = format!(
+            r#"<multistatus xmlns="DAV:">
+            <response><href>/dav/Tampermonkey/{latest}</href><propstat><prop><resourcetype/></prop><status>HTTP/1.1 200 OK</status></propstat></response>
+            <response><href>backup-chrome-2026-12-16T05-59-22-217Z.zip</href><status>HTTP/1.1 200 OK</status></response>
+            <response><href>backup-chrome-2026-12-20T05-52-38-182Z.zip</href><status>HTTP/1.1 403 Forbidden</status></response>
+            <response><href>https://other.example/dav/Tampermonkey/backup-chrome-2026-12-21T05-52-38-182Z.zip</href><status>HTTP/1.1 200 OK</status></response>
+            <response><href>backup-chrome-latestZ.zip</href><status>HTTP/1.1 200 OK</status></response>
+            <response><href>misc.zip</href><status>HTTP/1.1 200 OK</status></response>
+            </multistatus>"#
+        );
+        let probe = read_listing(&dir, &xml, true, |_, _| panic!("probe must not GET")).unwrap();
+        assert_eq!(probe.backup.as_deref(), Some(latest));
+        let script = "// ==UserScript==\n// @name 示例\n// @match https://example.org/*\n// ==/UserScript==\nconsole.log(1);";
+        let mut archive = Some(make_zip(&[
+            ("示例.user.js", script),
+            ("scripts/other.user.js", script),
+            ("示例.options.json", "{}"),
+            ("示例.storage.json", "{}"),
+            ("../outside.user.js", script),
+            ("/root.user.js", script),
+            ("folder\\outside.user.js", script),
+            ("file:stream.user.js", script),
+            ("CON.user.js", script),
+            ("other.js", script),
+        ]));
+        let download = read_listing(&dir, &xml, false, |target, limit| {
+            assert_eq!(target, format!("/dav/Tampermonkey/{latest}"));
+            assert_eq!(limit, MAX_TOTAL);
+            Ok(archive.take().unwrap())
+        })
+        .unwrap();
+        assert_eq!(download.backup.as_deref(), Some(latest));
+        assert_eq!(download.scripts.len(), 2);
+        assert_eq!(download.scripts[0].0, "示例.user.js");
+        assert_eq!(download.scripts[1].0, "other.user.js");
+        for (name, raw) in download.scripts {
+            let parsed = crate::userscript::parse_userscript(name, &raw).unwrap();
+            assert_eq!(parsed.name, "示例");
+        }
+    }
+
+    #[test]
+    fn loose_scripts_take_precedence_over_backups() {
+        let dir = folder("https://dav.jianguoyun.com/dav/Tampermonkey").unwrap();
+        let xml = r#"<multistatus xmlns="DAV:">
+            <response><href>backup-chrome-2026-12-19T05-52-38-182Z.zip</href><status>HTTP/1.1 200 OK</status></response>
+            <response><href>loose.user.js</href><status>HTTP/1.1 200 OK</status></response>
+            </multistatus>"#;
+        let download = read_listing(&dir, xml, false, |target, _| {
+            assert_eq!(target, "/dav/Tampermonkey/loose.user.js");
+            Ok(b"script".to_vec())
+        })
+        .unwrap();
+        assert_eq!(download.backup, None);
+        assert_eq!(
+            download.scripts,
+            [("loose.user.js".to_owned(), "script".to_owned())]
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_empty_or_oversize_backups() {
+        assert!(read_backup(b"not a zip".to_vec()).is_err());
+        assert!(read_backup(make_zip(&[("settings.json", "{}")])).is_err());
+        let oversized = "a".repeat(MAX_SCRIPT + 1);
+        let compressed = make_zip(&[("big.user.js", &oversized)]);
+        assert!(compressed.len() < MAX_SCRIPT);
+        assert_eq!(read_backup(compressed).unwrap_err(), TOO_LARGE);
     }
 
     #[test]

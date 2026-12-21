@@ -35,6 +35,7 @@ windows = { version = "0.58", features = [
 
 roxmltree = "0.20"
 webview2-com = "0.33"
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [profile.release]
 opt-level = "z"
