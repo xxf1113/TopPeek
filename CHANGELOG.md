@@ -1,5 +1,12 @@
 # 更新日志 (Changelog)
 
+## v1.4.3
+- **设置窗口视觉升级**：改用 `Microsoft YaHei UI`，增加页签标题与分割线，窗口调整为约 `640×468` DIP；数值输入框收窄并贴合单位提示。
+- **现代化控件绘制**：保存、取消及辅助按钮统一使用 6 DIP 圆角自绘样式，支持主次按钮配色、hover / pressed 状态；输入框增加圆角边框与聚焦强调色；深色主题适配原生下拉框和复选框。
+- **顶栏设置图标重绘**：改为六齿连续闭合圆角齿轮图标，保持与其他 14×14 DIP 工具图标一致的线宽与中心孔比例。
+- **Windows 视觉与 DPI 清单**：嵌入 ComCtl32 `6.0.0.0` 及 `PerMonitorV2` 应用清单，改善原生控件视觉并声明高 DPI 行为。
+- **设置交互与资源修复**：修复热键冲突提示切页后丢失、热区编辑器嵌套消息循环重入，以及设置窗口新增 GDI 字体未释放的问题。
+
 ## v1.4.2
 - **WebView2 宿主支持轻量级用户脚本（`scripts/*.user.js`）**：启动时扫描 `%LOCALAPPDATA%\TopPeek\scripts\` 与 `TopPeek.exe` 同级 `scripts/`（后者优先覆盖同名脚本），解析 `@name` / `@version` / `@match` / `@include`（无 `@match` 时回退 `@include`，均缺失则跳过）；在站点首次创建 WebView2、`Navigate` 之前通过 `AddScriptToExecuteOnDocumentCreated` 注入，等价 `@run-at document-start`，脚本外层带 top-frame 守卫、`location.href` 精确正则校验、局部 `GM_info` 与 `try/catch`，OAuth 登录弹窗不注入；不新增任何 Cargo 依赖。
 - **修复裸域名站点漏注入**：站点配置写为 `https://gemini.google.com`（无路径）时，`@match https://gemini.google.com/*` 也会命中并注入（Rust 侧做同源粗筛，精确路径仍由 JS 守卫把关）；注入前补 `UserScript: 注入 …` 日志，并增加 `document.documentElement` 就绪守卫，避免 `document-start` 时机过早导致脚本本体写 `:root` 变量时抛错。
