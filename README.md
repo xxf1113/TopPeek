@@ -210,6 +210,15 @@ EdgeProfile=
 | `EdgePath` | 空 | 仅 `HostType=edge` 时生效：自定义 `msedge.exe` 路径，留空时自动探测 |
 | `EdgeProfile` | 空 | 仅 `HostType=edge` 时生效：Edge 配置文件目录名，例如 `Default` 或 `Profile 1` |
 
+## 用户脚本（WebView2）
+
+TopPeek 的 WebView2 宿主自带一套轻量级用户脚本系统，在页面脚本执行前注入增强脚本，等价 Tampermonkey 的 `@run-at document-start`：
+
+- 把任意 `*.user.js` 放到 `TopPeek.exe` 同级的 `scripts/` 目录即可；也可以放到 `%LOCALAPPDATA%\TopPeek\scripts\`（与 WebView2 数据目录同级）。同名脚本以 `TopPeek.exe` 同级目录为准。
+- 只解析 `@name` / `@version` / `@match` / `@include`：没有 `@match`（或 `@include`）的脚本会被跳过；脚本外层带 top-frame 守卫与 `location.href` 精确校验，子 iframe 和 OAuth 登录弹窗都不会被注入。
+- 仓库内置 `scripts/gemini-web-enhancer.user.js`（Gemini 网页增强助手 v1.1.0）作为内置示例：打开 Gemini 站点后，在页面右下角边缘悬停即可唤出设置面板，可调整对话/输入框宽度、表格自适应、长对话渲染优化、侧边栏置顶分组、默认模型与推理强度、剩余额度圆环、默认主题等。
+- 新增或修改脚本后需重启 TopPeek 生效（脚本在 `PanelHost::create` 时扫描加载）。
+
 ## 触发区域编辑器
 
 在顶部栏或托盘菜单中打开“调节触发区域”，可以直接调整顶部触发范围。

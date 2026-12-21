@@ -13,6 +13,7 @@
 use crate::animator::AnimationFrame;
 use crate::config::{Config, SiteEntry, Theme};
 use crate::monitor::{MonitorInfo, PanelGeometry};
+use crate::userscript::{load_user_scripts, UserScript};
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
@@ -20,9 +21,10 @@ use std::rc::Rc;
 
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
-    AcceleratorKeyPressedEventHandler, CreateCoreWebView2ControllerCompletedHandler,
-    CreateCoreWebView2EnvironmentCompletedHandler, ExecuteScriptCompletedHandler,
-    NewWindowRequestedEventHandler, WindowCloseRequestedEventHandler,
+    AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
+    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
+    ExecuteScriptCompletedHandler, NewWindowRequestedEventHandler,
+    WindowCloseRequestedEventHandler,
 };
 use windows::core::{Interface, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{BOOL as WinBool, HWND as WinHWND, RECT as WinRect};
@@ -138,6 +140,7 @@ struct HostCore {
     theme: Theme,
     ua: String,
     popups: Vec<PopupEntry>,
+    user_scripts: Vec<UserScript>,
 }
 
 impl HostCore {
@@ -424,6 +427,7 @@ impl PanelHost {
                 theme: cfg.theme,
                 ua: desktop_edge_ua(""),
                 popups: Vec::new(),
+                user_scripts: Vec::new(),
             }));
 
             let hwnd = CreateWindowExW(
@@ -458,6 +462,31 @@ impl PanelHost {
                 ));
             }
             let data_wide = wide(&data_dir.to_string_lossy());
+
+            // 用户脚本：默认 <数据目录同级>\scripts（%LOCALAPPDATA%\TopPeek\scripts），
+            // EXE 同级 scripts 优先级更高，可覆盖同名脚本。
+            let mut script_dirs: Vec<PathBuf> = Vec::new();
+            if let Some(parent) = data_dir.parent() {
+                script_dirs.push(parent.join("scripts"));
+            }
+            if let Some(dir) = exe_dir {
+                script_dirs.push(dir.join("scripts"));
+            }
+            let scripts = load_user_scripts(&script_dirs);
+            if scripts.is_empty() {
+                crate::trace("UserScript: 未发现 .user.js");
+            } else {
+                let names = scripts
+                    .iter()
+                    .map(|script| format!("{} v{}", script.name, script.version))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                crate::trace(&format!(
+                    "UserScript: 已加载 {} 个脚本: {names}",
+                    scripts.len()
+                ));
+            }
+            core.borrow_mut().user_scripts = scripts;
 
             let rc = core.clone();
             let handler = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(
@@ -809,7 +838,7 @@ fn start_controller(rc: &Rc<RefCell<HostCore>>, url: String) {
                     return Ok(());
                 }
             };
-            configure_page(&controller, &webview, &rc_cb);
+            configure_page(&controller, &webview, &rc_cb, &url_cb);
 
             let mut matched = false;
             {
@@ -884,6 +913,7 @@ fn configure_page(
     controller: &ICoreWebView2Controller,
     webview: &ICoreWebView2,
     rc: &Rc<RefCell<HostCore>>,
+    site_url: &str,
 ) {
     let (theme, ua, bounds) = {
         let core = rc.borrow();
@@ -962,6 +992,42 @@ fn configure_page(
     ));
     if unsafe { controller.add_AcceleratorKeyPressed(&accel_handler, &mut token2) }.is_err() {
         crate::trace("WebView2: add_AcceleratorKeyPressed 注册失败");
+    }
+
+    // 用户脚本：只注入 @match 命中当前站点 URL 的脚本，必须在 Navigate 之前注册，
+    // 从而等价于 Tampermonkey 的 @run-at document-start（OAuth 弹窗不走这里）。
+    let scripts: Vec<UserScript> = {
+        let core = rc.borrow();
+        core.user_scripts
+            .iter()
+            .filter(|script| script.matches_url(site_url))
+            .cloned()
+            .collect()
+    };
+    for script in &scripts {
+        let file = script.file_name.clone();
+        let handler = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
+            move |hr: windows::core::Result<()>, id: String| -> windows::core::Result<()> {
+                match hr {
+                    Ok(()) => crate::trace(&format!("UserScript: 已注入 {file} (id={id})")),
+                    Err(err) => crate::trace(&format!(
+                        "UserScript: 注入失败 {file}: 0x{:08X} {}",
+                        err.code().0 as u32,
+                        err.message()
+                    )),
+                }
+                Ok(())
+            },
+        ));
+        let js = HSTRING::from(script.wrapped_js.as_str());
+        if let Err(err) =
+            unsafe { webview.AddScriptToExecuteOnDocumentCreated(PCWSTR(js.as_ptr()), &handler) }
+        {
+            crate::trace(&format!(
+                "UserScript: AddScriptToExecuteOnDocumentCreated 调用失败 {}: {err:?}",
+                script.file_name
+            ));
+        }
     }
 }
 

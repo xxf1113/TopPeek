@@ -11,6 +11,7 @@ mod settings_dialog;
 mod tab_switcher;
 mod tabbar;
 mod tray;
+mod userscript;
 mod webview_host;
 
 use crate::webview_host::{
