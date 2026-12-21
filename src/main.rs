@@ -1997,6 +1997,17 @@ impl AppState {
             GetCursorPos(&mut pt);
         }
 
+        // 菜单 owner：WebView2 模式下必须挂到 TOPMOST 的面板窗口上，
+        // 否则弹出菜单会被网页子 HWND 遮住（顶栏右键看不到菜单）。
+        let menu_owner = if self.webview_mode() {
+            self.host
+                .as_ref()
+                .map(|h| h.hwnd())
+                .unwrap_or(self.controller_hwnd)
+        } else {
+            self.controller_hwnd
+        };
+
         let cmd = unsafe {
             let menu = CreatePopupMenu();
             if menu.is_null() {
@@ -2031,17 +2042,17 @@ impl AppState {
             AppendMenuW(menu, MF_STRING, 4, to_wide("调节触发区域...").as_ptr());
             append_width_pos_submenu(menu, &self.cfg, self.geom.width_pct);
 
-            SetForegroundWindow(self.controller_hwnd);
+            SetForegroundWindow(menu_owner);
             let selected = TrackPopupMenu(
                 menu,
                 TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON | TPM_RETURNCMD,
                 pt.x,
                 pt.y,
                 0,
-                self.controller_hwnd,
+                menu_owner,
                 null_mut(),
             );
-            PostMessageW(self.controller_hwnd, WM_NULL, 0, 0);
+            PostMessageW(menu_owner, WM_NULL, 0, 0);
             DestroyMenu(menu);
             selected
         };
@@ -2100,7 +2111,7 @@ impl AppState {
                         if idx < self.site_urls.len() {
                             self.site_urls[idx] = res.url;
                         }
-                        if url_changed {
+                        if url_changed && !self.webview_mode() {
                             if let Some(old_h) = self.site_hwnds[idx].take() {
                                 close_edge_window(old_h);
                             }
@@ -2116,19 +2127,29 @@ impl AppState {
                                 self.cfg.theme,
                             );
                         }
-                        if url_changed && idx == self.active_site {
-                            if let Some(new_hwnd) = self.ensure_site_window(idx) {
-                                let insets = self.current_insets();
-                                show_edge_notopmost(
-                                    new_hwnd,
-                                    &self.geom,
-                                    self.mon.top,
-                                    insets,
-                                    true,
-                                );
-                                self.activate_and_focus(new_hwnd);
-                            } else {
-                                self.finish_hide_cleanup();
+                        if url_changed {
+                            if self.webview_mode() {
+                                // WebView2：按 URL 差量同步宿主会话，旧 controller 由 sync_sites 回收。
+                                self.sync_web_sites();
+                                if idx == self.active_site {
+                                    if let Some(host) = &mut self.host {
+                                        host.set_active(idx);
+                                    }
+                                }
+                            } else if idx == self.active_site {
+                                if let Some(new_hwnd) = self.ensure_site_window(idx) {
+                                    let insets = self.current_insets();
+                                    show_edge_notopmost(
+                                        new_hwnd,
+                                        &self.geom,
+                                        self.mon.top,
+                                        insets,
+                                        true,
+                                    );
+                                    self.activate_and_focus(new_hwnd);
+                                } else {
+                                    self.finish_hide_cleanup();
+                                }
                             }
                         }
                     }
@@ -2138,8 +2159,11 @@ impl AppState {
                 if let Some(idx) = valid_site_idx {
                     if self.cfg.sites.len() > 1 {
                         let deleting_active = idx == self.active_site;
-                        if let Some(h) = self.site_hwnds.remove(idx) {
-                            close_edge_window(h);
+                        let removed_hwnd = self.site_hwnds.remove(idx);
+                        if !self.webview_mode() {
+                            if let Some(h) = removed_hwnd {
+                                close_edge_window(h);
+                            }
                         }
                         self.site_snapshots.remove(idx);
                         self.site_urls.remove(idx);
@@ -2160,7 +2184,12 @@ impl AppState {
                                 self.cfg.theme,
                             );
                         }
-                        if deleting_active {
+                        if self.webview_mode() {
+                            self.sync_web_sites();
+                            if let Some(host) = &mut self.host {
+                                host.set_active(self.active_site);
+                            }
+                        } else if deleting_active {
                             if let Some(new_hwnd) = self.ensure_site_window(self.active_site) {
                                 let insets = self.current_insets();
                                 show_edge_notopmost(
@@ -2198,6 +2227,10 @@ impl AppState {
             tb.bring_to_top();
         }
         self.sync_keyboard_hook();
+        // 菜单关闭后把前台焦点交回面板，避免右键取消后快捷键/页面失焦。
+        if self.webview_mode() && matches!(self.panel_state, PanelState::Shown) {
+            self.activate_web_panel(false);
+        }
     }
 
     fn apply_hotzone_editor_inner(&mut self) {
