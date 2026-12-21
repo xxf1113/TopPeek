@@ -1,25 +1,31 @@
 # TopPeek
 
-**把常用网页放在 Windows 屏幕上沿。** 鼠标移到顶部，面板滑出；用完移开，回到刚才的窗口。
+**不用切到浏览器，随手问 AI、记待办、查资料。**
+
+TopPeek 是一个从 Windows 屏幕顶边滑出的网页面板。写文档、开会或敲代码时，按 `Ctrl + Alt + Space`，常用网页就会出现在当前窗口上方。用完移开鼠标，面板自动收起，接着做刚才的事。
 
 [下载 Windows x64 单文件版](https://github.com/xxf1113/TopPeek/releases/latest/download/TopPeek.exe) · [最新版与校验文件](https://github.com/xxf1113/TopPeek/releases/latest) · [更新日志](https://github.com/xxf1113/TopPeek/blob/main/CHANGELOG.md) · [English](https://github.com/xxf1113/TopPeek/blob/main/README.en.md)
 
 ![TopPeek 演示：从屏幕顶部展开网页面板并切换站点](https://img.cdn1.vip/i/6b18dba232192_1796791202.webp)
 
-写代码时查一段报错，读文档时问一句 AI，开会时给 Todoist 记一条待办。TopPeek 把这些短暂的网页操作放到当前窗口上方，不需要先切到浏览器，再从一排标签里找页面。
+## 手头的事做到一半，顺手用一下
 
-它打开的是你配置的网站，沿用网站自己的账号和功能。无需给 TopPeek 配置模型 API Key，也可以把常用的文档、消息或内部工具放进来。
+- **问 AI**：写邮件时拿不准一句话的语气？复制这句话，呼出 ChatGPT、Gemini 或 DeepSeek，问一句「怎么写更委婉？」选好措辞，收起面板，继续写邮件。
+- **记待办**：开会时听到「周五前把报价发给客户」，直接在面板里的 Todoist 新增一条任务。记完收起，会议窗口还在眼前。
+- **查资料**：写代码时忘了一个参数的含义？打开常用的文档站，点图钉把面板固定在一侧，边看参数说明边改代码，不用在两个窗口之间来回切换。
+
+右键顶栏 → **新增网址**，就能把常用的 AI 网站、待办清单或知识库放在一起。TopPeek 打开的是各自的网页，使用你在这些网站上的账号，不需要给 TopPeek 配置模型 API Key。
 
 ## 第一次使用
 
 1. **运行**：下载 `TopPeek.exe`，放进一个有写入权限的固定文件夹，双击运行。程序常驻系统托盘，首次运行会在同目录生成 `config.ini`。
 2. **展开**：把鼠标贴到**主显示器顶边最右侧的四分之一**，停留约 200 毫秒。也可以直接按 `Ctrl + Alt + Space`，不必找热区。
-3. **添加常用网站**：右键顶栏 → **新增网址**，填入名称和网址。拖动标签即可调整顺序，右键已有标签可以编辑或删除。
+3. **安排站点**：先放一个常用的 AI 网站，再加上 [Todoist](https://app.todoist.com) 和最常查的文档站。拖动标签即可调整顺序，右键已有标签可以编辑或删除。
 4. **收起**：鼠标移开约 120 毫秒后面板自动收起。想对照原文慢慢看，先点顶栏的图钉；需要立即收起时，按 `Esc` 或点 `×`。
 
 > **运行环境**：Windows x64，推荐 Windows 11。默认使用 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)，Windows 11 通常已预装。首次打开网站可能需要在面板中登录，默认不继承 Edge 的登录状态。
 
-## 三种常用操作
+## 切换站点与固定面板
 
 | 想做什么 | 怎么操作 |
 | --- | --- |
@@ -52,11 +58,9 @@
 
 ```ini
 [Sites]
-1=Gemini|https://gemini.google.com
-2=ChatGPT|https://chatgpt.com
-3=DeepSeek|https://chat.deepseek.com
-4=Telegram|https://web.telegram.org
-5=Todoist|https://app.todoist.com
+1=ChatGPT|https://chatgpt.com
+2=Todoist|https://app.todoist.com
+3=MDN|https://developer.mozilla.org/zh-CN/
 ```
 
 每行写成 `序号=显示名称|网址`。保存后，右键托盘图标 → **重新加载配置**。站点列表为空时使用 `[Panel]` 中的 `Url`。
