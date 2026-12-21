@@ -108,15 +108,15 @@ pub fn animation_progress(from: f32, to: f32, t: f32) -> f32 {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct AnimationFrame {
-    x: i32,
-    y: i32,
-    width: i32,
-    height: i32,
-    alpha: u8,
+pub struct AnimationFrame {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub alpha: u8,
 }
 
-fn animation_frame(
+pub fn animation_frame(
     style: AnimStyle,
     geom: &PanelGeometry,
     mon_top: i32,

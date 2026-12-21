@@ -1,8 +1,8 @@
 //! WebView2 宿主面板（阶段 1）。
 //!
 //! 结构：
-//! - `PanelHost` 拥有一个独立的无边框 `WS_POPUP | WS_CLIPCHILDREN` 面板窗口（`WS_EX_TOOLWINDOW`，
-//!   DWM 圆角 + 边框色）。顶栏是它的独立 `WS_CHILD` 子窗口（见 `tabbar.rs` 的 `create_child`），
+//! - `PanelHost` 拥有一个独立的无边框 `WS_POPUP | WS_CLIPCHILDREN` 面板窗口（`WS_EX_TOOLWINDOW | WS_EX_LAYERED`，
+//!   DWM 圆角 + 边框色，分层窗口用于按旧版 `AnimProxy` 的同一帧曲线淡入淡出）。顶栏是它的独立 `WS_CHILD` 子窗口（见 `tabbar.rs` 的 `create_child`），
 //!   网页区由每站点一个 `ICoreWebView2Controller` 铺在 `tab_bar_h..vis_h` 并四边内缩 2px，
 //!   避免圆角被网页子 HWND 顶出。
 //! - 所有站点共享一个 `ICoreWebView2Environment`（用户数据目录默认
@@ -10,6 +10,7 @@
 //! - 切换站点只切 `SetIsVisible` + `SetBounds`，不销毁会话；`sync_sites` 按 URL 做差量。
 //! - WebView2 回调都在 UI 线程消息循环里执行，共享状态放在 `Rc<RefCell<HostCore>>`。
 
+use crate::animator::AnimationFrame;
 use crate::config::{Config, SiteEntry, Theme};
 use crate::monitor::{MonitorInfo, PanelGeometry};
 use std::cell::RefCell;
@@ -42,11 +43,12 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindow, GetWindowLongPtrW,
     GetWindowRect, IsWindow, LoadCursorW, PostMessageW, RegisterClassExW, SetForegroundWindow,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, CREATESTRUCTW, GWLP_USERDATA, GW_OWNER,
-    HWND_TOPMOST, IDC_ARROW, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE,
-    SW_SHOWNORMAL, WM_APP, WM_CLOSE, WM_CREATE, WM_DESTROY, WM_DISPLAYCHANGE, WM_ERASEBKGND,
-    WM_NCDESTROY, WM_PAINT, WM_SIZE, WNDCLASSEXW, WS_CAPTION, WS_CLIPCHILDREN, WS_EX_TOOLWINDOW,
-    WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
+    SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow, CREATESTRUCTW,
+    GWLP_USERDATA, GW_OWNER, HWND_TOPMOST, IDC_ARROW, LWA_ALPHA, SWP_NOACTIVATE, SWP_NOZORDER,
+    SW_HIDE, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, WM_APP, WM_CLOSE, WM_CREATE, WM_DESTROY,
+    WM_DISPLAYCHANGE, WM_ERASEBKGND, WM_NCDESTROY, WM_PAINT, WM_SIZE, WNDCLASSEXW, WS_CAPTION,
+    WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    WS_VISIBLE,
 };
 
 /// 面板宿主发给主控制器窗口的通知消息。
@@ -425,7 +427,7 @@ impl PanelHost {
             }));
 
             let hwnd = CreateWindowExW(
-                WS_EX_TOOLWINDOW,
+                WS_EX_TOOLWINDOW | WS_EX_LAYERED,
                 class.as_ptr(),
                 wide("TopPeek").as_ptr(),
                 WS_POPUP | WS_CLIPCHILDREN,
@@ -441,6 +443,8 @@ impl PanelHost {
             if hwnd.is_null() {
                 return None;
             }
+            // 分层窗口默认全不透明；动画时由 `set_anim_frame` 逐帧写 alpha。
+            SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
             core.borrow_mut().panel_hwnd = hwnd;
             apply_dwm_attrs(hwnd, cfg.theme);
 
@@ -543,6 +547,8 @@ impl PanelHost {
             if !visible {
                 flags |= SWP_NOZORDER;
             }
+            // 静止显示时恢复为全不透明（动画过程中可能停在中间 alpha）。
+            SetLayeredWindowAttributes(self.hwnd, 0, 255, LWA_ALPHA);
             SetWindowPos(
                 self.hwnd,
                 if visible {
@@ -574,6 +580,60 @@ impl PanelHost {
         }
         unsafe {
             InvalidateRect(self.hwnd, std::ptr::null(), 1);
+        }
+    }
+
+    /// 用旧版 `AnimProxy` 的同一帧数据驱动面板窗口（位置 / 尺寸 / 透明度）。
+    ///
+    /// `web_bounds` 始终按最终尺寸 `geom.vis_w × geom.vis_h` 计算，且只在尺寸变化时更新：
+    /// `Reveal` 卷帘只改父窗口 `frame.height`，网页区保持最终大小由窗口裁剪，避免每帧
+    /// 改 web_bounds 触发 WebView2 内部重排闪烁。逐帧不做 `InvalidateRect`：改尺寸由系统
+    /// 按需重绘，纯位移 + 改 alpha 交给 DWM 合成。
+    pub fn set_anim_frame(&mut self, geom: &PanelGeometry, frame: AnimationFrame) {
+        let bounds = RECT {
+            left: WEB_INSET_PX,
+            top: geom.tab_bar_h,
+            right: (geom.vis_w - WEB_INSET_PX).max(WEB_INSET_PX + 1),
+            bottom: (geom.vis_h - WEB_INSET_PX).max(geom.tab_bar_h + 1),
+        };
+        let (visible, active_controller) = {
+            let mut core = self.core.borrow_mut();
+            if core.web_bounds.left != bounds.left
+                || core.web_bounds.top != bounds.top
+                || core.web_bounds.right != bounds.right
+                || core.web_bounds.bottom != bounds.bottom
+            {
+                core.web_bounds = bounds;
+                core.apply_active();
+            }
+            let ctrl = core
+                .sessions
+                .get(core.active)
+                .and_then(|s| s.controller.clone());
+            (core.visible, ctrl)
+        };
+        unsafe {
+            SetLayeredWindowAttributes(self.hwnd, 0, frame.alpha, LWA_ALPHA);
+            let mut flags = SWP_NOACTIVATE;
+            if !visible {
+                flags |= SWP_NOZORDER;
+            }
+            SetWindowPos(
+                self.hwnd,
+                if visible {
+                    HWND_TOPMOST
+                } else {
+                    std::ptr::null_mut()
+                },
+                frame.x,
+                frame.y,
+                frame.width,
+                frame.height,
+                flags,
+            );
+            if let Some(ctrl) = active_controller {
+                let _ = ctrl.NotifyParentWindowPositionChanged();
+            }
         }
     }
 

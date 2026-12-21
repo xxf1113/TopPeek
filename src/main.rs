@@ -17,8 +17,8 @@ use crate::webview_host::{
     PanelHost, WM_APP_HOST_DPI, WM_APP_HOST_ENV_FAILED, WM_APP_HOST_ESC, WM_APP_HOST_TAB,
 };
 use animator::{
-    animation_progress, capture_screen_rect, slide_distance, wake_threshold, AnimProxy,
-    SiteSnapshot,
+    animation_frame, animation_progress, capture_screen_rect, slide_distance, wake_threshold,
+    AnimProxy, SiteSnapshot,
 };
 use config::{
     config_path, format_dimension, format_horizontal_pos, format_pct_value, format_theme,
@@ -854,25 +854,21 @@ impl AppState {
         }
         self.sync_web_sites();
 
-        let drop_px = slide_distance(self.cfg.anim_style, self.mon.dpi);
-        let start_y = if reversing {
-            self.current_top_y
-        } else {
-            self.mon.top - drop_px
+        // 反向弹出（Hiding 中途打断）继承当前进度，不要从 0 重来；首次弹出从 0 开始。
+        let from_progress = if reversing { self.anim_progress } else { 0.0 };
+        let style = self.cfg.anim_style;
+        let geom = self.geom;
+        let mon_top = self.mon.top;
+        let duration_ms = self.cfg.anim_duration_ms;
+        let Some(host) = &mut self.host else {
+            return;
         };
-        {
-            let Some(host) = &mut self.host else {
-                return;
-            };
-            host.set_geometry(&self.geom, start_y);
-            host.set_visible(true);
-            if self.cfg.anim_duration_ms == 0 {
-                host.set_geometry(&self.geom, self.mon.top);
-            }
-        }
 
-        if self.cfg.anim_duration_ms == 0 {
-            self.current_top_y = self.mon.top;
+        if duration_ms == 0 {
+            let frame = animation_frame(style, &geom, mon_top, 1.0);
+            host.set_anim_frame(&geom, frame);
+            host.set_visible(true);
+            self.current_top_y = frame.y;
             self.anim_progress = 1.0;
             self.mark_shown_cursor_state();
             self.panel_state = PanelState::Shown;
@@ -880,11 +876,18 @@ impl AppState {
             self.sync_keyboard_hook();
             return;
         }
-        self.current_top_y = start_y;
+
+        // 先把窗口摆到起始帧（首次弹出 alpha = 0），再显示窗口：消除第一帧不透明闪现。
+        let start_frame = animation_frame(style, &geom, mon_top, from_progress);
+        host.set_anim_frame(&geom, start_frame);
+        host.set_visible(true);
+
+        self.current_top_y = start_frame.y;
+        self.anim_progress = from_progress;
         self.panel_state = PanelState::Showing {
             start: Instant::now(),
-            from_progress: 0.0,
-            from_y: start_y,
+            from_progress,
+            from_y: start_frame.y,
             activate_on_finish,
             use_proxy: false,
             edge_woken: true,
@@ -928,21 +931,26 @@ impl AppState {
         match self.panel_state {
             PanelState::Showing {
                 start,
-                from_y,
+                from_progress,
                 activate_on_finish,
                 ..
             } => {
                 let dur = (self.cfg.anim_duration_ms as f32).max(1.0);
                 let raw_t = (start.elapsed().as_secs_f32() * 1000.0 / dur).clamp(0.0, 1.0);
-                let t = ease_out_cubic(raw_t);
-                let y = from_y + (((self.mon.top - from_y) as f32) * t).round() as i32;
-                let y = if raw_t >= 1.0 { self.mon.top } else { y };
+                let done = raw_t >= 1.0;
+                let progress = if done {
+                    1.0
+                } else {
+                    animation_progress(from_progress, 1.0, raw_t)
+                };
+                let frame =
+                    animation_frame(self.cfg.anim_style, &self.geom, self.mon.top, progress);
                 if let Some(host) = &mut self.host {
-                    host.set_geometry(&self.geom, y);
+                    host.set_anim_frame(&self.geom, frame);
                 }
-                self.current_top_y = y;
-                self.anim_progress = raw_t;
-                if raw_t >= 1.0 {
+                self.current_top_y = frame.y;
+                self.anim_progress = progress;
+                if done {
                     self.mark_shown_cursor_state();
                     self.panel_state = PanelState::Shown;
                     self.away_since = None;
@@ -950,19 +958,31 @@ impl AppState {
                     self.sync_keyboard_hook();
                 }
             }
-            PanelState::Hiding { start, from_y, .. } => {
+            PanelState::Hiding {
+                start,
+                from_progress,
+                ..
+            } => {
                 let dur = (self.cfg.anim_duration_ms as f32).max(1.0);
-                let t = (start.elapsed().as_secs_f32() * 1000.0 / dur).clamp(0.0, 1.0);
-                let eased = ease_out_cubic(t);
-                let offscreen_y = self.mon.top - self.geom.vis_h - 80;
-                let y = from_y + (((offscreen_y - from_y) as f32) * eased).round() as i32;
-                let target = if t >= 1.0 { offscreen_y } else { y };
+                let raw_t = (start.elapsed().as_secs_f32() * 1000.0 / dur).clamp(0.0, 1.0);
+                let done = raw_t >= 1.0;
+                // 与弹出对称：从当前进度平滑回到 0（淡出 + 轻微上移；Reveal 则卷帘收起）。
+                let progress = if done {
+                    0.0
+                } else {
+                    animation_progress(from_progress, 0.0, raw_t)
+                };
+                let frame =
+                    animation_frame(self.cfg.anim_style, &self.geom, self.mon.top, progress);
                 if let Some(host) = &mut self.host {
-                    host.set_geometry(&self.geom, target);
+                    host.set_anim_frame(&self.geom, frame);
                 }
-                self.current_top_y = target;
-                self.anim_progress = 1.0 - t;
-                if t >= 1.0 {
+                self.current_top_y = frame.y;
+                self.anim_progress = progress;
+                if done {
+                    if let Some(host) = &mut self.host {
+                        host.set_visible(false);
+                    }
                     self.finish_hide_cleanup();
                 }
             }
