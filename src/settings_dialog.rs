@@ -7,6 +7,9 @@ use crate::focus::force_foreground_window;
 use crate::hotzone_editor;
 use crate::monitor::{MonitorInfo, PanelGeometry};
 use crate::tabbar::to_wide;
+use crate::userscript::install_user_script;
+use std::ffi::OsString;
+use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -23,6 +26,10 @@ use windows_sys::Win32::Graphics::Gdi::{
     TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+use windows_sys::Win32::UI::Controls::Dialogs::{
+    CommDlgExtendedError, GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR,
+    OFN_PATHMUSTEXIST, OPENFILENAMEW,
+};
 use windows_sys::Win32::UI::Controls::{
     BST_CHECKED, DRAWITEMSTRUCT, EM_SETMARGINS, ODS_DISABLED, ODS_FOCUS, ODS_SELECTED,
     WM_MOUSELEAVE,
@@ -36,18 +43,19 @@ use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     GetClientRect, GetMessageW, GetParent, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
-    GetWindowTextW, IsDialogMessageW, IsWindowVisible, LoadCursorW, PostQuitMessage,
+    GetWindowTextW, IsDialogMessageW, IsWindowVisible, LoadCursorW, MessageBoxW, PostQuitMessage,
     RegisterClassExW, SendMessageW, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
     TranslateMessage, BM_CLICK, BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_OWNERDRAW,
     CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CREATESTRUCTW, DLGC_WANTALLKEYS,
     EC_LEFTMARGIN, EC_RIGHTMARGIN, EN_KILLFOCUS, EN_SETFOCUS, ES_AUTOHSCROLL, ES_NUMBER,
-    GWLP_USERDATA, GWLP_WNDPROC, IDCANCEL, IDC_ARROW, IDOK, MSG, SWP_NOACTIVATE, SWP_NOZORDER,
-    SW_HIDE, SW_SHOW, SW_SHOWNORMAL, WM_APP, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CREATE,
-    WM_CTLCOLORBTN, WM_CTLCOLORDLG, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
-    WM_DRAWITEM, WM_ERASEBKGND, WM_GETDLGCODE, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_MOUSEMOVE,
-    WM_PAINT, WM_SETFOCUS, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSEXW, WNDPROC,
-    WS_CAPTION, WS_CHILD, WS_EX_DLGMODALFRAME, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_TABSTOP,
-    WS_VISIBLE, WS_VSCROLL,
+    GWLP_USERDATA, GWLP_WNDPROC, IDCANCEL, IDC_ARROW, IDOK, IDYES, MB_DEFBUTTON2, MB_ICONERROR,
+    MB_ICONINFORMATION, MB_ICONWARNING, MB_YESNO, MSG, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE,
+    SW_SHOW, SW_SHOWNORMAL, WM_APP, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_CTLCOLORBTN,
+    WM_CTLCOLORDLG, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DRAWITEM,
+    WM_ERASEBKGND, WM_GETDLGCODE, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT,
+    WM_SETFOCUS, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSEXW, WNDPROC, WS_CAPTION,
+    WS_CHILD, WS_EX_DLGMODALFRAME, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    WS_VSCROLL,
 };
 
 /// 设置窗口返回的完整配置草稿（保存时由 main.rs 写回 config.ini 并热生效）。
@@ -105,6 +113,8 @@ const ID_RESTORE_DEFAULT: i32 = 301;
 const ID_CLEAR_HOTKEY: i32 = 302;
 const ID_OPEN_CONFIG_FILE: i32 = 303;
 const ID_EDIT_HOTZONE: i32 = 304;
+const ID_INSTALL_SCRIPT: i32 = 305;
+const ID_OPEN_SCRIPTS: i32 = 306;
 
 const BOX_CLASS: &str = "TopHoverPanelHotkeyBox";
 const NAV_CLASS: &str = "TopHoverPanelNavItem";
@@ -1367,6 +1377,39 @@ pub fn show_settings_dialog(
         );
         register_control(st, udd_hint, p4, true, true);
 
+        let script_y = y0 + row_h * 4 + scale(24, dpi);
+        let script_label = mk_static(
+            dlg,
+            "油猴脚本",
+            content_x,
+            script_y + scale(3, dpi),
+            label_w,
+            label_h,
+        );
+        register_control(st, script_label, p4, false, false);
+        let script_btn_w = scale(120, dpi);
+        for (id, text, x) in [
+            (ID_INSTALL_SCRIPT, "安装脚本…", field_x),
+            (
+                ID_OPEN_SCRIPTS,
+                "打开脚本目录",
+                field_x + script_btn_w + scale(8, dpi),
+            ),
+        ] {
+            let btn = mk_button(dlg, text, (x, script_y, script_btn_w, btn_h), id);
+            register_control(st, btn, p4, false, false);
+            register_button(st, btn, ButtonKind::Secondary);
+        }
+        let script_hint = mk_static(
+            dlg,
+            "仅 WebView2 · 安装或移除 .user.js 后需重启",
+            field_x,
+            script_y + btn_h + scale(5, dpi),
+            field_w,
+            label_h,
+        );
+        register_control(st, script_hint, p4, true, true);
+
         for (i, text) in ["预加载站点上限", "宿主引擎"].iter().enumerate() {
             let lbl = mk_static(
                 dlg,
@@ -1936,6 +1979,77 @@ unsafe fn handle_edit_hotzone(hwnd: HWND, state_ptr: *mut SettingsState) {
     force_foreground_window(hwnd);
 }
 
+unsafe fn open_script_directory(hwnd: HWND, dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("无法创建脚本目录 {}：{e}", dir.display()))?;
+    let result = ShellExecuteW(
+        hwnd,
+        to_wide("open").as_ptr(),
+        to_wide(&dir.to_string_lossy()).as_ptr(),
+        null_mut(),
+        null_mut(),
+        SW_SHOWNORMAL,
+    );
+    if result as isize <= 32 {
+        return Err(format!("无法打开脚本目录：{}", dir.display()));
+    }
+    Ok(())
+}
+
+/// 文件选择和确认窗口会运行嵌套消息循环，不持有 SettingsState 的引用。
+unsafe fn install_script_dialog(hwnd: HWND, dir: &Path) -> Result<(), String> {
+    let mut path = vec![0u16; 32768];
+    let filter = to_wide("油猴脚本 (*.user.js)\0*.user.js\0");
+    let title = to_wide("安装油猴脚本");
+    let mut picker = OPENFILENAMEW {
+        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: hwnd,
+        lpstrFilter: filter.as_ptr(),
+        lpstrTitle: title.as_ptr(),
+        lpstrFile: path.as_mut_ptr(),
+        nMaxFile: path.len() as u32,
+        Flags: OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+        ..std::mem::zeroed()
+    };
+    if GetOpenFileNameW(&mut picker) == 0 {
+        return match CommDlgExtendedError() {
+            0 => Ok(()), // 用户取消
+            code => Err(format!("无法打开文件选择窗口（错误码 {code:#x}）。")),
+        };
+    }
+    let len = path.iter().position(|&ch| ch == 0).unwrap_or(path.len());
+    let source = PathBuf::from(OsString::from_wide(&path[..len]));
+    let installed = install_user_script(&source, dir, |script, replacing| {
+        let action = if replacing {
+            "替换已有的同名脚本"
+        } else {
+            "安装此脚本"
+        };
+        let message = format!(
+            "是否{action}？\n\n名称：{}\n版本：{}\n文件：{}\n匹配网址：\n{}\n\n脚本可以读取和修改匹配页面的内容，请只安装可信脚本。\n仅支持 WebView2，不提供完整的油猴扩展 API。",
+            script.name, script.version, script.file_name, script.matches.join("\n")
+        );
+        MessageBoxW(
+            hwnd,
+            to_wide(&message).as_ptr(),
+            title.as_ptr(),
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+        ) == IDYES
+    })?;
+    if let Some(dest) = installed {
+        let message = format!(
+            "已安装到：{}\n\n请从系统托盘退出并重新启动 TopPeek，再打开匹配的网站。\n如使用 Edge 模式，请先在「高级」里选择 WebView2 并保存。",
+            dest.display()
+        );
+        MessageBoxW(
+            hwnd,
+            to_wide(&message).as_ptr(),
+            title.as_ptr(),
+            MB_ICONINFORMATION,
+        );
+    }
+    Ok(())
+}
+
 unsafe extern "system" fn settings_dialog_proc(
     hwnd: HWND,
     msg: u32,
@@ -1952,10 +2066,30 @@ unsafe extern "system" fn settings_dialog_proc(
     if state_ptr.is_null() {
         return DefWindowProcW(hwnd, msg, wparam, lparam);
     }
-    // 「可视化调节...」会弹嵌套模态循环：在创建 &mut SettingsState 之前就分流出去。
-    if msg == WM_COMMAND && (wparam & 0xFFFF) as i32 == ID_EDIT_HOTZONE {
-        handle_edit_hotzone(hwnd, state_ptr);
-        return 0;
+    // 在创建 &mut SettingsState 之前处理会弹出模态窗口的命令。
+    if msg == WM_COMMAND {
+        let id = (wparam & 0xFFFF) as i32;
+        if id == ID_EDIT_HOTZONE {
+            handle_edit_hotzone(hwnd, state_ptr);
+            return 0;
+        }
+        if matches!(id, ID_INSTALL_SCRIPT | ID_OPEN_SCRIPTS) {
+            let dir = (*state_ptr).cfg_path.with_file_name("scripts");
+            let result = if id == ID_INSTALL_SCRIPT {
+                install_script_dialog(hwnd, &dir)
+            } else {
+                open_script_directory(hwnd, &dir)
+            };
+            if let Err(message) = result {
+                MessageBoxW(
+                    hwnd,
+                    to_wide(&message).as_ptr(),
+                    to_wide("油猴脚本").as_ptr(),
+                    MB_ICONERROR,
+                );
+            }
+            return 0;
+        }
     }
     let state = &mut *state_ptr;
 

@@ -1,6 +1,6 @@
 //! 轻量级用户脚本（`scripts/*.user.js`）。
 //!
-//! 只解析 TopPeek 需要的元数据（`@name` / `@version` / `@match` / `@include`），
+//! 解析 `@name` / `@version` / `@match` / `@include` / `@exclude` / `@run-at`，
 //! 并把脚本包进「top-frame 守卫 + location.href 精确校验 + 局部 GM_info + try/catch」的
 //! 外层立即执行函数，交给 WebView2 的 `AddScriptToExecuteOnDocumentCreated` 在
 //! 文档创建时注入（等价 Tampermonkey 的 `@run-at document-start`）。
@@ -8,6 +8,8 @@
 //! 不引入任何第三方依赖：通配符匹配、JS 正则转义与 JSON 字符串转义都在本模块内实现。
 
 use std::collections::BTreeMap;
+use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
@@ -53,18 +55,33 @@ fn origin_of(url: &str) -> Option<&str> {
     Some(&url[..host_end])
 }
 
-/// 解析 `.user.js` 元数据并生成包装后的脚本；没有 `@match` / `@include` 时返回 `None`。
-pub fn parse_userscript(file_name: String, raw: &str) -> Option<UserScript> {
+/// 安装与启动共用同一套元数据校验，避免安装成功后被加载器静默跳过。
+fn parse_userscript(file_name: String, raw: &str) -> Result<UserScript, &'static str> {
     let text = raw.trim_start_matches('\u{feff}');
-    let header_start = text.find("==UserScript==")?;
-    let after_marker = &text[header_start..];
-    let header_end = after_marker.find("==/UserScript==")?;
-    let header = &after_marker[..header_end];
+    let (prefix, rest) = text
+        .split_once("==UserScript==")
+        .ok_or("未找到油猴脚本头，请下载 .user.js 原文件。")?;
+    if text.contains('\0')
+        || !prefix.trim_end().ends_with("//")
+        || prefix.trim_start().starts_with('<')
+    {
+        return Err("脚本格式无效，请下载脚本原文件，而不是网页。");
+    }
+    let (header, tail) = rest
+        .split_once("==/UserScript==")
+        .ok_or("脚本头缺少结束标记 // ==/UserScript==。")?;
+    let body = tail
+        .split_once('\n')
+        .map(|(_, code)| code)
+        .filter(|code| !code.trim().is_empty())
+        .ok_or("脚本头之后没有可执行内容。")?;
 
     let mut name: Option<String> = None;
     let mut version: Option<String> = None;
     let mut matches: Vec<String> = Vec::new();
     let mut includes: Vec<String> = Vec::new();
+    let mut excludes = Vec::new();
+    let mut run_at = "document-start";
 
     for line in header.lines() {
         let line = line.trim_start();
@@ -82,6 +99,13 @@ pub fn parse_userscript(file_name: String, raw: &str) -> Option<UserScript> {
             "version" if version.is_none() => version = Some(value.to_string()),
             "match" => matches.push(value.to_string()),
             "include" => includes.push(value.to_string()),
+            "run-at" => run_at = value,
+            "exclude" | "exclude-match" => {
+                if value.starts_with('/') && value.ends_with('/') {
+                    return Err("暂不支持正则形式的排除规则，请使用网址通配符。");
+                }
+                excludes.push(value);
+            }
             _ => {}
         }
     }
@@ -90,18 +114,11 @@ pub fn parse_userscript(file_name: String, raw: &str) -> Option<UserScript> {
         matches = includes;
     }
     if matches.is_empty() {
-        return None;
+        return Err("脚本缺少有效的 @match 或 @include 网址规则。");
     }
 
     let name = name.unwrap_or_else(|| file_name.clone());
     let version = version.unwrap_or_else(|| "0.0.0".to_string());
-
-    // 关闭标记之后的内容才是脚本本体（跳过该行的换行）。
-    let body_start = header_end + "==/UserScript==".len();
-    let body = after_marker[body_start..]
-        .split_once('\n')
-        .map(|(_, rest)| rest)
-        .unwrap_or("");
 
     let test_expr = matches
         .iter()
@@ -114,6 +131,12 @@ pub fn parse_userscript(file_name: String, raw: &str) -> Option<UserScript> {
     wrapped.push_str("  if (window.self !== window.top) return;\n");
     wrapped.push_str("  const __u = String(location.href || '');\n");
     wrapped.push_str(&format!("  if (!({test_expr})) return;\n"));
+    for excluded in excludes {
+        wrapped.push_str(&format!(
+            "  if ({}.test(__u)) return;\n",
+            pattern_to_js_regex(excluded)
+        ));
+    }
     wrapped.push_str(&format!(
         "  const GM_info = {{ script: {{ name: {}, version: {} }} }};\n",
         json_string(&name),
@@ -124,19 +147,62 @@ pub fn parse_userscript(file_name: String, raw: &str) -> Option<UserScript> {
     wrapped.push_str("\n    } catch (e) {\n      console.error('[TopPeek UserScript]', ");
     wrapped.push_str(&json_string(&file_name));
     wrapped.push_str(", e);\n    }\n  };\n");
-    // WebView2 在文档刚创建时就会执行注入脚本，此时 document.documentElement 可能
-    // 尚未建立；脚本本体依赖它写 :root 变量，因此等 <html> 出现后再执行（时机仍早于解析正文）。
-    wrapped.push_str("  if (document.documentElement) {\n    __tp_run();\n  } else {\n");
-    wrapped.push_str("    const __tp_obs = new MutationObserver(() => {\n      if (document.documentElement) {\n        __tp_obs.disconnect();\n        __tp_run();\n      }\n    });\n");
-    wrapped.push_str("    __tp_obs.observe(document, { childList: true });\n  }\n})();\n");
+    match run_at {
+        "document-end" => wrapped.push_str("  document.addEventListener('DOMContentLoaded', __tp_run, { once: true });\n"),
+        "document-idle" => wrapped.push_str("  document.addEventListener('DOMContentLoaded', () => setTimeout(__tp_run, 0), { once: true });\n"),
+        _ => {
+            // 保留原来的启动时机；document-start 时可能还没有 <html>。
+            wrapped.push_str("  if (document.documentElement) {\n    __tp_run();\n  } else {\n");
+            wrapped.push_str("    const __tp_obs = new MutationObserver(() => {\n      if (document.documentElement) {\n        __tp_obs.disconnect();\n        __tp_run();\n      }\n    });\n");
+            wrapped.push_str("    __tp_obs.observe(document, { childList: true });\n  }\n");
+        }
+    }
+    wrapped.push_str("})();\n");
 
-    Some(UserScript {
+    Ok(UserScript {
         file_name,
         name,
         version,
         matches,
         wrapped_js: wrapped,
     })
+}
+
+/// 只保存用户确认过的原始内容，启动时仍由 load_user_scripts 统一解析和加载。
+pub fn install_user_script(
+    source: &Path,
+    dir: &Path,
+    confirm: impl FnOnce(&UserScript, bool) -> bool,
+) -> Result<Option<PathBuf>, String> {
+    if !is_user_script_path(source) {
+        return Err("请选择以 .user.js 结尾的油猴脚本文件。".into());
+    }
+    let file = source
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or("文件名无效。")?;
+    let raw = fs::read_to_string(source)
+        .map_err(|e| format!("无法读取脚本，请确认文件为 UTF-8 编码。\n{e}"))?;
+    let script = parse_userscript(file.to_owned(), &raw)?;
+    let dest = dir.join(file);
+    let replacing = dest
+        .try_exists()
+        .map_err(|e| format!("无法检查安装目录：{e}"))?;
+    if !confirm(&script, replacing) {
+        return Ok(None);
+    }
+    fs::create_dir_all(dir).map_err(|e| format!("无法创建脚本目录 {}：{e}", dir.display()))?;
+    // 同目录写完再替换，更新失败时保留旧文件，加载器也不会扫描未写完的脚本。
+    let temp = dir.join(format!(".toppeek-{}.tmp", std::process::id()));
+    let mut output =
+        fs::File::create_new(&temp).map_err(|e| format!("无法写入 {}：{e}", dir.display()))?;
+    let written = output.write_all(raw.as_bytes());
+    drop(output);
+    if let Err(e) = written.and_then(|_| fs::rename(&temp, &dest)) {
+        let _ = fs::remove_file(temp);
+        return Err(format!("无法安装到 {}：{e}", dest.display()));
+    }
+    Ok(Some(dest))
 }
 
 /// 从多个 `scripts` 目录加载用户脚本。
@@ -184,14 +250,10 @@ pub fn load_user_scripts(dirs: &[PathBuf]) -> Vec<UserScript> {
                 }
             };
             match parse_userscript(file_name.clone(), &text) {
-                Some(script) => {
+                Ok(script) => {
                     scripts.insert(file_name.to_ascii_lowercase(), script);
                 }
-                None => {
-                    crate::trace(&format!(
-                        "UserScript: 缺少 @match/@include，已跳过 {file_name}"
-                    ));
-                }
+                Err(reason) => crate::trace(&format!("UserScript: 已跳过 {file_name}：{reason}")),
             }
         }
     }
@@ -312,7 +374,7 @@ mod tests {
         assert_eq!(script.version, "0.0.0");
 
         let no_scope = "// ==UserScript==\n// @name X\n// ==/UserScript==\nbody();\n";
-        assert!(parse_userscript("x.user.js".to_string(), no_scope).is_none());
+        assert!(parse_userscript("x.user.js".to_string(), no_scope).is_err());
     }
 
     #[test]
@@ -324,6 +386,72 @@ mod tests {
         assert!(script.matches_url("https://example.com/app"));
         assert!(!script.matches_url("https://accounts.google.com"));
         assert!(!script.matches_url("https://chatgpt.com/"));
+    }
+
+    #[test]
+    fn install_confirm_replace_and_reload() {
+        let root = std::env::temp_dir().join(format!(
+            "toppeek-install-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let dir = root.join("scripts");
+        let source = root.join("网页增强.user.js");
+        fs::write(&source, SAMPLE).unwrap();
+        let installed = install_user_script(&source, &dir, |script, replacing| {
+            assert!(!replacing);
+            assert_eq!(script.name, "Demo Script");
+            assert_eq!(script.matches.len(), 2);
+            true
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(installed, dir.join("网页增强.user.js"));
+        assert_eq!(fs::read_to_string(&installed).unwrap(), SAMPLE);
+        let updated = SAMPLE.replace("1.2.3", "2.0.0");
+        fs::write(&source, &updated).unwrap();
+        assert!(install_user_script(&source, &dir, |_, replacing| {
+            assert!(replacing);
+            false
+        })
+        .unwrap()
+        .is_none());
+        assert_eq!(fs::read_to_string(&installed).unwrap(), SAMPLE);
+        install_user_script(&source, &dir, |_, replacing| replacing)
+            .unwrap()
+            .unwrap();
+        let loaded = load_user_scripts(std::slice::from_ref(&dir));
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].version, "2.0.0");
+        assert!(loaded[0].matches_url("https://gemini.google.com"));
+        fs::write(&source, "<html>not a script</html>").unwrap();
+        assert!(install_user_script(&source, &dir, |_, _| panic!("invalid script")).is_err());
+        assert_eq!(fs::read_to_string(&installed).unwrap(), updated);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn script_scope_and_timing() {
+        let text = SAMPLE.replace(
+            "// @name",
+            "// @exclude https://example.com/app/private/*\n// @run-at document-end\n// @name",
+        );
+        let js = parse_userscript("end.user.js".into(), &text)
+            .unwrap()
+            .wrapped_js;
+        assert!(js.contains(r"private\/.*$/i.test(__u)) return;"));
+        assert!(js.contains("'DOMContentLoaded', __tp_run"));
+        let idle = text.replace("document-end", "document-idle");
+        assert!(parse_userscript("idle.user.js".into(), &idle)
+            .unwrap()
+            .wrapped_js
+            .contains("setTimeout(__tp_run, 0)"));
+        let empty = SAMPLE.split_once("(function").unwrap().0;
+        assert!(parse_userscript("empty.user.js".into(), empty).is_err());
     }
 
     #[test]
