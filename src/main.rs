@@ -2,6 +2,8 @@
 
 mod animator;
 mod config;
+mod dav_client;
+mod dav_sync;
 mod dialog;
 mod edge;
 mod focus;
@@ -89,6 +91,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 const TIMER_POLL: usize = 1;
 const TIMER_PRELOAD: usize = 3;
 const TIMER_TAB_HOLD: usize = 4;
+const TIMER_DAV: usize = 5;
 
 const POLL_INTERVAL_MS: u32 = 50;
 const TAB_HOLD_DELAY_MS: u32 = 180;
@@ -3297,6 +3300,7 @@ impl AppState {
             }
             KillTimer(self.controller_hwnd, TIMER_POLL);
             KillTimer(self.controller_hwnd, TIMER_PRELOAD);
+            KillTimer(self.controller_hwnd, TIMER_DAV);
             if self.hotkey_registered {
                 UnregisterHotKey(self.controller_hwnd, HOTKEY_ID);
                 self.hotkey_registered = false;
@@ -3340,6 +3344,13 @@ unsafe extern "system" fn controller_wnd_proc(
         WM_TIMER => {
             match wparam {
                 TIMER_POLL => state.poll(),
+                TIMER_DAV => {
+                    if let Some(message) = dav_sync::tick() {
+                        if let Some(tray) = &state.tray {
+                            tray.show_balloon("TopPeek · 脚本同步", &message);
+                        }
+                    }
+                }
                 TIMER_PRELOAD => {
                     KillTimer(hwnd, TIMER_PRELOAD);
                     if state.cfg.preload_default_site && !state.cfg.sites.is_empty() {
@@ -3824,6 +3835,7 @@ unsafe fn run_app() {
         );
 
         SetTimer(hwnd, TIMER_POLL, POLL_INTERVAL_MS, None);
+        SetTimer(hwnd, TIMER_DAV, 3000, None);
         if state_ref.cfg.preload_default_site && !state_ref.cfg.sites.is_empty() {
             SetTimer(hwnd, TIMER_PRELOAD, 150, None);
         }

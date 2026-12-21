@@ -1,0 +1,549 @@
+//! 只读 WebDAV：只列出指定目录，绝不直接请求服务器返回的 href。
+
+use crate::tabbar::to_wide;
+use roxmltree::{Document, Node, ParsingOptions};
+use std::collections::BTreeSet;
+use std::ffi::c_void;
+use std::fmt::Write;
+use std::ptr::{null, null_mut};
+use std::time::{Duration, Instant};
+use windows_sys::Win32::{Foundation::GetLastError, Networking::WinHttp::*};
+
+const MIB: usize = 1024 * 1024;
+const MAX_FILES: usize = 128;
+const DAV: &str = "DAV:";
+const BAD_URL: &str = "请填写完整的 HTTPS WebDAV 目录地址，不含账号、密码、查询参数或片段。";
+
+struct Folder<'a> {
+    host: &'a str,
+    port: u16,
+    path: String,
+}
+
+fn https_parts(url: &str) -> Option<(&str, u16, &str)> {
+    let (scheme, rest) = url.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("https") || url.len() > 8192 {
+        return None;
+    }
+    let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, port))
+            if !authority.ends_with(']') && port.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            (host, port.parse::<u16>().ok()?)
+        }
+        _ => (authority, 443),
+    };
+    if host.starts_with('[') {
+        host.strip_prefix('[')?
+            .strip_suffix(']')?
+            .parse::<std::net::Ipv6Addr>()
+            .ok()?;
+    } else if host.trim_matches('.').is_empty()
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))
+    {
+        return None;
+    }
+    (port != 0).then_some((host, port, path))
+}
+
+fn decode_path(path: &str) -> Option<String> {
+    if path.len() > 8192 || path.contains(['?', '#']) {
+        return None;
+    }
+    let mut bytes = path.bytes();
+    let mut out = Vec::with_capacity(path.len());
+    while let Some(mut b) = bytes.next() {
+        if b == b'%' {
+            let hi = (bytes.next()? as char).to_digit(16)?;
+            let lo = (bytes.next()? as char).to_digit(16)?;
+            b = (hi * 16 + lo) as u8;
+            if b == b'/' {
+                return None;
+            }
+        }
+        out.push(b);
+    }
+    // 可保留字面量百分号，但不能留下可再次解码的转义序列。
+    if out
+        .windows(3)
+        .any(|s| s[0] == b'%' && s[1].is_ascii_hexdigit() && s[2].is_ascii_hexdigit())
+    {
+        return None;
+    }
+    let path = String::from_utf8(out).ok()?;
+    if path.contains(['\\', ':', '?']) || path.chars().any(char::is_control) {
+        return None;
+    }
+    Some(path)
+}
+
+fn encode_path(path: &str) -> String {
+    let mut encoded = String::new();
+    for b in path.bytes() {
+        if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
+            encoded.push(b as char);
+        } else {
+            let _ = write!(encoded, "%{b:02X}");
+        }
+    }
+    encoded
+}
+
+fn folder(url: &str) -> Result<Folder<'_>, String> {
+    let (host, port, path) = https_parts(url).ok_or(BAD_URL)?;
+    let mut path = decode_path(path).ok_or(BAD_URL)?;
+    if path.contains("//") || path.split('/').any(|s| matches!(s, "." | "..")) {
+        return Err(BAD_URL.into());
+    }
+    if !path.ends_with('/') {
+        path.push('/');
+    }
+    Ok(Folder { host, port, path })
+}
+
+pub fn validate_url(url: &str) -> Result<(), String> {
+    folder(url).map(|_| ())
+}
+
+fn safe_script(name: &str) -> bool {
+    if name.starts_with('.')
+        || name.trim() != name
+        || name.contains(['/', '<', '>', '"', '|', '*'])
+        || name.encode_utf16().count() > 246
+        || !name.to_ascii_lowercase().ends_with(".user.js")
+    {
+        return false;
+    }
+    // Windows 设备名即使带扩展名也不能作为普通文件使用。
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    !matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) && !stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"))
+        .is_some_and(|n| n.chars().count() == 1 && "0123456789¹²³".contains(n))
+}
+
+fn relative_path(folder: &Folder<'_>, href: &str) -> Option<String> {
+    let path = if href.contains("://") {
+        let (host, port, path) = https_parts(href)?;
+        if !host.eq_ignore_ascii_case(folder.host) || port != folder.port {
+            return None;
+        }
+        path
+    } else {
+        href
+    };
+    let decoded = decode_path(path)?;
+    if decoded.starts_with('/') {
+        if decoded == folder.path.trim_end_matches('/') {
+            return Some(String::new());
+        }
+        return decoded.strip_prefix(&folder.path).map(str::to_owned);
+    }
+    Some(
+        decoded
+            .strip_prefix("./")
+            .map(str::to_owned)
+            .unwrap_or(decoded),
+    )
+}
+
+fn status(node: Node<'_, '_>) -> Option<u16> {
+    let line = node
+        .children()
+        .find(|n| n.has_tag_name((DAV, "status")))?
+        .text()?;
+    line.split_ascii_whitespace().nth(1)?.parse().ok()
+}
+
+fn list_scripts(folder: &Folder<'_>, xml: &str) -> Result<BTreeSet<String>, String> {
+    let options = ParsingOptions {
+        allow_dtd: false,
+        nodes_limit: 60_000,
+    };
+    let doc =
+        Document::parse_with_options(xml, options).map_err(|_| "无法解析 WebDAV 目录 XML。")?;
+    let root = doc.root_element();
+    if !root.has_tag_name((DAV, "multistatus")) {
+        return Err("服务器未返回 WebDAV 目录，请检查地址是否为 WebDAV 接口。".into());
+    }
+    let mut names = BTreeSet::new();
+    for response in root
+        .children()
+        .filter(|n| n.has_tag_name((DAV, "response")))
+    {
+        let Some(href) = response
+            .children()
+            .find(|n| n.has_tag_name((DAV, "href")))
+            .and_then(|n| n.text())
+        else {
+            continue;
+        };
+        let Some(name) = relative_path(folder, href.trim()) else {
+            continue;
+        };
+        // propstat 按属性分组；有成功组即可，不能因另一组 404 丢掉整项。
+        let code = status(response).or_else(|| {
+            response
+                .children()
+                .filter(|n| n.has_tag_name((DAV, "propstat")))
+                .filter_map(status)
+                .min_by_key(|code| !(200..300).contains(code))
+        });
+        let Some(code) = code else { continue };
+        if !(200..300).contains(&code) {
+            if name.is_empty() {
+                return Err(http_error(code as u32));
+            }
+            continue;
+        }
+        if safe_script(&name)
+            && !response
+                .descendants()
+                .any(|n| n.has_tag_name((DAV, "collection")))
+        {
+            names.insert(name);
+            if names.len() > MAX_FILES {
+                return Err(format!(
+                    "WebDAV 目录脚本超过 {MAX_FILES} 个，请减少后重试。"
+                ));
+            }
+        }
+    }
+    Ok(names)
+}
+
+fn http_error(code: u32) -> String {
+    let reason = match code {
+        300..=399 => "不跟随重定向，请填写最终的 HTTPS 目录地址",
+        401 => "认证失败，请检查账号和应用密码",
+        403 => "没有读取权限",
+        404 => "未找到目录或脚本，请核对同步路径",
+        405 | 501 => "服务器不支持 WebDAV 请求，请检查接口地址",
+        429 => "请求过于频繁，请稍后重试",
+        _ => "请求失败，请检查服务器状态",
+    };
+    format!("WebDAV {reason}（HTTP {code}）。")
+}
+
+fn network_error() -> String {
+    let code = unsafe { GetLastError() };
+    let reason = match code {
+        ERROR_WINHTTP_TIMEOUT => "请求超时",
+        ERROR_WINHTTP_SECURE_FAILURE => "HTTPS 证书或安全连接验证失败",
+        ERROR_WINHTTP_NAME_NOT_RESOLVED => "无法解析服务器域名",
+        ERROR_WINHTTP_CANNOT_CONNECT | ERROR_WINHTTP_CONNECTION_ERROR => "无法连接服务器或连接中断",
+        _ => "网络请求失败",
+    };
+    format!("WebDAV {reason}（WinHTTP {code}）。")
+}
+
+struct Handle(*mut c_void);
+
+impl Handle {
+    fn new(ptr: *mut c_void) -> Result<Self, String> {
+        if ptr.is_null() {
+            Err(network_error())
+        } else {
+            Ok(Self(ptr))
+        }
+    }
+}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        unsafe {
+            WinHttpCloseHandle(self.0);
+        }
+    }
+}
+
+fn check(ok: i32) -> Result<(), String> {
+    if ok == 0 {
+        Err(network_error())
+    } else {
+        Ok(())
+    }
+}
+
+struct Client {
+    connection: Handle,
+    username: Vec<u16>,
+    password: Vec<u16>,
+    deadline: Instant,
+}
+
+impl Client {
+    fn request(&self, method: &str, path: &str, limit: usize) -> Result<String, String> {
+        if Instant::now() >= self.deadline {
+            return Err("WebDAV 同步超时。".into());
+        }
+        let (headers, body) = if method == "PROPFIND" {
+            (
+                "Depth: 1\r\nContent-Type: application/xml; charset=utf-8\r\n",
+                r#"<propfind xmlns="DAV:"><prop><resourcetype/></prop></propfind>"#,
+            )
+        } else {
+            ("", "")
+        };
+        let mut data = Vec::new();
+        unsafe {
+            let request = Handle::new(WinHttpOpenRequest(
+                self.connection.0,
+                to_wide(method).as_ptr(),
+                to_wide(path).as_ptr(),
+                null(),
+                null(),
+                null(),
+                WINHTTP_FLAG_SECURE | WINHTTP_FLAG_ESCAPE_DISABLE,
+            ))?;
+            for (option, value) in [
+                (
+                    WINHTTP_OPTION_DISABLE_FEATURE,
+                    WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES,
+                ),
+                (
+                    WINHTTP_OPTION_AUTOLOGON_POLICY,
+                    WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH,
+                ),
+            ] {
+                check(WinHttpSetOption(
+                    request.0,
+                    option,
+                    (&value as *const u32).cast(),
+                    4,
+                ))?;
+            }
+            check(WinHttpSetCredentials(
+                request.0,
+                WINHTTP_AUTH_TARGET_SERVER,
+                WINHTTP_AUTH_SCHEME_BASIC,
+                self.username.as_ptr(),
+                self.password.as_ptr(),
+                null_mut(),
+            ))?;
+            let len = body.len() as u32;
+            check(WinHttpSendRequest(
+                request.0,
+                to_wide(headers).as_ptr(),
+                headers.len() as u32,
+                if len == 0 {
+                    null()
+                } else {
+                    body.as_ptr().cast()
+                },
+                len,
+                len,
+                0,
+            ))?;
+            check(WinHttpReceiveResponse(request.0, null_mut()))?;
+            let mut code = 0u32;
+            check(WinHttpQueryHeaders(
+                request.0,
+                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                null(),
+                (&mut code as *mut u32).cast(),
+                &mut 4,
+                null_mut(),
+            ))?;
+            if !(200..300).contains(&code) {
+                return Err(http_error(code));
+            }
+            let mut buf = [0u8; 16 * 1024];
+            loop {
+                if Instant::now() >= self.deadline {
+                    return Err("WebDAV 同步超时。".into());
+                }
+                let mut n = 0;
+                check(WinHttpReadData(
+                    request.0,
+                    buf.as_mut_ptr().cast(),
+                    buf.len() as u32,
+                    &mut n,
+                ))?;
+                if n == 0 {
+                    break;
+                }
+                if data.len() + n as usize > limit {
+                    return Err(
+                        "WebDAV 数据过大（目录限 2 MiB、单个脚本 4 MiB、脚本总计 32 MiB）。".into(),
+                    );
+                }
+                data.extend_from_slice(&buf[..n as usize]);
+            }
+        }
+        String::from_utf8(data).map_err(|_| "WebDAV 目录或脚本不是有效的 UTF-8。".into())
+    }
+}
+
+pub fn fetch(
+    url: &str,
+    username: &str,
+    password: &str,
+    test_only: bool,
+) -> Result<Vec<(String, String)>, String> {
+    let folder = folder(url)?;
+    if username.is_empty() || username.contains([':', '\0']) || password.contains('\0') {
+        return Err("请检查 WebDAV 账号和密码格式。".into());
+    }
+    let session = unsafe {
+        Handle::new(WinHttpOpen(
+            to_wide("TopPeek").as_ptr(),
+            WINHTTP_ACCESS_TYPE_NO_PROXY,
+            null(),
+            null(),
+            0,
+        ))?
+    };
+    let connection = unsafe {
+        check(WinHttpSetTimeouts(session.0, 5_000, 10_000, 10_000, 15_000))?;
+        Handle::new(WinHttpConnect(
+            session.0,
+            to_wide(folder.host).as_ptr(),
+            folder.port,
+            0,
+        ))?
+    };
+    let client = Client {
+        connection,
+        username: to_wide(username),
+        password: to_wide(password),
+        deadline: Instant::now() + Duration::from_secs(120),
+    };
+    let path = encode_path(&folder.path);
+    let xml = client.request("PROPFIND", &path, 2 * MIB)?;
+    read_listing(&folder, &xml, test_only, |target, limit| {
+        client.request("GET", target, limit)
+    })
+}
+
+fn read_listing(
+    folder: &Folder<'_>,
+    xml: &str,
+    test_only: bool,
+    mut get: impl FnMut(&str, usize) -> Result<String, String>,
+) -> Result<Vec<(String, String)>, String> {
+    let names = list_scripts(folder, xml)?;
+    let path = encode_path(&folder.path);
+    let mut scripts = Vec::new();
+    if !test_only {
+        let mut remaining = 32 * MIB;
+        for name in names {
+            let target = format!("{path}{}", encode_path(&name));
+            let raw = get(&target, remaining.min(4 * MIB))?;
+            remaining -= raw.len();
+            scripts.push((name, raw));
+        }
+    }
+    Ok(scripts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dav_hrefs_decode_once_and_deduplicate() {
+        let dir = folder("https://DAV.example/a%20b/Tampermonkey/sync").unwrap();
+        let xml = r#"<d:multistatus xmlns:d="DAV:">
+            <d:response><d:href>https://dav.example:443/a%20b/Tampermonkey/sync/%E7%8C%AB%20%2B.user.js</d:href>
+              <d:propstat><d:status>HTTP/1.1 404 Not Found</d:status></d:propstat>
+              <d:propstat><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+            <d:response><d:href>/a%20b/Tampermonkey/sync/猫%20+.user.js</d:href><d:status>HTTP/2 200</d:status></d:response>
+            <d:response><d:href>./A&amp;B.user.js</d:href><d:status>HTTP/1.1 204 No Content</d:status></d:response>
+            <d:response><d:href>abc.user.js</d:href><d:status>HTTP/1.1 200 OK</d:status></d:response>
+        </d:multistatus>"#;
+        let names: Vec<_> = list_scripts(&dir, xml).unwrap().into_iter().collect();
+        assert_eq!(names, ["A&B.user.js", "abc.user.js", "猫 +.user.js"]);
+        assert_eq!(encode_path(&names[2]), "%E7%8C%AB%20%2B.user.js");
+    }
+
+    #[test]
+    fn ignores_foreign_nested_unsafe_and_failed_entries() {
+        let dir = folder("https://dav.example/sync/").unwrap();
+        let mut xml = String::from(r#"<multistatus xmlns="DAV:">"#);
+        for href in [
+            "/sync/",
+            "https://other.example/sync/a.user.js",
+            "https://dav.example:444/sync/a.user.js",
+            "//other.example/sync/a.user.js",
+            "/sync2/a.user.js",
+            "../a.user.js",
+            "d/a.user.js",
+            "%2e%2e%2fa.user.js",
+            "..%5ca.user.js",
+            "%252F.user.js",
+            "a%00.user.js",
+            "%FF.user.js",
+            "a.user.js?x=.user.js",
+            "a%3Ab.user.js",
+            "NUL.user.js",
+            "x.meta.json",
+        ] {
+            write!(
+                xml,
+                "<response><href>{href}</href><status>HTTP/1.1 200 OK</status></response>"
+            )
+            .unwrap();
+        }
+        xml.push_str(r#"<response><href>failed.user.js</href><propstat><status>HTTP/1.1 403 Forbidden</status></propstat></response>
+            <response><href>dir.user.js</href><propstat><prop><resourcetype><collection/></resourcetype></prop><status>HTTP/1.1 200 OK</status></propstat></response>
+            </multistatus>"#);
+        assert!(list_scripts(&dir, &xml).unwrap().is_empty());
+        assert!(list_scripts(&dir, "<html/>").is_err());
+        let denied = r#"<multistatus xmlns="DAV:"><response><href>/sync/</href>
+            <propstat><status>HTTP/1.1 403 Forbidden</status></propstat></response></multistatus>"#;
+        assert!(list_scripts(&dir, denied).unwrap_err().contains("403"));
+    }
+
+    #[test]
+    fn tampermonkey_listing_downloads_only_script_bodies() {
+        let dir = folder("https://dav.example/dav/Tampermonkey/sync").unwrap();
+        let xml = r#"<D:multistatus xmlns:D="DAV:">
+            <D:response><D:href>/dav/Tampermonkey/sync/01234567-89ab-cdef-0123-456789abcdef.user.js</D:href>
+            <D:propstat><D:prop><D:resourcetype/></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>
+            <D:response><D:href>/dav/Tampermonkey/sync/01234567-89ab-cdef-0123-456789abcdef.meta.json</D:href><D:status>HTTP/1.1 200 OK</D:status></D:response>
+            <D:response><D:href>/dav/Tampermonkey/sync/backup.zip</D:href><D:status>HTTP/1.1 200 OK</D:status></D:response>
+            </D:multistatus>"#;
+        assert!(
+            read_listing(&dir, xml, true, |_, _| panic!("test must not GET"))
+                .unwrap()
+                .is_empty()
+        );
+        let files = read_listing(&dir, xml, false, |target, _| {
+            assert_eq!(
+                target,
+                "/dav/Tampermonkey/sync/01234567-89ab-cdef-0123-456789abcdef.user.js"
+            );
+            Ok("body".into())
+        })
+        .unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].1, "body");
+        assert!(read_listing(&dir, xml, false, |_, _| Err("offline".into())).is_err());
+    }
+
+    #[test]
+    fn rejects_ambiguous_urls_before_connecting() {
+        for url in [
+            "http://dav.example/",
+            "https://user@dav.example/",
+            "https://dav.example/a?q=1",
+            "https://dav.example/#frag",
+            "https://dav.example/%2e%2e/a/",
+            "https://dav.example/a%2fb/",
+        ] {
+            assert!(validate_url(url).is_err());
+        }
+    }
+}

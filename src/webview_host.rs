@@ -13,7 +13,7 @@
 use crate::animator::AnimationFrame;
 use crate::config::{Config, SiteEntry, Theme};
 use crate::monitor::{MonitorInfo, PanelGeometry};
-use crate::userscript::{load_user_scripts, UserScript};
+use crate::userscript::{load_with_synced_scripts, UserScript};
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
@@ -472,7 +472,7 @@ impl PanelHost {
             if let Some(dir) = exe_dir {
                 script_dirs.push(dir.join("scripts"));
             }
-            let scripts = load_user_scripts(&script_dirs);
+            let scripts = load_with_synced_scripts(&script_dirs, crate::dav_sync::script_dir());
             if scripts.is_empty() {
                 crate::trace("UserScript: 未发现 .user.js");
             } else {

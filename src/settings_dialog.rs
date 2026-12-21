@@ -3,6 +3,7 @@ use crate::config::{
     is_valid_global_hotkey, normalize_hot_zone, parse_hotkey, AnimStyle, Config, Dimension,
     HorizontalPos, HostType, HotkeySpec, Theme,
 };
+use crate::dav_sync;
 use crate::focus::force_foreground_window;
 use crate::hotzone_editor;
 use crate::monitor::{MonitorInfo, PanelGeometry};
@@ -31,8 +32,8 @@ use windows_sys::Win32::UI::Controls::Dialogs::{
     OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
 use windows_sys::Win32::UI::Controls::{
-    BST_CHECKED, DRAWITEMSTRUCT, EM_SETMARGINS, ODS_DISABLED, ODS_FOCUS, ODS_SELECTED,
-    WM_MOUSELEAVE,
+    BST_CHECKED, DRAWITEMSTRUCT, EM_SETMARGINS, EM_SETPASSWORDCHAR, ODS_DISABLED, ODS_FOCUS,
+    ODS_SELECTED, WM_MOUSELEAVE,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, GetFocus, GetKeyState, SetFocus, TrackMouseEvent, MOD_ALT, MOD_CONTROL,
@@ -43,19 +44,19 @@ use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     GetClientRect, GetMessageW, GetParent, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
-    GetWindowTextW, IsDialogMessageW, IsWindowVisible, LoadCursorW, MessageBoxW, PostQuitMessage,
-    RegisterClassExW, SendMessageW, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
-    TranslateMessage, BM_CLICK, BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_OWNERDRAW,
-    CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CREATESTRUCTW, DLGC_WANTALLKEYS,
-    EC_LEFTMARGIN, EC_RIGHTMARGIN, EN_KILLFOCUS, EN_SETFOCUS, ES_AUTOHSCROLL, ES_NUMBER,
-    GWLP_USERDATA, GWLP_WNDPROC, IDCANCEL, IDC_ARROW, IDOK, IDYES, MB_DEFBUTTON2, MB_ICONERROR,
-    MB_ICONINFORMATION, MB_ICONWARNING, MB_YESNO, MSG, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE,
-    SW_SHOW, SW_SHOWNORMAL, WM_APP, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_CTLCOLORBTN,
-    WM_CTLCOLORDLG, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DRAWITEM,
-    WM_ERASEBKGND, WM_GETDLGCODE, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT,
-    WM_SETFOCUS, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSEXW, WNDPROC, WS_CAPTION,
-    WS_CHILD, WS_EX_DLGMODALFRAME, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
-    WS_VSCROLL,
+    GetWindowTextW, IsDialogMessageW, IsWindowVisible, KillTimer, LoadCursorW, MessageBoxW,
+    PostQuitMessage, RegisterClassExW, SendMessageW, SetTimer, SetWindowLongPtrW, SetWindowPos,
+    SetWindowTextW, ShowWindow, TranslateMessage, BM_CLICK, BM_GETCHECK, BM_SETCHECK,
+    BS_AUTOCHECKBOX, BS_OWNERDRAW, CBN_SELCHANGE, CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCURSEL,
+    CB_SETCURSEL, CREATESTRUCTW, DLGC_WANTALLKEYS, EC_LEFTMARGIN, EC_RIGHTMARGIN, EN_CHANGE,
+    EN_KILLFOCUS, EN_SETFOCUS, ES_AUTOHSCROLL, ES_NUMBER, GWLP_USERDATA, GWLP_WNDPROC, IDCANCEL,
+    IDC_ARROW, IDOK, IDYES, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONWARNING,
+    MB_YESNO, MSG, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNORMAL, WM_APP, WM_CHAR,
+    WM_CLOSE, WM_COMMAND, WM_CREATE, WM_CTLCOLORBTN, WM_CTLCOLORDLG, WM_CTLCOLOREDIT,
+    WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DRAWITEM, WM_ERASEBKGND, WM_GETDLGCODE, WM_KEYDOWN,
+    WM_KEYUP, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT, WM_SETFOCUS, WM_SIZE, WM_SYSCHAR,
+    WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW, WNDPROC, WS_CAPTION, WS_CHILD,
+    WS_EX_DLGMODALFRAME, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
 /// 设置窗口返回的完整配置草稿（保存时由 main.rs 写回 config.ini 并热生效）。
@@ -107,7 +108,16 @@ const COL_DARK_ACCENT: u32 = rgb(96, 165, 250);
 const COL_DARK_HOVER: u32 = rgb(42, 48, 59);
 const COL_DARK_SEL: u32 = rgb(46, 61, 87);
 
-const NAV_TITLES: [&str; 4] = ["外观与布局", "触发与动画", "快捷键与行为", "高级"];
+const NAV_TITLES: [&str; 5] = [
+    "外观与布局",
+    "触发与动画",
+    "快捷键与行为",
+    "高级",
+    "脚本同步",
+];
+const DAV_PAGE: usize = 4;
+const DAV_MINUTES: [u32; 5] = [0, 15, 30, 60, 120];
+const TIMER_DAV_STATUS: usize = 1;
 
 const ID_RESTORE_DEFAULT: i32 = 301;
 const ID_CLEAR_HOTKEY: i32 = 302;
@@ -115,6 +125,10 @@ const ID_OPEN_CONFIG_FILE: i32 = 303;
 const ID_EDIT_HOTZONE: i32 = 304;
 const ID_INSTALL_SCRIPT: i32 = 305;
 const ID_OPEN_SCRIPTS: i32 = 306;
+const ID_DAV_TEST: i32 = 307;
+const ID_DAV_SYNC: i32 = 308;
+const ID_DAV_REVIEW: i32 = 309;
+const ID_DAV_MANAGE: i32 = 310;
 
 const BOX_CLASS: &str = "TopHoverPanelHotkeyBox";
 const NAV_CLASS: &str = "TopHoverPanelNavItem";
@@ -193,8 +207,8 @@ struct SettingsState {
     bar_top: i32,
     // 页签
     page: usize,
-    nav: [HWND; 4],
-    nav_hover: [bool; 4],
+    nav: [HWND; NAV_TITLES.len()],
+    nav_hover: [bool; NAV_TITLES.len()],
     controls: Vec<(HWND, usize)>,
     muted: Vec<HWND>,
     // 分页 1：外观与布局
@@ -222,6 +236,13 @@ struct SettingsState {
     host_combo: HWND,
     portable_cb: HWND,
     user_data_dir_edit: HWND,
+    // 分页 5：脚本同步
+    dav_url: HWND,
+    dav_username: HWND,
+    dav_password: HWND,
+    dav_minutes: HWND,
+    dav_status: HWND,
+    dav_dirty: bool,
     // 底部栏
     err_label: HWND,
     // 草稿
@@ -550,6 +571,22 @@ unsafe extern "system" fn button_subclass_proc(
     }
 }
 
+unsafe fn dav_draft(state: &SettingsState) -> (dav_sync::Settings, String) {
+    let config = dav_sync::Settings {
+        url: get_text(state.dav_url).trim().to_owned(),
+        username: get_text(state.dav_username).trim().to_owned(),
+        minutes: DAV_MINUTES[combo_index(state.dav_minutes)],
+    };
+    (config, get_text(state.dav_password))
+}
+
+unsafe fn refresh_dav_status(label: HWND) {
+    let status = dav_sync::status();
+    if get_text(label) != status {
+        SetWindowTextW(label, to_wide(&status).as_ptr());
+    }
+}
+
 unsafe fn switch_page(state: &mut SettingsState, page: usize) {
     let page = page.min(NAV_TITLES.len() - 1);
     if state.recording {
@@ -557,6 +594,12 @@ unsafe fn switch_page(state: &mut SettingsState, page: usize) {
     }
     if state.page != page {
         set_error(state, "");
+        if page == DAV_PAGE {
+            refresh_dav_status(state.dav_status);
+            SetTimer(state.dlg, TIMER_DAV_STATUS, 1000, None);
+        } else if state.page == DAV_PAGE {
+            KillTimer(state.dlg, TIMER_DAV_STATUS);
+        }
     }
     state.page = page;
     if !state.title_label.is_null() {
@@ -710,8 +753,8 @@ pub fn show_settings_dialog(
             card: std::mem::zeroed(),
             bar_top: 0,
             page: 0,
-            nav: [null_mut(); 4],
-            nav_hover: [false; 4],
+            nav: [null_mut(); NAV_TITLES.len()],
+            nav_hover: [false; NAV_TITLES.len()],
             controls: Vec::new(),
             muted: Vec::new(),
             theme_combo: null_mut(),
@@ -735,6 +778,12 @@ pub fn show_settings_dialog(
             host_combo: null_mut(),
             portable_cb: null_mut(),
             user_data_dir_edit: null_mut(),
+            dav_url: null_mut(),
+            dav_username: null_mut(),
+            dav_password: null_mut(),
+            dav_minutes: null_mut(),
+            dav_status: null_mut(),
+            dav_dirty: false,
             err_label: null_mut(),
             cfg_snapshot: Some(cfg.clone()),
             hotkey_draft: cfg.toggle_hotkey.clone(),
@@ -1422,6 +1471,120 @@ pub fn show_settings_dialog(
             register_control(st, lbl, p4, false, false);
         }
 
+        // ---------- 分页 5：脚本同步 ----------
+        let dav = dav_sync::settings();
+        let dav_label_w = scale(96, dpi);
+        let dav_x = content_x + dav_label_w;
+        let dav_w = content_w - dav_label_w;
+        let dav_y = |offset| y0 + scale(offset, dpi);
+        for (text, offset) in [
+            ("WebDAV 地址", 0),
+            ("用户名", 56),
+            ("应用密码", 92),
+            ("自动同步", 148),
+        ] {
+            let label = mk_static(
+                dlg,
+                text,
+                content_x,
+                dav_y(offset) + scale(3, dpi),
+                dav_label_w,
+                label_h,
+            );
+            register_control(st, label, DAV_PAGE, false, false);
+        }
+        let mut dav_edit = |value: &str, offset| {
+            let pos = (dav_x, dav_y(offset), dav_w, ctrl_h);
+            let edit = mk_edit(dlg, value, pos, false, dpi);
+            register_edit(st, edit, pos, DAV_PAGE);
+            register_control(st, edit, DAV_PAGE, false, false)
+        };
+        let url = dav_edit(&dav.url, 0);
+        let username = dav_edit(&dav.username, 56);
+        let password = dav_edit("", 92);
+        SendMessageW(password, EM_SETPASSWORDCHAR, '●' as usize, 0);
+        st.dav_url = url;
+        st.dav_username = username;
+        st.dav_password = password;
+        for (text, offset, x) in [
+            (
+                "HTTPS 同步目录示例：https://dav.jianguoyun.com/dav/Tampermonkey/sync/",
+                30,
+                content_x,
+            ),
+            ("地址和用户名不变时，留空可保留原密码。", 122, dav_x),
+            (
+                "无需先保存即可立即同步。只读取云端文件，新脚本需逐个确认。",
+                270,
+                content_x,
+            ),
+            (
+                "仅 WebView2 支持脚本。脚本变更后请重启 TopPeek。",
+                294,
+                content_x,
+            ),
+        ] {
+            let hint = mk_static(
+                dlg,
+                text,
+                x,
+                dav_y(offset),
+                content_x + content_w - x,
+                label_h,
+            );
+            register_control(st, hint, DAV_PAGE, true, true);
+        }
+        let interval_w = scale(142, dpi);
+        let interval = mk_combo(
+            dlg,
+            dav_x,
+            dav_y(148),
+            interval_w,
+            &[
+                "关闭",
+                "每 15 分钟",
+                "每 30 分钟",
+                "每 60 分钟",
+                "每 120 分钟",
+            ],
+            dpi,
+        );
+        let selected = DAV_MINUTES
+            .iter()
+            .position(|&m| m == dav.minutes)
+            .unwrap_or(0);
+        combo_select(interval, selected);
+        register_control(st, interval, DAV_PAGE, false, false);
+        theme_control(st, interval, "DarkMode_CFD");
+        st.dav_minutes = interval;
+        let clear_hint = mk_static(
+            dlg,
+            "清空地址并保存可删除已存凭据",
+            dav_x + interval_w + unit_gap,
+            dav_y(152),
+            dav_w - interval_w - unit_gap,
+            label_h,
+        );
+        register_control(st, clear_hint, DAV_PAGE, true, true);
+
+        let action_w = (content_w - 3 * unit_gap) / 4;
+        for (i, (id, text)) in [
+            (ID_DAV_TEST, "测试连接"),
+            (ID_DAV_SYNC, "立即同步"),
+            (ID_DAV_REVIEW, "查看待确认"),
+            (ID_DAV_MANAGE, "管理已同步"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let x = content_x + i as i32 * (action_w + unit_gap);
+            let btn = mk_button(dlg, text, (x, dav_y(190), action_w, btn_h), id);
+            register_control(st, btn, DAV_PAGE, false, false);
+            register_button(st, btn, ButtonKind::Secondary);
+        }
+        let status = mk_static(dlg, "", content_x, dav_y(228), content_w, scale(40, dpi));
+        st.dav_status = register_control(st, status, DAV_PAGE, true, false);
+
         // ---------- 底部操作栏 ----------
         let btn_w = scale(84, dpi);
         let bar_btn_h = scale(30, dpi);
@@ -2073,6 +2236,15 @@ unsafe extern "system" fn settings_dialog_proc(
             handle_edit_hotzone(hwnd, state_ptr);
             return 0;
         }
+        if matches!(id, ID_DAV_REVIEW | ID_DAV_MANAGE) {
+            if id == ID_DAV_REVIEW {
+                dav_sync::review(hwnd);
+            } else {
+                dav_sync::manage(hwnd);
+            }
+            refresh_dav_status((*state_ptr).dav_status);
+            return 0;
+        }
         if matches!(id, ID_INSTALL_SCRIPT | ID_OPEN_SCRIPTS) {
             let dir = (*state_ptr).cfg_path.with_file_name("scripts");
             let result = if id == ID_INSTALL_SCRIPT {
@@ -2099,6 +2271,10 @@ unsafe extern "system" fn settings_dialog_proc(
     }
 
     match msg {
+        WM_TIMER if wparam == TIMER_DAV_STATUS && state.page == DAV_PAGE => {
+            refresh_dav_status(state.dav_status);
+            0
+        }
         WM_ERASEBKGND => 1,
         WM_SIZE => {
             InvalidateRect(hwnd, null_mut(), 0);
@@ -2255,6 +2431,27 @@ unsafe extern "system" fn settings_dialog_proc(
                 InvalidateRect(hwnd, null_mut(), 0);
                 return 0;
             }
+            let ctrl = lparam as HWND;
+            if state.page == DAV_PAGE
+                && ((notify == EN_CHANGE
+                    && [state.dav_url, state.dav_username, state.dav_password].contains(&ctrl))
+                    || (notify == CBN_SELCHANGE && ctrl == state.dav_minutes))
+            {
+                state.dav_dirty = true;
+                set_error(state, "");
+                return 0;
+            }
+            if matches!(id, ID_DAV_TEST | ID_DAV_SYNC) {
+                let (config, password) = dav_draft(state);
+                match dav_sync::start(config, password, id == ID_DAV_TEST) {
+                    Ok(()) => {
+                        set_error(state, "");
+                        refresh_dav_status(state.dav_status);
+                    }
+                    Err(message) => set_error(state, &message),
+                }
+                return 0;
+            }
             if id == IDOK {
                 if let Some(hk) = &state.hotkey_draft {
                     if !(state.validate)(hk) {
@@ -2262,6 +2459,14 @@ unsafe extern "system" fn settings_dialog_proc(
                         switch_page(state, 2);
                         set_error(state, "该热键已被其他程序占用，请更换组合");
                         SetFocus(state.hotkey_box);
+                        return 0;
+                    }
+                }
+                if state.dav_dirty {
+                    let (config, password) = dav_draft(state);
+                    if let Err(message) = dav_sync::save(config, password) {
+                        switch_page(state, DAV_PAGE);
+                        set_error(state, &message);
                         return 0;
                     }
                 }

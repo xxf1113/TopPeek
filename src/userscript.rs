@@ -56,7 +56,7 @@ fn origin_of(url: &str) -> Option<&str> {
 }
 
 /// 安装与启动共用同一套元数据校验，避免安装成功后被加载器静默跳过。
-fn parse_userscript(file_name: String, raw: &str) -> Result<UserScript, &'static str> {
+pub(crate) fn parse_userscript(file_name: String, raw: &str) -> Result<UserScript, &'static str> {
     let text = raw.trim_start_matches('\u{feff}');
     let (prefix, rest) = text
         .split_once("==UserScript==")
@@ -191,6 +191,11 @@ pub fn install_user_script(
     if !confirm(&script, replacing) {
         return Ok(None);
     }
+    save_script(dir, file, &raw).map(Some)
+}
+
+pub(crate) fn save_script(dir: &Path, file: &str, raw: &str) -> Result<PathBuf, String> {
+    let dest = dir.join(file);
     fs::create_dir_all(dir).map_err(|e| format!("无法创建脚本目录 {}：{e}", dir.display()))?;
     // 同目录写完再替换，更新失败时保留旧文件，加载器也不会扫描未写完的脚本。
     let temp = dir.join(format!(".toppeek-{}.tmp", std::process::id()));
@@ -202,7 +207,7 @@ pub fn install_user_script(
         let _ = fs::remove_file(temp);
         return Err(format!("无法安装到 {}：{e}", dest.display()));
     }
-    Ok(Some(dest))
+    Ok(dest)
 }
 
 /// 从多个 `scripts` 目录加载用户脚本。
@@ -259,6 +264,20 @@ pub fn load_user_scripts(dirs: &[PathBuf]) -> Vec<UserScript> {
     }
 
     scripts.into_values().collect()
+}
+
+/// 手动脚本优先。篡改猴用 UUID 命名，文件名不同也可能是同一脚本。
+pub fn load_with_synced_scripts(dirs: &[PathBuf], sync_dir: PathBuf) -> Vec<UserScript> {
+    let mut scripts = load_user_scripts(dirs);
+    for synced in load_user_scripts(&[sync_dir]) {
+        if !scripts.iter().any(|local| {
+            local.file_name.eq_ignore_ascii_case(&synced.file_name)
+                || (local.name == synced.name && local.matches == synced.matches)
+        }) {
+            scripts.push(synced);
+        }
+    }
+    scripts
 }
 
 fn is_user_script_path(path: &Path) -> bool {
