@@ -141,9 +141,23 @@ struct HostCore {
     ua: String,
     popups: Vec<PopupEntry>,
     user_scripts: Vec<UserScript>,
+    script_job: Option<std::thread::JoinHandle<Vec<UserScript>>>,
 }
 
 impl HostCore {
+    fn set_scripts(&mut self, scripts: Vec<UserScript>) {
+        let names = scripts
+            .iter()
+            .map(|s| format!("{} v{}", s.name, s.version))
+            .collect::<Vec<_>>()
+            .join(", ");
+        crate::trace(&format!(
+            "UserScript: 已加载 {} 个脚本: {names}",
+            scripts.len()
+        ));
+        self.user_scripts = scripts;
+    }
+
     fn background_color(&self) -> COLORREF {
         match self.theme {
             Theme::Light => LIGHT_BG,
@@ -231,7 +245,7 @@ impl HostCore {
     /// 选取应启动的会话：活动站点总是可以懒加载；其余站点受 max_preload 上限约束（0=不限）。
     /// 上限按“已有/在建会话”计数，避免把名额浪费在已加载站点上导致目标站点白屏。
     fn collect_pending(&mut self) -> Vec<String> {
-        if self.env.is_none() || self.sessions.is_empty() {
+        if self.env.is_none() || self.script_job.is_some() || self.sessions.is_empty() {
             return Vec::new();
         }
         let loaded: Vec<bool> = self
@@ -384,6 +398,53 @@ pub fn is_panel_foreground(fg: HWND, panel_hwnd: HWND) -> bool {
     false
 }
 
+fn prepare_scripts(mut scripts: Vec<UserScript>, cache: &Path) -> Vec<UserScript> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        MessageBoxW, IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_SETFOREGROUND, MB_YESNO,
+    };
+    let title = wide("TopPeek · 油猴脚本依赖");
+    scripts.retain_mut(|script| {
+        let file = script.file_name.clone();
+        let confirm = |urls: &[&str]| {
+            let prompt = format!(
+                "允许为 {file} 下载并缓存以下依赖吗？\n\n{}\n\n\
+                 这些代码会随脚本在匹配页面中运行。只允许可信来源。选择“否”将跳过本次加载。",
+                urls.join("\n")
+            );
+            unsafe {
+                MessageBoxW(
+                    std::ptr::null_mut(),
+                    wide(&prompt).as_ptr(),
+                    title.as_ptr(),
+                    MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND,
+                ) == IDYES
+            }
+        };
+        match script.prepare_libraries(cache, confirm, crate::dav_client::fetch_library) {
+            Ok(true) => true,
+            Ok(false) => {
+                crate::trace(&format!("UserScript: 未批准依赖，跳过 {file}"));
+                false
+            }
+            Err(err) => {
+                let msg =
+                    format!("{file} 依赖加载失败，本次已跳过。\n{err}\n重启 TopPeek 可重试。");
+                crate::trace(&format!("UserScript: {msg}"));
+                unsafe {
+                    MessageBoxW(
+                        std::ptr::null_mut(),
+                        wide(&msg).as_ptr(),
+                        title.as_ptr(),
+                        MB_ICONWARNING | MB_SETFOREGROUND,
+                    );
+                }
+                false
+            }
+        }
+    });
+    scripts
+}
+
 /// 宿主面板窗口句柄。
 pub struct PanelHost {
     core: Rc<RefCell<HostCore>>,
@@ -428,6 +489,7 @@ impl PanelHost {
                 ua: desktop_edge_ua(""),
                 popups: Vec::new(),
                 user_scripts: Vec::new(),
+                script_job: None,
             }));
 
             let hwnd = CreateWindowExW(
@@ -472,21 +534,21 @@ impl PanelHost {
             if let Some(dir) = exe_dir {
                 script_dirs.push(dir.join("scripts"));
             }
-            let scripts = load_with_synced_scripts(&script_dirs, crate::dav_sync::script_dir());
-            if scripts.is_empty() {
-                crate::trace("UserScript: 未发现 .user.js");
+            let sync_dir = crate::dav_sync::script_dir();
+            let cache = sync_dir.with_file_name(".requires");
+            let scripts = load_with_synced_scripts(&script_dirs, sync_dir);
+            if scripts.iter().any(UserScript::has_libraries) {
+                // 与 WebView2 环境并行准备；在依赖就绪之前不创建站点，避免首次导航漏注入。
+                match std::thread::Builder::new()
+                    .name("userscript-require".into())
+                    .spawn(move || prepare_scripts(scripts, &cache))
+                {
+                    Ok(job) => core.borrow_mut().script_job = Some(job),
+                    Err(err) => crate::trace(&format!("UserScript: 启动依赖线程失败：{err}")),
+                }
             } else {
-                let names = scripts
-                    .iter()
-                    .map(|script| format!("{} v{}", script.name, script.version))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                crate::trace(&format!(
-                    "UserScript: 已加载 {} 个脚本: {names}",
-                    scripts.len()
-                ));
+                core.borrow_mut().set_scripts(scripts);
             }
-            core.borrow_mut().user_scripts = scripts;
 
             let rc = core.clone();
             let handler = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(
@@ -537,6 +599,18 @@ impl PanelHost {
             }
             Some(Self { core, hwnd })
         }
+    }
+
+    pub fn poll_scripts(&self) {
+        let Ok(mut core) = self.core.try_borrow_mut() else {
+            return;
+        };
+        let Some(job) = core.script_job.take_if(|job| job.is_finished()) else {
+            return;
+        };
+        core.set_scripts(job.join().unwrap_or_default());
+        drop(core);
+        start_pending_controllers(&self.core);
     }
 
     /// 宿主面板窗口句柄。

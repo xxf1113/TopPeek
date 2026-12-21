@@ -1,4 +1,4 @@
-//! 只读 WebDAV：只列出指定目录，绝不直接请求服务器返回的 href。
+//! 只读 WebDAV 与脚本依赖下载。依赖使用独立、无凭据的 HTTPS 会话。
 
 use crate::tabbar::to_wide;
 use roxmltree::{Document, Node, ParsingOptions};
@@ -283,7 +283,7 @@ fn network_error() -> String {
         ERROR_WINHTTP_CANNOT_CONNECT | ERROR_WINHTTP_CONNECTION_ERROR => "无法连接服务器或连接中断",
         _ => "网络请求失败",
     };
-    format!("WebDAV {reason}（WinHTTP {code}）。")
+    format!("{reason}（WinHTTP {code}）。")
 }
 
 struct Handle(*mut c_void);
@@ -314,17 +314,44 @@ fn check(ok: i32) -> Result<(), String> {
     }
 }
 
-struct Client {
+struct Client<'a> {
     connection: Handle,
-    username: Vec<u16>,
-    password: Vec<u16>,
+    _session: Handle,
+    account: Option<(&'a str, &'a str)>,
     deadline: Instant,
 }
 
-impl Client {
+impl<'a> Client<'a> {
+    fn connect(
+        host: &str,
+        port: u16,
+        account: Option<(&'a str, &'a str)>,
+        deadline: Instant,
+    ) -> Result<Self, String> {
+        let session = unsafe {
+            Handle::new(WinHttpOpen(
+                to_wide("TopPeek").as_ptr(),
+                WINHTTP_ACCESS_TYPE_NO_PROXY,
+                null(),
+                null(),
+                0,
+            ))?
+        };
+        let connection = unsafe {
+            check(WinHttpSetTimeouts(session.0, 5_000, 10_000, 10_000, 15_000))?;
+            Handle::new(WinHttpConnect(session.0, to_wide(host).as_ptr(), port, 0))?
+        };
+        Ok(Self {
+            connection,
+            _session: session,
+            account,
+            deadline,
+        })
+    }
+
     fn request(&self, method: &str, path: &str, limit: usize) -> Result<Vec<u8>, String> {
         if Instant::now() >= self.deadline {
-            return Err("WebDAV 同步超时。".into());
+            return Err("HTTPS 请求超时。".into());
         }
         let (headers, body) = if method == "PROPFIND" {
             (
@@ -362,14 +389,16 @@ impl Client {
                     4,
                 ))?;
             }
-            check(WinHttpSetCredentials(
-                request.0,
-                WINHTTP_AUTH_TARGET_SERVER,
-                WINHTTP_AUTH_SCHEME_BASIC,
-                self.username.as_ptr(),
-                self.password.as_ptr(),
-                null_mut(),
-            ))?;
+            if let Some((username, password)) = self.account {
+                check(WinHttpSetCredentials(
+                    request.0,
+                    WINHTTP_AUTH_TARGET_SERVER,
+                    WINHTTP_AUTH_SCHEME_BASIC,
+                    to_wide(username).as_ptr(),
+                    to_wide(password).as_ptr(),
+                    null_mut(),
+                ))?;
+            }
             let len = body.len() as u32;
             check(WinHttpSendRequest(
                 request.0,
@@ -395,12 +424,16 @@ impl Client {
                 null_mut(),
             ))?;
             if !(200..300).contains(&code) {
-                return Err(http_error(code));
+                return Err(if self.account.is_some() {
+                    http_error(code)
+                } else {
+                    format!("依赖下载失败（HTTP {code}，不跟随重定向）。")
+                });
             }
             let mut buf = [0u8; 16 * 1024];
             loop {
                 if Instant::now() >= self.deadline {
-                    return Err("WebDAV 同步超时。".into());
+                    return Err("HTTPS 请求超时。".into());
                 }
                 let mut n = 0;
                 check(WinHttpReadData(
@@ -413,13 +446,28 @@ impl Client {
                     break;
                 }
                 if data.len() + n as usize > limit {
-                    return Err(TOO_LARGE.into());
+                    return Err(if self.account.is_some() {
+                        TOO_LARGE
+                    } else {
+                        "依赖文件超过大小限制。"
+                    }
+                    .into());
                 }
                 data.extend_from_slice(&buf[..n as usize]);
             }
         }
         Ok(data)
     }
+}
+
+pub fn fetch_library(url: &str, limit: usize) -> Result<String, String> {
+    let (host, port, path) = https_parts(url).ok_or("依赖必须使用 HTTPS，且地址不能包含账号。")?;
+    let path = decode_path(path)
+        .filter(|p| !p.is_empty() && !p.split('/').any(|part| matches!(part, "." | "..")))
+        .ok_or("依赖地址无效，暂不支持查询参数或片段。")?;
+    let client = Client::connect(host, port, None, Instant::now() + Duration::from_secs(20))?;
+    let bytes = client.request("GET", &encode_path(&path), limit)?;
+    String::from_utf8(bytes).map_err(|_| "依赖文件不是 UTF-8。".into())
 }
 
 #[derive(Default)]
@@ -438,30 +486,12 @@ pub fn fetch(
     if username.is_empty() || username.contains([':', '\0']) || password.contains('\0') {
         return Err("请检查 WebDAV 账号和密码格式。".into());
     }
-    let session = unsafe {
-        Handle::new(WinHttpOpen(
-            to_wide("TopPeek").as_ptr(),
-            WINHTTP_ACCESS_TYPE_NO_PROXY,
-            null(),
-            null(),
-            0,
-        ))?
-    };
-    let connection = unsafe {
-        check(WinHttpSetTimeouts(session.0, 5_000, 10_000, 10_000, 15_000))?;
-        Handle::new(WinHttpConnect(
-            session.0,
-            to_wide(folder.host).as_ptr(),
-            folder.port,
-            0,
-        ))?
-    };
-    let client = Client {
-        connection,
-        username: to_wide(username),
-        password: to_wide(password),
-        deadline: Instant::now() + Duration::from_secs(120),
-    };
+    let client = Client::connect(
+        folder.host,
+        folder.port,
+        Some((username, password)),
+        Instant::now() + Duration::from_secs(120),
+    )?;
     let path = encode_path(&folder.path);
     let xml = client.request("PROPFIND", &path, 2 * MIB)?;
     let xml = std::str::from_utf8(&xml).map_err(|_| "WebDAV 目录不是有效的 UTF-8。")?;
@@ -734,6 +764,7 @@ mod tests {
             "https://dav.example/a%2fb/",
         ] {
             assert!(validate_url(url).is_err());
+            assert!(fetch_library(url, 1024).is_err());
         }
     }
 }

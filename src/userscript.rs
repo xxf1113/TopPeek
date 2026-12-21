@@ -1,6 +1,6 @@
 //! 轻量级用户脚本（`scripts/*.user.js`）。
 //!
-//! 解析 `@name` / `@version` / `@match` / `@include` / `@exclude` / `@run-at`，
+//! 解析 `@name` / `@version` / `@match` / `@include` / `@exclude` / `@run-at` / `@require`，
 //! 并把脚本包进「top-frame 守卫 + location.href 精确校验 + 局部 GM_info + try/catch」的
 //! 外层立即执行函数，交给 WebView2 的 `AddScriptToExecuteOnDocumentCreated` 在
 //! 文档创建时注入（等价 Tampermonkey 的 `@run-at document-start`）。
@@ -9,6 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -21,6 +22,8 @@ pub struct UserScript {
     pub matches: Vec<String>,
     /// 已包好守卫、GM_info 与 try/catch 的最终脚本。
     pub wrapped_js: String,
+    requires: Vec<String>,
+    body_start: usize,
 }
 
 impl UserScript {
@@ -81,6 +84,7 @@ pub(crate) fn parse_userscript(file_name: String, raw: &str) -> Result<UserScrip
     let mut matches: Vec<String> = Vec::new();
     let mut includes: Vec<String> = Vec::new();
     let mut excludes = Vec::new();
+    let mut requires = Vec::new();
     let mut run_at = "document-start";
 
     for line in header.lines() {
@@ -100,6 +104,7 @@ pub(crate) fn parse_userscript(file_name: String, raw: &str) -> Result<UserScrip
             "match" => matches.push(value.to_string()),
             "include" => includes.push(value.to_string()),
             "run-at" => run_at = value,
+            "require" => requires.push(value.to_owned()),
             "exclude" | "exclude-match" => {
                 if value.starts_with('/') && value.ends_with('/') {
                     return Err("暂不支持正则形式的排除规则，请使用网址通配符。");
@@ -143,6 +148,7 @@ pub(crate) fn parse_userscript(file_name: String, raw: &str) -> Result<UserScrip
         json_string(&version)
     ));
     wrapped.push_str("  const __tp_run = () => {\n    try {\n");
+    let body_start = wrapped.len();
     wrapped.push_str(body);
     wrapped.push_str("\n    } catch (e) {\n      console.error('[TopPeek UserScript]', ");
     wrapped.push_str(&json_string(&file_name));
@@ -165,7 +171,94 @@ pub(crate) fn parse_userscript(file_name: String, raw: &str) -> Result<UserScrip
         version,
         matches,
         wrapped_js: wrapped,
+        requires,
+        body_start,
     })
+}
+
+const MAX_LIBRARY: usize = 4 * 1024 * 1024;
+const MAX_LIBRARIES_SIZE: usize = 8 * 1024 * 1024;
+
+fn cache_name(url: &str) -> String {
+    // 哈希只用于定位；命中后还要核对完整 URL，包括版本号。
+    let mut key = DefaultHasher::new();
+    url.hash(&mut key);
+    format!("{:016x}.cache", key.finish())
+}
+
+fn valid_library(code: &str) -> bool {
+    let text = code.trim_start_matches('\u{feff}').trim_start();
+    !text.is_empty() && !text.starts_with('<') && !text.contains('\0')
+}
+
+impl UserScript {
+    pub fn has_libraries(&self) -> bool {
+        !self.requires.is_empty()
+    }
+
+    /// 仅对去重后的已启用脚本调用。缓存与下载都按声明顺序拼入同一个执行作用域。
+    pub fn prepare_libraries(
+        &mut self,
+        dir: &Path,
+        confirm: impl FnOnce(&[&str]) -> bool,
+        mut fetch: impl FnMut(&str, usize) -> Result<String, String>,
+    ) -> Result<bool, String> {
+        if self.requires.is_empty() {
+            return Ok(true);
+        }
+        if self.requires.len() > 8
+            || self.requires.iter().any(|url| {
+                url.len() > 512
+                    || !url.is_ascii()
+                    || url.bytes().any(|c| c.is_ascii_control() || c == b' ')
+            })
+        {
+            return Err("依赖地址过长或无效，最多支持 8 个依赖，请使用 URL 编码。".into());
+        }
+        let mut missing = Vec::new();
+        let mut libraries = BTreeMap::new();
+        for url in &self.requires {
+            let path = dir.join(cache_name(url));
+            let cached = fs::read_to_string(path).ok().and_then(|data| {
+                let (source, code) = data.split_once('\n')?;
+                (source == url && code.len() <= MAX_LIBRARY && valid_library(code))
+                    .then(|| code.to_owned())
+            });
+            if let Some(code) = cached {
+                libraries.insert(url.as_str(), code);
+            } else if !missing.contains(&url.as_str()) {
+                missing.push(url.as_str());
+            }
+        }
+        if !missing.is_empty() && !confirm(&missing) {
+            return Ok(false);
+        }
+        let mut prefix = String::new();
+        let mut remaining = MAX_LIBRARIES_SIZE;
+        for url in &self.requires {
+            let limit = MAX_LIBRARY.min(remaining);
+            let code = match libraries.entry(url.as_str()) {
+                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    let code = fetch(url, limit).map_err(|err| format!("{url}\n{err}"))?;
+                    if !valid_library(&code) {
+                        return Err("依赖内容为空、包含空字符或返回了网页。".into());
+                    }
+                    save_script(dir, &cache_name(url), &format!("{url}\n{code}"))?;
+                    entry.insert(code)
+                }
+            };
+            if code.len() > limit {
+                return Err("脚本依赖总量超过 8 MiB。".into());
+            }
+            remaining -= code.len();
+            prefix.push_str(code.trim_start_matches('\u{feff}'));
+            prefix.push_str("\n;\n");
+        }
+        self.wrapped_js.insert_str(self.body_start, &prefix);
+        self.requires.clear();
+        Ok(true)
+    }
 }
 
 /// 只保存用户确认过的原始内容，启动时仍由 load_user_scripts 统一解析和加载。
@@ -365,6 +458,76 @@ mod tests {
     use super::*;
 
     const SAMPLE: &str = "\u{feff}// ==UserScript==\r\n// @name         Demo Script\r\n// @version      1.2.3\r\n// @match        https://gemini.google.com/*\r\n// @match        https://example.com/app*\r\n// ==/UserScript==\r\n\r\n(function () { console.log('hi'); })();\r\n";
+
+    #[test]
+    fn require_approval_order_cache_and_failure() {
+        let dir = std::env::temp_dir().join(format!(
+            "toppeek-requires-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let first = "https://cdn.example/GM_config%20CN.js";
+        let second = "https://cdn.example/lang.js";
+        let make = |url: &str| {
+            let text = SAMPLE.replace(
+                "// ==/UserScript==",
+                &format!("// @require {first}\n// @require {url}\n// ==/UserScript=="),
+            );
+            parse_userscript("viewer.user.js".into(), &text).unwrap()
+        };
+        let mut script = make(second);
+        assert!(!script
+            .prepare_libraries(&dir, |_| false, |_, _| panic!("no approval"))
+            .unwrap());
+        assert!(!dir.exists());
+        let original = script.wrapped_js.clone();
+        assert!(script
+            .prepare_libraries(
+                &dir,
+                |urls| urls == [first, second],
+                |url, _| {
+                    Ok(if url == first {
+                        "var config = 1; // end"
+                    } else {
+                        "<html>error</html>"
+                    }
+                    .into())
+                }
+            )
+            .is_err());
+        assert_eq!(script.wrapped_js, original);
+        assert!(script
+            .prepare_libraries(
+                &dir,
+                |urls| urls == [second],
+                |url, _| {
+                    assert_eq!(url, second);
+                    Ok("function setLang() {}".into())
+                }
+            )
+            .unwrap());
+        assert!(script
+            .wrapped_js
+            .contains("try {\nvar config = 1; // end\n;\nfunction setLang() {}\n;\n"));
+        assert_eq!(script.wrapped_js.matches("console.log('hi')").count(), 1);
+        let mut cached = make(second);
+        assert!(cached
+            .prepare_libraries(
+                &dir,
+                |_| panic!("already approved"),
+                |_, _| panic!("offline")
+            )
+            .unwrap());
+        assert_eq!(cached.wrapped_js, script.wrapped_js);
+        let mut upgraded = make("https://cdn.example/lang-v2.js");
+        assert!(!upgraded
+            .prepare_libraries(&dir, |_| false, |_, _| panic!("version changed"))
+            .unwrap());
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn parses_metadata_and_wraps_script() {

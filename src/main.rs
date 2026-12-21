@@ -3046,6 +3046,9 @@ impl AppState {
     }
 
     fn poll(&mut self) {
+        if let Some(host) = &self.host {
+            host.poll_scripts();
+        }
         if TAB_SWITCHER_OPEN.load(Ordering::Relaxed) {
             self.focus_lost_since = None;
             self.away_since = None;
