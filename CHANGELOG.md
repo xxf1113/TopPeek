@@ -1,5 +1,10 @@
 # 更新日志 (Changelog)
 
+## v1.4.2
+- **WebView2 宿主支持轻量级用户脚本（`scripts/*.user.js`）**：启动时扫描 `%LOCALAPPDATA%\TopPeek\scripts\` 与 `TopPeek.exe` 同级 `scripts/`（后者优先覆盖同名脚本），解析 `@name` / `@version` / `@match` / `@include`（无 `@match` 时回退 `@include`，均缺失则跳过）；在站点首次创建 WebView2、`Navigate` 之前通过 `AddScriptToExecuteOnDocumentCreated` 注入，等价 `@run-at document-start`，脚本外层带 top-frame 守卫、`location.href` 精确正则校验、局部 `GM_info` 与 `try/catch`，OAuth 登录弹窗不注入；不新增任何 Cargo 依赖。
+- **修复裸域名站点漏注入**：站点配置写为 `https://gemini.google.com`（无路径）时，`@match https://gemini.google.com/*` 也会命中并注入（Rust 侧做同源粗筛，精确路径仍由 JS 守卫把关）；注入前补 `UserScript: 注入 …` 日志，并增加 `document.documentElement` 就绪守卫，避免 `document-start` 时机过早导致脚本本体写 `:root` 变量时抛错。
+- **内置示例脚本**：仓库存放 `scripts/gemini-web-enhancer.user.js`（Gemini 网页增强助手 v1.1.0），README 新增「用户脚本（WebView2）」章节说明目录、优先级与生效方式。
+
 ## v1.4.1
 - **修复 OAuth 弹窗生命周期**：`NewWindowRequested` 自建弹窗在 `SetNewWindow` 成功后补 `SetHandled(true)`，显式声明由宿主弹窗承载新窗口；注册 `WindowCloseRequested`，页面 `window.close()` 时销毁弹窗，计数与 controller 清理统一留在 `WM_DESTROY` 只做一次；弹窗同样套用主题 / UA / 背景色与 DWM 圆角。
 - **修复 `MaxPreloadSites > 0` 时切换站点白屏**：预加载上限改为按“已加载 + 在建”会话计数（活动站点占名额，但不受已加载会话占满名额的影响）；`PanelHost::set_active` 先释放借用再触发懒加载，`switch_site_webview` 改为先 `set_active` 再 `sync_web_sites`；补充 4 个单元测试。
