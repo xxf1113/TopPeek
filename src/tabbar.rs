@@ -16,12 +16,12 @@ use windows_sys::Win32::Graphics::Gdi::{
     OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
 };
 use windows_sys::Win32::Graphics::GdiPlus::{
-    FillModeAlternate, GdipAddPathArc, GdipClosePathFigure, GdipCreateFromHDC, GdipCreatePath,
-    GdipCreatePen1, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics, GdipDeletePath,
-    GdipDeletePen, GdipDrawArc, GdipDrawEllipse, GdipDrawLine, GdipDrawPath, GdipDrawPolygon,
-    GdipFillPath, GdipFillPolygon, GdipSetPenEndCap, GdipSetPenLineJoin, GdipSetPenStartCap,
-    GdipSetSmoothingMode, GpBrush, GpGraphics, GpPath, GpPen, GpSolidFill, LineCapRound,
-    LineJoinRound, PointF, SmoothingModeAntiAlias, UnitPixel,
+    FillModeAlternate, GdipAddPathArc, GdipAddPathLine2, GdipClosePathFigure, GdipCreateFromHDC,
+    GdipCreatePath, GdipCreatePen1, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics,
+    GdipDeletePath, GdipDeletePen, GdipDrawArc, GdipDrawEllipse, GdipDrawLine, GdipDrawPath,
+    GdipDrawPolygon, GdipFillPath, GdipFillPolygon, GdipSetPenEndCap, GdipSetPenLineJoin,
+    GdipSetPenStartCap, GdipSetSmoothingMode, GpBrush, GpGraphics, GpPath, GpPen, GpSolidFill,
+    LineCapRound, LineJoinRound, PointF, SmoothingModeAntiAlias, UnitPixel,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::{
@@ -1204,24 +1204,47 @@ unsafe fn draw_vector_icon(
             GdipDrawLine(g, pen, cx + half, cy - half, cx - half, cy + half);
         }
         HitTarget::Settings => {
-            // Minimal gear: centred ring plus eight radial teeth, drawn at the
-            // same stroke weight as the other 14x14 DIP toolbar glyphs.
-            let ring = 2.1 * s;
-            GdipDrawEllipse(g, pen, cx - ring, cy - ring, ring * 2.0, ring * 2.0);
-            for tooth in 0..8 {
-                let angle = tooth as f32 * std::f32::consts::PI / 4.0;
-                let (sin, cos) = angle.sin_cos();
-                let inner = 3.1 * s;
-                let outer = 5.3 * s;
-                GdipDrawLine(
-                    g,
-                    pen,
-                    cx + cos * inner,
-                    cy + sin * inner,
-                    cx + cos * outer,
-                    cy + sin * outer,
-                );
+            // 6 齿连续闭合圆角齿轮：交替连接 6 个平顶齿顶（r≈ 5.3 * s，每齿顶约 24°）
+            // 与 6 个齿谷（r≈ 3.85 * s），齿间用余弦过渡；描边用 LineJoinRound 圆角
+            // 连接并闭合路径，再在中心画 r≈ 1.85 * s 的轴孔，线条粗细与其他 14x14 DIP 图标一致。
+            let r_top = 5.3 * s;
+            let r_valley = 3.85 * s;
+            let half_top_deg = 12.0_f32;
+            let valley_start_deg = 18.0_f32;
+            let step_deg = 1.5_f32;
+            let tooth_span_deg = 360.0_f32 / 6.0;
+            let half_span_deg = tooth_span_deg * 0.5;
+            let mut points: Vec<PointF> = Vec::with_capacity(240);
+            let mut angle = 0.0_f32;
+            while angle < 360.0 - step_deg * 0.5 {
+                // 距齿顶中心 12° 内保持齿顶半径，18° 外为齿谷，中间用余弦平滑过渡。
+                let dist_deg = ((angle + half_span_deg) % tooth_span_deg - half_span_deg).abs();
+                let radius = if dist_deg <= half_top_deg {
+                    r_top
+                } else if dist_deg >= valley_start_deg {
+                    r_valley
+                } else {
+                    let t = ((dist_deg - half_top_deg) / (valley_start_deg - half_top_deg))
+                        .clamp(0.0, 1.0);
+                    let eased = 0.5 - 0.5 * (std::f32::consts::PI * t).cos();
+                    r_top + (r_valley - r_top) * eased
+                };
+                let rad = angle.to_radians();
+                points.push(PointF {
+                    X: cx + radius * rad.cos(),
+                    Y: cy + radius * rad.sin(),
+                });
+                angle += step_deg;
             }
+            let mut path: *mut GpPath = null_mut();
+            if GdipCreatePath(FillModeAlternate, &mut path) == 0 && !path.is_null() {
+                GdipAddPathLine2(path, points.as_ptr(), points.len() as i32);
+                GdipClosePathFigure(path);
+                GdipDrawPath(g, pen, path);
+                GdipDeletePath(path);
+            }
+            let hole = 1.85 * s;
+            GdipDrawEllipse(g, pen, cx - hole, cy - hole, hole * 2.0, hole * 2.0);
         }
         HitTarget::Site(_) | HitTarget::ResizeLeft | HitTarget::ResizeRight => {}
     }

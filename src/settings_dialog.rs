@@ -17,32 +17,37 @@ use windows_sys::Win32::Graphics::Dwm::{
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint,
     FillRect, GetStockObject, InvalidateRect, RoundRect, SelectObject, SetBkColor, SetBkMode,
-    SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_LEFT,
-    DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, FF_SWISS, FW_NORMAL, HBRUSH, HDC, HFONT, NULL_PEN,
-    OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, TRANSPARENT,
+    SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH,
+    DT_CENTER, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, FF_SWISS, FW_NORMAL, FW_SEMIBOLD,
+    HBRUSH, HDC, HFONT, NULL_BRUSH, NULL_PEN, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID,
+    TRANSPARENT,
 };
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::UI::Controls::{BST_CHECKED, EM_SETMARGINS, WM_MOUSELEAVE};
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+use windows_sys::Win32::UI::Controls::{
+    BST_CHECKED, DRAWITEMSTRUCT, EM_SETMARGINS, ODS_DISABLED, ODS_FOCUS, ODS_SELECTED,
+    WM_MOUSELEAVE,
+};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, GetKeyState, SetFocus, TrackMouseEvent, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN,
-    TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_LWIN, VK_MENU,
-    VK_RWIN, VK_SHIFT,
+    EnableWindow, GetFocus, GetKeyState, SetFocus, TrackMouseEvent, MOD_ALT, MOD_CONTROL,
+    MOD_SHIFT, MOD_WIN, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_CONTROL, VK_DELETE, VK_ESCAPE,
+    VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT,
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
-    GetParent, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-    IsDialogMessageW, LoadCursorW, PostQuitMessage, RegisterClassExW, SendMessageW,
-    SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage, BM_GETCHECK,
-    BM_SETCHECK, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CBS_DROPDOWNLIST, CB_ADDSTRING,
-    CB_GETCURSEL, CB_SETCURSEL, CREATESTRUCTW, DLGC_WANTALLKEYS, EC_LEFTMARGIN, EC_RIGHTMARGIN,
-    ES_AUTOHSCROLL, ES_NUMBER, GWLP_USERDATA, IDCANCEL, IDC_ARROW, IDOK, MSG, SWP_NOACTIVATE,
-    SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNORMAL, WM_APP, WM_CHAR, WM_CLOSE, WM_COMMAND,
-    WM_CREATE, WM_CTLCOLORBTN, WM_CTLCOLORDLG, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX,
-    WM_CTLCOLORSTATIC, WM_ERASEBKGND, WM_GETDLGCODE, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
-    WM_MOUSEMOVE, WM_PAINT, WM_SETFOCUS, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP,
-    WNDCLASSEXW, WS_CAPTION, WS_CHILD, WS_EX_DLGMODALFRAME, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU,
-    WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+    GetClientRect, GetMessageW, GetParent, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
+    GetWindowTextW, IsDialogMessageW, IsWindowVisible, LoadCursorW, PostQuitMessage,
+    RegisterClassExW, SendMessageW, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
+    TranslateMessage, BM_CLICK, BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_OWNERDRAW,
+    CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CREATESTRUCTW, DLGC_WANTALLKEYS,
+    EC_LEFTMARGIN, EC_RIGHTMARGIN, EN_KILLFOCUS, EN_SETFOCUS, ES_AUTOHSCROLL, ES_NUMBER,
+    GWLP_USERDATA, GWLP_WNDPROC, IDCANCEL, IDC_ARROW, IDOK, MSG, SWP_NOACTIVATE, SWP_NOZORDER,
+    SW_HIDE, SW_SHOW, SW_SHOWNORMAL, WM_APP, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CREATE,
+    WM_CTLCOLORBTN, WM_CTLCOLORDLG, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
+    WM_DRAWITEM, WM_ERASEBKGND, WM_GETDLGCODE, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_MOUSEMOVE,
+    WM_PAINT, WM_SETFOCUS, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSEXW, WNDPROC,
+    WS_CAPTION, WS_CHILD, WS_EX_DLGMODALFRAME, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_TABSTOP,
+    WS_VISIBLE, WS_VSCROLL,
 };
 
 /// 设置窗口返回的完整配置草稿（保存时由 main.rs 写回 config.ini 并热生效）。
@@ -105,6 +110,45 @@ const BOX_CLASS: &str = "TopHoverPanelHotkeyBox";
 const NAV_CLASS: &str = "TopHoverPanelNavItem";
 const WM_APP_SETTINGS_PAGE: u32 = WM_APP + 60;
 
+/// 自绘按钮的角色：主按钮强调色实心，次按钮卡片底色加描边。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ButtonKind {
+    Primary,
+    Secondary,
+}
+
+type SetWindowThemeFn = unsafe extern "system" fn(HWND, *const u16, *const u16) -> i32;
+
+/// 从 uxtheme.dll 动态取 SetWindowTheme；加载失败时静默跳过（深色适配是尽力而为）。
+unsafe fn load_set_window_theme() -> Option<SetWindowThemeFn> {
+    let lib = LoadLibraryW(to_wide("uxtheme.dll").as_ptr());
+    if lib.is_null() {
+        return None;
+    }
+    let proc = GetProcAddress(lib, c"SetWindowTheme".as_ptr() as *const u8)?;
+    Some(std::mem::transmute::<
+        unsafe extern "system" fn() -> isize,
+        SetWindowThemeFn,
+    >(proc))
+}
+
+fn color_channel(color: u32, shift: u32) -> u32 {
+    (color >> shift) & 0xFF
+}
+
+/// 按 t 比例把 a 向 b 混合（COLORREF 的 BBGGRR 三通道）。
+fn blend_color(a: u32, b: u32, t: f32) -> u32 {
+    let t = t.clamp(0.0, 1.0);
+    let mut out = 0u32;
+    for shift in [0u32, 8, 16] {
+        let ca = color_channel(a, shift) as f32;
+        let cb = color_channel(b, shift) as f32;
+        let value = (ca + (cb - ca) * t).round().clamp(0.0, 255.0) as u32;
+        out |= value << shift;
+    }
+    out
+}
+
 struct SettingsState {
     dlg: HWND,
     bg_col: u32,
@@ -122,6 +166,13 @@ struct SettingsState {
     input_brush: HBRUSH,
     font: HFONT,
     small_font: HFONT,
+    title_font: HFONT,
+    title_label: HWND,
+    edits: Vec<(HWND, RECT, usize)>,
+    buttons: Vec<(HWND, ButtonKind)>,
+    button_hover: Option<HWND>,
+    button_procs: Vec<(HWND, isize)>,
+    set_window_theme: Option<SetWindowThemeFn>,
     mon: MonitorInfo,
     geom: PanelGeometry,
     cfg_path: PathBuf,
@@ -279,21 +330,22 @@ unsafe fn mk_edit(
     if numeric {
         style |= ES_NUMBER as u32;
     }
+    // EDIT 本体去掉老式边框并四边内缩 2px，外围由父窗口 WM_PAINT 画 1px 圆角边框。
     let hwnd = CreateWindowExW(
         0,
         to_wide("EDIT").as_ptr(),
         to_wide(text).as_ptr(),
         style,
-        x,
-        y,
-        w,
-        h,
+        x + 2,
+        y + 2,
+        (w - 4).max(1),
+        (h - 4).max(1),
         parent,
         null_mut(),
         hinst,
         null_mut(),
     );
-    let margin = scale(7, dpi);
+    let margin = scale(6, dpi);
     SendMessageW(
         hwnd,
         EM_SETMARGINS,
@@ -360,23 +412,11 @@ unsafe fn mk_check(
     hwnd
 }
 
-unsafe fn mk_button(
-    parent: HWND,
-    text: &str,
-    pos: (i32, i32, i32, i32),
-    id: i32,
-    default: bool,
-) -> HWND {
+unsafe fn mk_button(parent: HWND, text: &str, pos: (i32, i32, i32, i32), id: i32) -> HWND {
     let (x, y, w, h) = pos;
     let hinst = GetModuleHandleW(null_mut());
-    let style = WS_CHILD
-        | WS_VISIBLE
-        | WS_TABSTOP
-        | if default {
-            BS_DEFPUSHBUTTON as u32
-        } else {
-            BS_PUSHBUTTON as u32
-        };
+    // 全部按钮走 BS_OWNERDRAW，由父窗口 WM_DRAWITEM 画圆角现代按钮样式。
+    let style = WS_CHILD | WS_VISIBLE | WS_TABSTOP | (BS_OWNERDRAW as u32);
     CreateWindowExW(
         0,
         to_wide("BUTTON").as_ptr(),
@@ -391,6 +431,16 @@ unsafe fn mk_button(
         hinst,
         null_mut(),
     )
+}
+
+/// 深色主题下给原生控件换主题（尽力而为；加载不到 uxtheme 时静默忽略）。
+unsafe fn theme_control(state: &SettingsState, hwnd: HWND, class: &str) {
+    if let Some(set) = state.set_window_theme {
+        if !hwnd.is_null() {
+            let class = to_wide(class);
+            set(hwnd, class.as_ptr(), null_mut());
+        }
+    }
 }
 
 unsafe fn register_control(
@@ -410,6 +460,86 @@ unsafe fn register_control(
     ctrl
 }
 
+/// 登记一个圆角边框输入框：`pos` 是外框矩形（EDIT 本体已内缩 2px 在里面）。
+unsafe fn register_edit(
+    state: &mut SettingsState,
+    hwnd: HWND,
+    pos: (i32, i32, i32, i32),
+    page: usize,
+) {
+    let (x, y, w, h) = pos;
+    if !hwnd.is_null() {
+        state.edits.push((
+            hwnd,
+            RECT {
+                left: x,
+                top: y,
+                right: x + w,
+                bottom: y + h,
+            },
+            page,
+        ));
+    }
+}
+
+/// 把按钮登记为自绘（注入子类化以跟踪 hover）并记录它的角色。
+unsafe fn register_button(state: &mut SettingsState, hwnd: HWND, kind: ButtonKind) {
+    if hwnd.is_null() {
+        return;
+    }
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, state as *mut SettingsState as isize);
+    let old = SetWindowLongPtrW(
+        hwnd,
+        GWLP_WNDPROC,
+        button_subclass_proc as *const () as isize,
+    );
+    state.button_procs.push((hwnd, old));
+    state.buttons.push((hwnd, kind));
+}
+
+unsafe extern "system" fn button_subclass_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let state_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SettingsState;
+    if state_ptr.is_null() {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+    let state = &mut *state_ptr;
+    match msg {
+        WM_MOUSEMOVE => {
+            if state.button_hover != Some(hwnd) {
+                state.button_hover = Some(hwnd);
+                let mut tme: TRACKMOUSEEVENT = std::mem::zeroed();
+                tme.cbSize = std::mem::size_of::<TRACKMOUSEEVENT>() as u32;
+                tme.dwFlags = TME_LEAVE;
+                tme.hwndTrack = hwnd;
+                TrackMouseEvent(&mut tme);
+                InvalidateRect(hwnd, null_mut(), 0);
+            }
+        }
+        WM_MOUSELEAVE if state.button_hover == Some(hwnd) => {
+            state.button_hover = None;
+            InvalidateRect(hwnd, null_mut(), 0);
+        }
+        _ => {}
+    }
+    let old = state
+        .button_procs
+        .iter()
+        .find(|(h, _)| *h == hwnd)
+        .map(|(_, p)| *p);
+    match old {
+        Some(p) => {
+            let proc = std::mem::transmute::<isize, WNDPROC>(p);
+            CallWindowProcW(proc, hwnd, msg, wparam, lparam)
+        }
+        None => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
 unsafe fn switch_page(state: &mut SettingsState, page: usize) {
     let page = page.min(NAV_TITLES.len() - 1);
     if state.recording {
@@ -419,6 +549,9 @@ unsafe fn switch_page(state: &mut SettingsState, page: usize) {
         set_error(state, "");
     }
     state.page = page;
+    if !state.title_label.is_null() {
+        SetWindowTextW(state.title_label, to_wide(NAV_TITLES[page]).as_ptr());
+    }
     for &(ctrl, ctrl_page) in &state.controls {
         ShowWindow(ctrl, if ctrl_page == page { SW_SHOW } else { SW_HIDE });
     }
@@ -512,6 +645,14 @@ pub fn show_settings_dialog(
 
         let font = create_dialog_font(dpi, 13, FW_NORMAL as i32);
         let small_font = create_dialog_font(dpi, 12, FW_NORMAL as i32);
+        let title_font = create_dialog_font(dpi, 15, FW_SEMIBOLD as i32);
+        let set_window_theme = if dark_mode == 1 {
+            static SET_THEME: std::sync::OnceLock<Option<SetWindowThemeFn>> =
+                std::sync::OnceLock::new();
+            *SET_THEME.get_or_init(|| load_set_window_theme())
+        } else {
+            None
+        };
         let bg_brush = CreateSolidBrush(bg_col);
         let card_brush = CreateSolidBrush(card_col);
         let input_brush = CreateSolidBrush(input_bg_col);
@@ -544,6 +685,13 @@ pub fn show_settings_dialog(
             input_brush,
             font,
             small_font,
+            title_font,
+            title_label: null_mut(),
+            edits: Vec::new(),
+            buttons: Vec::new(),
+            button_hover: None,
+            button_procs: Vec::new(),
+            set_window_theme,
             mon: *mon,
             geom: *geom,
             cfg_path: cfg_path.to_path_buf(),
@@ -589,9 +737,9 @@ pub fn show_settings_dialog(
         });
         let state_ptr = Box::into_raw(state);
 
-        // 先建隐藏窗口，再按客户区精确 620×440 DIP 调整外框并居中锚定。
-        let want_cw = scale(620, dpi);
-        let want_ch = scale(440, dpi);
+        // 先建隐藏窗口，再按客户区精确 640×468 DIP 调整外框并居中锚定。
+        let want_cw = scale(640, dpi);
+        let want_ch = scale(468, dpi);
         let dlg = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_DLGMODALFRAME,
             class_name.as_ptr(),
@@ -609,6 +757,7 @@ pub fn show_settings_dialog(
         if dlg.is_null() {
             DeleteObject(font);
             DeleteObject(small_font);
+            DeleteObject(title_font);
             DeleteObject(bg_brush);
             DeleteObject(card_brush);
             DeleteObject(input_brush);
@@ -697,8 +846,11 @@ pub fn show_settings_dialog(
         let label_h = scale(22, dpi);
         let ctrl_h = scale(26, dpi);
         let btn_h = scale(28, dpi);
-        let y0 = card.top + scale(16, dpi);
+        // 卡片顶部留出页签标题（15 DIP Semibold）与 1px 分割线的位置。
+        let y0 = card.top + scale(58, dpi);
         let row_h = scale(46, dpi);
+        let edit_w = scale(76, dpi);
+        let unit_gap = scale(8, dpi);
 
         let st = &mut *state_ptr;
 
@@ -729,11 +881,26 @@ pub fn show_settings_dialog(
             }
         }
 
+        // 右侧卡片顶部：当前页签标题（标题字体 15 DIP Semibold），切换页签时更新文本。
+        let title_label = mk_static(
+            dlg,
+            NAV_TITLES[0],
+            content_x,
+            card.top + scale(14, dpi),
+            content_w,
+            scale(26, dpi),
+        );
+        if !title_label.is_null() {
+            apply_font(title_label, st.title_font);
+            st.title_label = title_label;
+        }
+
         // ---------- 分页 1：外观与布局 ----------
         let p1 = 0usize;
         let theme_combo = mk_combo(dlg, field_x, y0, scale(180, dpi), &["浅色", "深色"], dpi);
         combo_select(theme_combo, if cfg.theme == Theme::Dark { 1 } else { 0 });
         register_control(st, theme_combo, p1, false, false);
+        theme_control(st, theme_combo, "DarkMode_CFD");
         st.theme_combo = theme_combo;
 
         let mut width_items: Vec<Dimension> = Vec::new();
@@ -774,22 +941,29 @@ pub fn show_settings_dialog(
         );
         combo_select(width_combo, width_sel.unwrap_or(0));
         register_control(st, width_combo, p1, false, false);
+        theme_control(st, width_combo, "DarkMode_CFD");
         st.width_combo = width_combo;
         st.width_items = width_items;
 
         let height_edit = mk_edit(
             dlg,
             &orig_height_pct.to_string(),
-            (field_x, y0 + row_h * 2, scale(90, dpi), ctrl_h),
+            (field_x, y0 + row_h * 2, edit_w, ctrl_h),
             true,
             dpi,
+        );
+        register_edit(
+            st,
+            height_edit,
+            (field_x, y0 + row_h * 2, edit_w, ctrl_h),
+            p1,
         );
         register_control(st, height_edit, p1, false, false);
         st.height_edit = height_edit;
         let pct_sign = mk_static(
             dlg,
             "%",
-            field_x + scale(96, dpi),
+            field_x + edit_w + unit_gap,
             y0 + row_h * 2 + scale(3, dpi),
             scale(24, dpi),
             label_h,
@@ -820,24 +994,31 @@ pub fn show_settings_dialog(
         );
         combo_select(pos_combo, pos_sel.unwrap_or(0));
         register_control(st, pos_combo, p1, false, false);
+        theme_control(st, pos_combo, "DarkMode_CFD");
         st.pos_combo = pos_combo;
         st.pos_items = pos_items;
 
         let tabbar_edit = mk_edit(
             dlg,
             &cfg.tab_bar_height_dip.to_string(),
-            (field_x, y0 + row_h * 4, scale(90, dpi), ctrl_h),
+            (field_x, y0 + row_h * 4, edit_w, ctrl_h),
             true,
             dpi,
+        );
+        register_edit(
+            st,
+            tabbar_edit,
+            (field_x, y0 + row_h * 4, edit_w, ctrl_h),
+            p1,
         );
         register_control(st, tabbar_edit, p1, false, false);
         st.tabbar_edit = tabbar_edit;
         let tabbar_hint = mk_static(
             dlg,
             "0 = 隐藏顶栏",
-            field_x,
-            y0 + row_h * 4 + scale(30, dpi),
-            field_w,
+            field_x + edit_w + unit_gap,
+            y0 + row_h * 4 + scale(3, dpi),
+            field_w - edit_w - unit_gap,
             label_h,
         );
         register_control(st, tabbar_hint, p1, true, true);
@@ -885,25 +1066,37 @@ pub fn show_settings_dialog(
                 ctrl_h,
             ),
             ID_EDIT_HOTZONE,
-            false,
         );
         register_control(st, zone_btn, p2, false, false);
+        register_button(st, zone_btn, ButtonKind::Secondary);
 
         let show_delay_edit = mk_edit(
             dlg,
             &cfg.show_delay_ms.to_string(),
-            (field_x, y0 + row_h, scale(90, dpi), ctrl_h),
+            (field_x, y0 + row_h, edit_w, ctrl_h),
             true,
             dpi,
+        );
+        register_edit(
+            st,
+            show_delay_edit,
+            (field_x, y0 + row_h, edit_w, ctrl_h),
+            p2,
         );
         register_control(st, show_delay_edit, p2, false, false);
         st.show_delay_edit = show_delay_edit;
         let hide_delay_edit = mk_edit(
             dlg,
             &cfg.hide_delay_ms.to_string(),
-            (field_x, y0 + row_h * 2, scale(90, dpi), ctrl_h),
+            (field_x, y0 + row_h * 2, edit_w, ctrl_h),
             true,
             dpi,
+        );
+        register_edit(
+            st,
+            hide_delay_edit,
+            (field_x, y0 + row_h * 2, edit_w, ctrl_h),
+            p2,
         );
         register_control(st, hide_delay_edit, p2, false, false);
         st.hide_delay_edit = hide_delay_edit;
@@ -925,23 +1118,30 @@ pub fn show_settings_dialog(
             },
         );
         register_control(st, anim_combo, p2, false, false);
+        theme_control(st, anim_combo, "DarkMode_CFD");
         st.anim_style_combo = anim_combo;
 
         let anim_duration_edit = mk_edit(
             dlg,
             &cfg.anim_duration_ms.to_string(),
-            (field_x, y0 + row_h * 4, scale(90, dpi), ctrl_h),
+            (field_x, y0 + row_h * 4, edit_w, ctrl_h),
             true,
             dpi,
+        );
+        register_edit(
+            st,
+            anim_duration_edit,
+            (field_x, y0 + row_h * 4, edit_w, ctrl_h),
+            p2,
         );
         register_control(st, anim_duration_edit, p2, false, false);
         st.anim_duration_edit = anim_duration_edit;
         let anim_hint = mk_static(
             dlg,
             "0 = 无动画",
-            field_x,
-            y0 + row_h * 4 + scale(30, dpi),
-            field_w,
+            field_x + edit_w + unit_gap,
+            y0 + row_h * 4 + scale(3, dpi),
+            field_w - edit_w - unit_gap,
             label_h,
         );
         register_control(st, anim_hint, p2, true, true);
@@ -1013,9 +1213,9 @@ pub fn show_settings_dialog(
                 btn_h,
             ),
             ID_RESTORE_DEFAULT,
-            false,
         );
         register_control(st, restore_btn, p3, false, false);
+        register_button(st, restore_btn, ButtonKind::Secondary);
         let clear_btn = mk_button(
             dlg,
             "清除",
@@ -1026,9 +1226,9 @@ pub fn show_settings_dialog(
                 btn_h,
             ),
             ID_CLEAR_HOTKEY,
-            false,
         );
         register_control(st, clear_btn, p3, false, false);
+        register_button(st, clear_btn, ButtonKind::Secondary);
         let hk_hint = mk_static(
             dlg,
             "支持 Ctrl / Alt / Shift / Win，单独 F1–F12 也可。",
@@ -1061,6 +1261,7 @@ pub fn show_settings_dialog(
                 *checked,
             );
             register_control(st, cb, p3, false, false);
+            theme_control(st, cb, "DarkMode_Explorer");
             cb_hwnds[i] = cb;
         }
         st.pause_cb = cb_hwnds[0];
@@ -1073,18 +1274,19 @@ pub fn show_settings_dialog(
         let max_preload_edit = mk_edit(
             dlg,
             &cfg.max_preload_sites.to_string(),
-            (field_x, y0, scale(90, dpi), ctrl_h),
+            (field_x, y0, edit_w, ctrl_h),
             true,
             dpi,
         );
+        register_edit(st, max_preload_edit, (field_x, y0, edit_w, ctrl_h), p4);
         register_control(st, max_preload_edit, p4, false, false);
         st.max_preload_edit = max_preload_edit;
         let preload_hint = mk_static(
             dlg,
             "0 = 不限",
-            field_x + scale(100, dpi),
+            field_x + edit_w + unit_gap,
             y0 + scale(3, dpi),
-            scale(120, dpi),
+            field_w - edit_w - unit_gap,
             label_h,
         );
         register_control(st, preload_hint, p4, true, true);
@@ -1106,6 +1308,7 @@ pub fn show_settings_dialog(
             },
         );
         register_control(st, host_combo, p4, false, false);
+        theme_control(st, host_combo, "DarkMode_CFD");
         st.host_combo = host_combo;
         let host_hint = mk_static(
             dlg,
@@ -1127,6 +1330,7 @@ pub fn show_settings_dialog(
             cfg.portable,
         );
         register_control(st, portable_cb, p4, false, false);
+        theme_control(st, portable_cb, "DarkMode_Explorer");
         st.portable_cb = portable_cb;
 
         let udd_label = mk_static(
@@ -1146,6 +1350,12 @@ pub fn show_settings_dialog(
             dpi,
         );
         register_control(st, user_data_dir_edit, p4, false, false);
+        register_edit(
+            st,
+            user_data_dir_edit,
+            (field_x, y0 + row_h * 3, field_w, ctrl_h),
+            p4,
+        );
         st.user_data_dir_edit = user_data_dir_edit;
         let udd_hint = mk_static(
             dlg,
@@ -1188,9 +1398,9 @@ pub fn show_settings_dialog(
             "取消",
             (cw - margin - btn_w, btn_y, btn_w, bar_btn_h),
             IDCANCEL,
-            false,
         );
         apply_font(cancel_btn, st.font);
+        register_button(st, cancel_btn, ButtonKind::Secondary);
         let ok_btn = mk_button(
             dlg,
             "保存",
@@ -1201,17 +1411,17 @@ pub fn show_settings_dialog(
                 bar_btn_h,
             ),
             IDOK,
-            true,
         );
         apply_font(ok_btn, st.font);
+        register_button(st, ok_btn, ButtonKind::Primary);
         let open_cfg_btn = mk_button(
             dlg,
             "打开 config.ini",
             (nav_w + scale(16, dpi), btn_y, scale(128, dpi), bar_btn_h),
             ID_OPEN_CONFIG_FILE,
-            false,
         );
         apply_font(open_cfg_btn, st.font);
+        register_button(st, open_cfg_btn, ButtonKind::Secondary);
         // 底部按钮始终可见（不随分页隐藏），不放进 controls。
 
         switch_page(st, 0);
@@ -1233,13 +1443,22 @@ pub fn show_settings_dialog(
                 // While recording, route keyboard messages straight to the
                 // capture box. IsDialogMessageW would otherwise treat Alt
                 // combinations as menu input and swallow WM_SYSKEYDOWN.
-                let recording = (*state_ptr).recording;
+                let state = &*state_ptr;
+                let recording = state.recording;
+                let enter = !recording
+                    && msg.message == WM_KEYDOWN
+                    && msg.wParam as u32 == VK_RETURN as u32;
                 let key_message = matches!(
                     msg.message,
                     WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP | WM_SYSCHAR | WM_CHAR
                 );
-                if recording && key_message && GetFocus() == (*state_ptr).hotkey_box {
-                    SendMessageW((*state_ptr).hotkey_box, msg.message, msg.wParam, msg.lParam);
+                if recording && key_message && GetFocus() == state.hotkey_box {
+                    SendMessageW(state.hotkey_box, msg.message, msg.wParam, msg.lParam);
+                } else if enter && state.buttons.iter().any(|&(h, _)| h == msg.hwnd) {
+                    // BS_OWNERDRAW 不提供默认按钮行为，回车应激活当前按钮而非一律保存。
+                    SendMessageW(msg.hwnd, BM_CLICK, 0, 0);
+                } else if enter && state.edits.iter().any(|&(h, _, _)| h == msg.hwnd) {
+                    SendMessageW(dlg, WM_COMMAND, IDOK as usize, 0);
                 } else if IsDialogMessageW(dlg, &msg) == 0 {
                     TranslateMessage(&msg);
                     DispatchMessageW(&msg);
@@ -1254,6 +1473,7 @@ pub fn show_settings_dialog(
         DestroyWindow(dlg);
         DeleteObject(font);
         DeleteObject(small_font);
+        DeleteObject(title_font);
         DeleteObject(bg_brush);
         DeleteObject(card_brush);
         DeleteObject(input_brush);
@@ -1602,6 +1822,120 @@ unsafe fn collect_result(state: &SettingsState, cfg: &Config) -> SettingsDialogR
     }
 }
 
+/// 自绘按钮：主按钮强调色实心 + 白色文字，次按钮卡片底色 + 1px 描边；
+/// 均带 hover / pressed / disabled 反馈，圆角 6 DIP。
+unsafe fn paint_owner_button(state: &SettingsState, dis: &DRAWITEMSTRUCT) {
+    let hdc = dis.hDC;
+    let rc = dis.rcItem;
+    let pressed = (dis.itemState & ODS_SELECTED) != 0;
+    let disabled = (dis.itemState & ODS_DISABLED) != 0;
+    let focused = (dis.itemState & ODS_FOCUS) != 0;
+    let hovered = state.button_hover == Some(dis.hwndItem);
+    let kind = state
+        .buttons
+        .iter()
+        .find(|(h, _)| *h == dis.hwndItem)
+        .map(|(_, k)| *k)
+        .unwrap_or(ButtonKind::Secondary);
+    let white = rgb(255, 255, 255);
+    let (bg, fg, border) = match kind {
+        ButtonKind::Primary => {
+            let base = if disabled {
+                blend_color(state.accent_col, state.card_col, 0.55)
+            } else if pressed {
+                blend_color(state.accent_col, rgb(0, 0, 0), 0.18)
+            } else if hovered {
+                blend_color(state.accent_col, white, 0.14)
+            } else {
+                state.accent_col
+            };
+            (base, white, blend_color(base, white, 0.28))
+        }
+        ButtonKind::Secondary => {
+            if disabled {
+                (
+                    blend_color(state.card_col, state.bg_col, 0.5),
+                    state.muted_col,
+                    state.border_col,
+                )
+            } else if pressed {
+                (state.sel_col, state.text_col, state.accent_col)
+            } else if hovered {
+                (state.hover_col, state.text_col, state.border_col)
+            } else {
+                (state.card_col, state.text_col, state.border_col)
+            }
+        }
+    };
+
+    let radius = scale(12, state.dpi);
+    let fill = CreateSolidBrush(bg);
+    let old_pen = SelectObject(hdc, GetStockObject(NULL_PEN));
+    let old_brush = SelectObject(hdc, fill);
+    RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, radius, radius);
+    SelectObject(hdc, old_brush);
+    SelectObject(hdc, old_pen);
+    DeleteObject(fill);
+
+    let border_col = if focused && kind == ButtonKind::Secondary {
+        state.accent_col
+    } else {
+        border
+    };
+    let pen = CreatePen(PS_SOLID, 1, border_col);
+    let old_pen = SelectObject(hdc, pen);
+    let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+    RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, radius, radius);
+    SelectObject(hdc, old_brush);
+    SelectObject(hdc, old_pen);
+    DeleteObject(pen);
+
+    let text = get_text(dis.hwndItem);
+    let old_mode = SetBkMode(hdc, TRANSPARENT as i32);
+    let old_font = SelectObject(hdc, state.font);
+    let old_color = SetTextColor(hdc, fg);
+    let mut wide = to_wide(&text);
+    let mut text_rect = RECT {
+        left: rc.left + scale(6, state.dpi),
+        top: rc.top,
+        right: rc.right - scale(6, state.dpi),
+        bottom: rc.bottom,
+    };
+    DrawTextW(
+        hdc,
+        wide.as_mut_ptr(),
+        -1,
+        &mut text_rect,
+        DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+    );
+    SetTextColor(hdc, old_color);
+    SelectObject(hdc, old_font);
+    SetBkMode(hdc, old_mode);
+}
+
+/// 「可视化调节...」：先拷出 mon / geom / hot_zone 并结束对 state 的 &mut 借用，
+/// 禁用设置窗口后调用热区编辑器（它有自己的嵌套消息循环）；返回后重新从 state_ptr
+/// 取可变引用更新草稿与摘要文本，彻底避免嵌套循环中的重入别名。
+unsafe fn handle_edit_hotzone(hwnd: HWND, state_ptr: *mut SettingsState) {
+    let (mon, geom, cur) = {
+        let state = &mut *state_ptr;
+        end_recording(state);
+        (state.mon, state.geom, state.hot_zone)
+    };
+    EnableWindow(hwnd, 0);
+    let edited = hotzone_editor::show_hotzone_editor(&mon, &geom, cur.0, cur.1, cur.2);
+    EnableWindow(hwnd, 1);
+    if let Some(res) = edited {
+        let (s, e, px) = normalize_hot_zone(res.start_pct, res.end_pct, res.hot_zone_px);
+        let state = &mut *state_ptr;
+        state.hot_zone = (s, e, px);
+        let text = hot_zone_summary_text(s, e, px);
+        SetWindowTextW(state.hotzone_summary, to_wide(&text).as_ptr());
+        InvalidateRect(state.hotzone_summary, null_mut(), 1);
+    }
+    force_foreground_window(hwnd);
+}
+
 unsafe extern "system" fn settings_dialog_proc(
     hwnd: HWND,
     msg: u32,
@@ -1617,6 +1951,11 @@ unsafe extern "system" fn settings_dialog_proc(
     let state_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SettingsState;
     if state_ptr.is_null() {
         return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+    // 「可视化调节...」会弹嵌套模态循环：在创建 &mut SettingsState 之前就分流出去。
+    if msg == WM_COMMAND && (wparam & 0xFFFF) as i32 == ID_EDIT_HOTZONE {
+        handle_edit_hotzone(hwnd, state_ptr);
+        return 0;
     }
     let state = &mut *state_ptr;
 
@@ -1653,6 +1992,70 @@ unsafe extern "system" fn settings_dialog_proc(
             SelectObject(hdc, old_brush);
             SelectObject(hdc, old_pen);
             DeleteObject(pen);
+
+            // 页签标题下方 1px 淡色分割线 + 各行表单间的极淡分隔线。
+            let content_left = state.card.left + scale(18, state.dpi);
+            let content_right = state.card.right - scale(18, state.dpi);
+            let line_col = blend_color(state.border_col, state.card_col, 0.55);
+            let line_brush = CreateSolidBrush(line_col);
+            let title_line_y = state.card.top + scale(44, state.dpi);
+            let title_line = RECT {
+                left: content_left,
+                top: title_line_y,
+                right: content_right,
+                bottom: title_line_y + 1,
+            };
+            FillRect(hdc, &title_line, line_brush);
+            let sep_rows: &[i32] = match state.page {
+                0 | 1 => &[1, 2, 3, 4],
+                3 => &[1, 2],
+                _ => &[],
+            };
+            let content_y0 = state.card.top + scale(58, state.dpi);
+            let row_h = scale(46, state.dpi);
+            for &row in sep_rows {
+                let y = content_y0 + row_h * row - scale(8, state.dpi);
+                let sep = RECT {
+                    left: content_left,
+                    top: y,
+                    right: content_right,
+                    bottom: y + 1,
+                };
+                FillRect(hdc, &sep, line_brush);
+            }
+            DeleteObject(line_brush);
+
+            // 当前页可见 EDIT 的 1px 圆角边框（圆角 6 DIP）：默认 border_col，聚焦时 accent_col。
+            let edit_radius = scale(12, state.dpi);
+            for &(edit_hwnd, ref outer, page) in &state.edits {
+                if page != state.page || IsWindowVisible(edit_hwnd) == 0 {
+                    continue;
+                }
+                let focused = GetFocus() == edit_hwnd;
+                let edit_pen = CreatePen(
+                    PS_SOLID,
+                    1,
+                    if focused {
+                        state.accent_col
+                    } else {
+                        state.border_col
+                    },
+                );
+                let old_edit_pen = SelectObject(hdc, edit_pen);
+                let old_edit_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+                RoundRect(
+                    hdc,
+                    outer.left,
+                    outer.top,
+                    outer.right,
+                    outer.bottom,
+                    edit_radius,
+                    edit_radius,
+                );
+                SelectObject(hdc, old_edit_brush);
+                SelectObject(hdc, old_edit_pen);
+                DeleteObject(edit_pen);
+            }
             EndPaint(hwnd, &ps);
             0
         }
@@ -1705,13 +2108,25 @@ unsafe extern "system" fn settings_dialog_proc(
                 state.bg_brush as LRESULT
             }
         }
+        WM_DRAWITEM => {
+            let dis = &*(lparam as *const DRAWITEMSTRUCT);
+            paint_owner_button(state, dis);
+            1
+        }
         WM_COMMAND => {
             let id = (wparam & 0xFFFF) as i32;
+            let notify = ((wparam >> 16) & 0xFFFF) as u32;
+            if notify == EN_SETFOCUS || notify == EN_KILLFOCUS {
+                // 输入框聚焦 / 失焦：重绘圆角边框的强调色高亮。
+                InvalidateRect(hwnd, null_mut(), 0);
+                return 0;
+            }
             if id == IDOK {
                 if let Some(hk) = &state.hotkey_draft {
                     if !(state.validate)(hk) {
-                        set_error(state, "该热键已被其他程序占用，请更换组合");
+                        // 先切回热键页再写错误，否则提示会被切页时的 set_error("") 清掉。
                         switch_page(state, 2);
+                        set_error(state, "该热键已被其他程序占用，请更换组合");
                         SetFocus(state.hotkey_box);
                         return 0;
                     }
@@ -1737,26 +2152,6 @@ unsafe extern "system" fn settings_dialog_proc(
                     null_mut(),
                     SW_SHOWNORMAL,
                 );
-                return 0;
-            }
-            if id == ID_EDIT_HOTZONE {
-                end_recording(state);
-                let cur = state.hot_zone;
-                if let Some(res) = hotzone_editor::show_hotzone_editor(
-                    &state.mon,
-                    &state.geom,
-                    cur.0,
-                    cur.1,
-                    cur.2,
-                ) {
-                    let (s, e, px) =
-                        normalize_hot_zone(res.start_pct, res.end_pct, res.hot_zone_px);
-                    state.hot_zone = (s, e, px);
-                    let text = hot_zone_summary_text(s, e, px);
-                    SetWindowTextW(state.hotzone_summary, to_wide(&text).as_ptr());
-                    InvalidateRect(state.hotzone_summary, null_mut(), 1);
-                }
-                force_foreground_window(state.dlg);
                 return 0;
             }
             if id == ID_RESTORE_DEFAULT {
@@ -1786,7 +2181,7 @@ unsafe extern "system" fn settings_dialog_proc(
 
 unsafe fn create_dialog_font(dpi: u32, size_dip: i32, weight: i32) -> HFONT {
     let height = -scale(size_dip, dpi);
-    let face = to_wide("Segoe UI");
+    let face = to_wide("Microsoft YaHei UI");
     CreateFontW(
         height,
         0,

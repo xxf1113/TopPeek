@@ -1,6 +1,8 @@
 //! Attaches the application resources to the executable: the icon
-//! (`assets/app.ico`) and a `VERSIONINFO` block so Explorer, Task Manager and
-//! the file properties all show the program as "TopPeek".
+//! (`assets/app.ico`), a `VERSIONINFO` block and an application manifest
+//! (`RT_MANIFEST`) that turns on ComCtl32 v6 (modern Win11 control visuals) plus
+//! `PerMonitorV2` DPI awareness, so Explorer, Task Manager and the file
+//! properties all show the program as "TopPeek".
 //!
 //! rustc cannot attach PE resources on its own and the project keeps a
 //! dependency-free build, so this script converts them itself:
@@ -21,6 +23,7 @@ use std::path::PathBuf;
 const RT_ICON: u16 = 3;
 const RT_GROUP_ICON: u16 = 14;
 const RT_VERSION: u16 = 16;
+const RT_MANIFEST: u16 = 24;
 const LANG_EN_US: u16 = 0x0409;
 
 struct Frame {
@@ -51,6 +54,7 @@ fn main() {
     resources.push((RT_GROUP_ICON, 1, group_icon(&frames)));
     let version = env::var("CARGO_PKG_VERSION").unwrap_or_default();
     resources.push((RT_VERSION, 1, version_info(&version)));
+    resources.push((RT_MANIFEST, 1, manifest_xml(&version).into_bytes()));
     resources.sort_by_key(|(type_id, id, _)| (*type_id, *id));
 
     let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
@@ -65,6 +69,34 @@ fn main() {
     let path = dir.join(name);
     fs::write(&path, bytes).expect("failed to write the generated resource input");
     println!("cargo:rustc-link-arg={}", path.display());
+}
+
+/// Application manifest: ComCtl32 v6（Win11 现代控件视觉样式）+ `PerMonitorV2` DPI 感知
+/// + Win10/11 兼容性 ID。MSVC（`.res`）与 GNU（`.o`）两条路径都把它当普通资源带上。
+fn manifest_xml(version: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity type="win32" name="TopPeek" version="{version}.0" processorArchitecture="*" />
+  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*" />
+    </dependentAssembly>
+  </dependency>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
+      <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
+    </windowsSettings>
+  </application>
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <supportedOS Id="{{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}}" />
+    </application>
+  </compatibility>
+</assembly>
+"#
+    )
 }
 
 fn parse_ico(ico: &[u8]) -> Option<Vec<Frame>> {
@@ -263,6 +295,7 @@ fn build_res(resources: &[Resource]) -> Vec<u8> {
             RT_ICON => 0x1010,       // MOVEABLE | DISCARDABLE
             RT_GROUP_ICON => 0x1030, // MOVEABLE | PURE | DISCARDABLE
             RT_VERSION => 0x0030,    // MOVEABLE | PURE
+            RT_MANIFEST => 0x0030,   // MOVEABLE | PURE
             _ => 0x1030,
         };
         let header_size: u32 = 4 + 4 + 4 + 4 + 4 + 2 + 2 + 4 + 4;
