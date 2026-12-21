@@ -219,7 +219,7 @@ fn site_initial(site: &SiteEntry) -> char {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SiteIcon {
+pub(crate) enum SiteIcon {
     Muse,
     Gemini,
     ChatGpt,
@@ -248,7 +248,7 @@ fn host_has_label(host: &str, label: &str) -> bool {
     host.split('.').any(|part| part == label)
 }
 
-fn site_icon(site: &SiteEntry) -> SiteIcon {
+pub(crate) fn site_icon(site: &SiteEntry) -> SiteIcon {
     let name = site.name.trim().to_ascii_lowercase();
     let host = site_host(&site.url);
     if name.contains("telegram") || host_has_label(&host, "telegram") || host == "t.me" {
@@ -703,7 +703,7 @@ unsafe fn paint_switcher_into_dc(dc: HDC, width: i32, height: i32, state: &Switc
     DeleteObject(number_font);
 }
 
-unsafe fn draw_site_icon(graphics: *mut GpGraphics, badge: &RECT, icon: SiteIcon) {
+pub(crate) unsafe fn draw_site_icon(graphics: *mut GpGraphics, badge: &RECT, icon: SiteIcon) {
     let Some(bytes) = site_icon_bytes(icon) else {
         return;
     };

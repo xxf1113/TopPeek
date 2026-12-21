@@ -1,6 +1,7 @@
 use crate::animator::SiteSnapshot;
 use crate::config::{SiteEntry, Theme};
 use crate::monitor::PanelGeometry;
+use crate::tab_switcher::{draw_site_icon, site_icon, SiteIcon};
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
@@ -11,9 +12,9 @@ use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
     CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC, InvalidateRect,
     LineTo, MoveToEx, ReleaseDC, SelectObject, SetBkMode, SetTextColor, UpdateWindow,
-    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER,
-    DT_END_ELLIPSIS, DT_SINGLELINE, DT_VCENTER, FF_SWISS, FW_NORMAL, FW_SEMIBOLD, HDC, HFONT,
-    OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
+    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CALCRECT, DT_CENTER,
+    DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, FF_SWISS, FW_NORMAL, FW_SEMIBOLD, HDC,
+    HFONT, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
 };
 use windows_sys::Win32::Graphics::GdiPlus::{
     FillModeAlternate, GdipAddPathArc, GdipClosePathFigure, GdipCreateFromHDC, GdipCreatePath,
@@ -155,7 +156,7 @@ enum HitTarget {
 #[derive(Clone)]
 struct ButtonRect {
     rect: RECT,
-    label: String,
+    icon: Option<SiteIcon>,
     target: HitTarget,
 }
 
@@ -650,6 +651,9 @@ fn scale(px: i32, dpi: u32) -> i32 {
     ((px as f64) * (dpi as f64 / 96.0)).round() as i32
 }
 
+const TAB_ICON_DIP: i32 = 16;
+const TAB_ICON_GAP_DIP: i32 = 4;
+
 fn estimate_tab_ideal_width(name: &str, dpi: u32) -> i32 {
     let mut text_dip = 0i32;
     for ch in name.chars() {
@@ -697,7 +701,7 @@ fn recompute_layout(state: &mut TabBarState) {
                 right: *edge,
                 bottom: btn_bottom,
             },
-            label: String::new(),
+            icon: None,
             target,
         });
         *edge = left;
@@ -735,23 +739,29 @@ fn recompute_layout(state: &mut TabBarState) {
     let avail_inner = (max_seg_right - margin - seg_pad * 2).max(48);
 
     if site_count > 0 {
-        let ideal_widths: Vec<i32> = state
+        let tabs: Vec<_> = state
             .sites
             .iter()
-            .map(|s| estimate_tab_ideal_width(&s.name, dpi))
+            .map(|site| {
+                let width = estimate_tab_ideal_width(&site.name, dpi);
+                match site_icon(site) {
+                    SiteIcon::Initial => (width, None),
+                    icon => (width + scale(TAB_ICON_DIP, dpi), Some(icon)),
+                }
+            })
             .collect();
         let total_gaps = tab_gap * ((site_count as i32) - 1).max(0);
-        let ideal_sum: i32 = ideal_widths.iter().sum::<i32>() + total_gaps;
+        let ideal_sum = tabs.iter().map(|(width, _)| width).sum::<i32>() + total_gaps;
 
         let mut tab_x = margin + seg_pad;
         let max_even_tab = ((avail_inner - total_gaps) / (site_count as i32)).max(scale(38, dpi));
         let need_shrink = ideal_sum > avail_inner;
 
-        for (idx, site) in state.sites.iter().enumerate() {
+        for (idx, (ideal, icon)) in tabs.into_iter().enumerate() {
             let tab_w = if need_shrink {
-                ideal_widths[idx].min(max_even_tab)
+                ideal.min(max_even_tab)
             } else {
-                ideal_widths[idx]
+                ideal
             };
             if tab_x + tab_w > max_seg_right - seg_pad && idx > 0 {
                 break;
@@ -764,7 +774,7 @@ fn recompute_layout(state: &mut TabBarState) {
                     right: tab_x + clamped_w,
                     bottom: tab_bottom,
                 },
-                label: site.name.clone(),
+                icon,
                 target: HitTarget::Site(idx),
             });
             tab_x += clamped_w + tab_gap;
@@ -1387,6 +1397,7 @@ unsafe fn paint_tabbar_into_dc(mem_dc: HDC, w: i32, h: i32, state: &TabBarState)
     let font = create_tab_font(state.dpi, false);
     let font_bold = create_tab_font(state.dpi, true);
     SetBkMode(mem_dc, TRANSPARENT as i32);
+    let mut badges = Vec::with_capacity(state.sites.len());
 
     for btn in &state.buttons {
         if let HitTarget::Site(idx) = btn.target {
@@ -1407,20 +1418,74 @@ unsafe fn paint_tabbar_into_dc(mem_dc: HDC, w: i32, h: i32, state: &TabBarState)
                 right: btn.rect.right - scale(4, state.dpi),
                 bottom: btn.rect.bottom,
             };
-            let mut wide = to_wide(&btn.label);
-            DrawTextW(
-                mem_dc,
-                wide.as_mut_ptr(),
-                -1,
-                &mut text_rect,
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-            );
+            let mut wide = to_wide(&state.sites[idx].name);
+            let flags = DT_SINGLELINE | DT_NOPREFIX;
+            if let Some(icon) = btn.icon {
+                let size = scale(TAB_ICON_DIP, state.dpi).min(btn.rect.bottom - btn.rect.top - 2);
+                let gap = scale(TAB_ICON_GAP_DIP, state.dpi);
+                let available = text_rect.right - text_rect.left - size - gap;
+                // 以当前字重实测宽度，使图文整体居中；窄到只够省略号时单独显示图标。
+                let text_w = if available >= scale(24, state.dpi) {
+                    let mut measure = text_rect;
+                    DrawTextW(
+                        mem_dc,
+                        wide.as_mut_ptr(),
+                        -1,
+                        &mut measure,
+                        flags | DT_CALCRECT,
+                    );
+                    (measure.right - measure.left).min(available)
+                } else {
+                    0
+                };
+                let label_w = if text_w > 0 { gap + text_w } else { 0 };
+                let left = (btn.rect.left + btn.rect.right - size - label_w) / 2;
+                let top = (btn.rect.top + btn.rect.bottom - size) / 2;
+                badges.push((
+                    icon,
+                    RECT {
+                        left,
+                        top,
+                        right: left + size,
+                        bottom: top + size,
+                    },
+                ));
+                text_rect.left = left + size + gap;
+                text_rect.right = text_rect.left + text_w;
+            }
+            if text_rect.right > text_rect.left {
+                DrawTextW(
+                    mem_dc,
+                    wide.as_mut_ptr(),
+                    -1,
+                    &mut text_rect,
+                    flags | DT_CENTER | DT_VCENTER | DT_END_ELLIPSIS,
+                );
+            }
             SelectObject(mem_dc, old_font);
         }
     }
 
     DeleteObject(font);
     DeleteObject(font_bold);
+
+    // GDI 的文字测量和绘制结束后，再用 GDI+ 缩放透明图标。
+    if !badges.is_empty() && GdipCreateFromHDC(mem_dc, &mut g) == 0 && !g.is_null() {
+        GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+        for (icon, rect) in badges {
+            if matches!(state.theme, Theme::Dark) && icon == SiteIcon::ChatGpt {
+                gdip_round_rect(
+                    g,
+                    &rect,
+                    scale(4, state.dpi) as f32,
+                    Some(0xFFFF_FFFF),
+                    None,
+                );
+            }
+            draw_site_icon(g, &rect, icon);
+        }
+        GdipDeleteGraphics(g);
+    }
 }
 
 unsafe fn create_tab_font(dpi: u32, bold: bool) -> HFONT {
