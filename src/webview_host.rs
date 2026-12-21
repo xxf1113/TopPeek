@@ -1005,6 +1005,10 @@ fn configure_page(
             .collect()
     };
     for script in &scripts {
+        crate::trace(&format!(
+            "UserScript: 注入 {} → {site_url}",
+            script.file_name
+        ));
         let file = script.file_name.clone();
         let handler = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
             move |hr: windows::core::Result<()>, id: String| -> windows::core::Result<()> {

@@ -22,12 +22,35 @@ pub struct UserScript {
 }
 
 impl UserScript {
-    /// 该脚本是否应在 `url` 上注入（Rust 侧通配符粗筛）。
+    /// 该脚本是否应在 `url` 上注入（Rust 侧粗筛，精确路径由 JS 外层 `location.href` 守卫把关）。
+    ///
+    /// 站点配置常写成裸域名（如 `https://gemini.google.com`），而 `@match` 往往是
+    /// `https://gemini.google.com/*`；这里除直接通配符匹配外，还补一个同源判定和
+    /// 末尾补 `/` 的候选，避免因站点未写路径而漏注入。
     pub fn matches_url(&self, url: &str) -> bool {
-        self.matches
-            .iter()
-            .any(|pattern| wildcard_match(pattern, url))
+        let url = url.trim();
+        let with_slash = format!("{}/", url.trim_end_matches('/'));
+        self.matches.iter().any(|pattern| {
+            wildcard_match(pattern, url)
+                || wildcard_match(pattern, &with_slash)
+                || origin_of(pattern)
+                    .is_some_and(|p| origin_of(url).is_some_and(|u| p.eq_ignore_ascii_case(u)))
+        })
     }
+}
+
+/// 取 `scheme://host` 部分（不含路径）；无法识别时返回 `None`。
+fn origin_of(url: &str) -> Option<&str> {
+    let scheme_end = url.find("://")? + 3;
+    let rest = &url[scheme_end..];
+    let host_end = rest
+        .find('/')
+        .map(|idx| scheme_end + idx)
+        .unwrap_or(url.len());
+    if host_end <= scheme_end {
+        return None;
+    }
+    Some(&url[..host_end])
 }
 
 /// 解析 `.user.js` 元数据并生成包装后的脚本；没有 `@match` / `@include` 时返回 `None`。
@@ -86,7 +109,7 @@ pub fn parse_userscript(file_name: String, raw: &str) -> Option<UserScript> {
         .collect::<Vec<_>>()
         .join(" || ");
 
-    let mut wrapped = String::with_capacity(body.len() + 512);
+    let mut wrapped = String::with_capacity(body.len() + 640);
     wrapped.push_str("(() => {\n");
     wrapped.push_str("  if (window.self !== window.top) return;\n");
     wrapped.push_str("  const __u = String(location.href || '');\n");
@@ -96,11 +119,16 @@ pub fn parse_userscript(file_name: String, raw: &str) -> Option<UserScript> {
         json_string(&name),
         json_string(&version)
     ));
-    wrapped.push_str("  try {\n");
+    wrapped.push_str("  const __tp_run = () => {\n    try {\n");
     wrapped.push_str(body);
-    wrapped.push_str("\n  } catch (e) {\n    console.error('[TopPeek UserScript]', ");
+    wrapped.push_str("\n    } catch (e) {\n      console.error('[TopPeek UserScript]', ");
     wrapped.push_str(&json_string(&file_name));
-    wrapped.push_str(", e);\n  }\n})();\n");
+    wrapped.push_str(", e);\n    }\n  };\n");
+    // WebView2 在文档刚创建时就会执行注入脚本，此时 document.documentElement 可能
+    // 尚未建立；脚本本体依赖它写 :root 变量，因此等 <html> 出现后再执行（时机仍早于解析正文）。
+    wrapped.push_str("  if (document.documentElement) {\n    __tp_run();\n  } else {\n");
+    wrapped.push_str("    const __tp_obs = new MutationObserver(() => {\n      if (document.documentElement) {\n        __tp_obs.disconnect();\n        __tp_run();\n      }\n    });\n");
+    wrapped.push_str("    __tp_obs.observe(document, { childList: true });\n  }\n})();\n");
 
     Some(UserScript {
         file_name,
@@ -249,4 +277,66 @@ fn json_string(value: &str) -> String {
     }
     out.push('"');
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = "\u{feff}// ==UserScript==\r\n// @name         Demo Script\r\n// @version      1.2.3\r\n// @match        https://gemini.google.com/*\r\n// @match        https://example.com/app*\r\n// ==/UserScript==\r\n\r\n(function () { console.log('hi'); })();\r\n";
+
+    #[test]
+    fn parses_metadata_and_wraps_script() {
+        let script = parse_userscript("demo.user.js".to_string(), SAMPLE).expect("should parse");
+        assert_eq!(script.name, "Demo Script");
+        assert_eq!(script.version, "1.2.3");
+        assert_eq!(
+            script.matches,
+            vec!["https://gemini.google.com/*", "https://example.com/app*"]
+        );
+        assert!(script.wrapped_js.contains("window.self !== window.top"));
+        assert!(script
+            .wrapped_js
+            .contains("https:\\/\\/gemini\\.google\\.com\\/.*"));
+        assert!(script.wrapped_js.contains("console.log('hi')"));
+        assert!(script.wrapped_js.contains("name: \"Demo Script\""));
+        assert!(script.wrapped_js.contains("document.documentElement"));
+    }
+
+    #[test]
+    fn include_fallback_and_missing_scope() {
+        let include_only = "// ==UserScript==\n// @name X\n// @include https://a.test/*\n// ==/UserScript==\nbody();\n";
+        let script =
+            parse_userscript("x.user.js".to_string(), include_only).expect("include fallback");
+        assert_eq!(script.matches, vec!["https://a.test/*"]);
+        assert_eq!(script.version, "0.0.0");
+
+        let no_scope = "// ==UserScript==\n// @name X\n// ==/UserScript==\nbody();\n";
+        assert!(parse_userscript("x.user.js".to_string(), no_scope).is_none());
+    }
+
+    #[test]
+    fn bare_origin_site_url_still_matches() {
+        let script = parse_userscript("demo.user.js".to_string(), SAMPLE).expect("should parse");
+        // 站点配置写的是裸域名，@match 带 /* —— 仍需粗筛命中，否则永远不会注入
+        assert!(script.matches_url("https://gemini.google.com"));
+        assert!(script.matches_url("https://gemini.google.com/app/abc"));
+        assert!(script.matches_url("https://example.com/app"));
+        assert!(!script.matches_url("https://accounts.google.com"));
+        assert!(!script.matches_url("https://chatgpt.com/"));
+    }
+
+    #[test]
+    fn wildcard_and_regex_helpers() {
+        assert!(wildcard_match(
+            "https://gemini.google.com/*",
+            "https://GEMINI.google.com/app/x"
+        ));
+        assert!(wildcard_match("*://*.test/*", "https://a.test/"));
+        assert!(!wildcard_match("https://a.test/*", "https://b.test/"));
+        assert_eq!(
+            pattern_to_js_regex("https://gemini.google.com/*"),
+            "/^https:\\/\\/gemini\\.google\\.com\\/.*$/i"
+        );
+    }
 }
