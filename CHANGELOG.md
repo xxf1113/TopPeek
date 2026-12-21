@@ -1,5 +1,14 @@
 # 更新日志 (Changelog)
 
+## v1.4.1
+- **修复 OAuth 弹窗生命周期**：`NewWindowRequested` 自建弹窗在 `SetNewWindow` 成功后补 `SetHandled(true)`，显式声明由宿主弹窗承载新窗口；注册 `WindowCloseRequested`，页面 `window.close()` 时销毁弹窗，计数与 controller 清理统一留在 `WM_DESTROY` 只做一次；弹窗同样套用主题 / UA / 背景色与 DWM 圆角。
+- **修复 `MaxPreloadSites > 0` 时切换站点白屏**：预加载上限改为按“已加载 + 在建”会话计数（活动站点占名额，但不受已加载会话占满名额的影响）；`PanelHost::set_active` 先释放借用再触发懒加载，`switch_site_webview` 改为先 `set_active` 再 `sync_web_sites`；补充 4 个单元测试。
+- **修复加速键双触发与聚焦脚本**：`AcceleratorKeyPressed` 只处理 `KEY_DOWN`，`Tab` / `Esc` 不再一次按键转发两次；自动聚焦脚本过滤不可见 / 只读 / 搜索框，按“页面靠下 + 宽度大 + 提示词命中”打分，并把命中结果写入日志。
+- **恢复 WebView2 面板弹出 / 收起动画**：面板宿主窗口加 `WS_EX_LAYERED`，与旧版 `AnimProxy` 共用同一套 `animation_frame` 曲线——淡入淡出、Pop / Slide 对称微位移与 Reveal 卷帘，支持动画中途反向折返；不再硬闪现或把整窗拖出屏幕顶部。
+- **修复 WebView2 模式下顶栏右键菜单**：弹出菜单 owner 改为 TOPMOST 的面板窗口，不再被网页子 HWND 遮挡；补齐右键菜单“编辑 / 删除网址”的 WebView2 同步逻辑，菜单关闭后恢复面板前台焦点。
+- **设置窗口升级为四页签统一配置中心**：原生 Win32 窗口约 `620×440` DIP（按 DPI 缩放、亮 / 暗双主题），左侧导航（外观与布局 / 触发与动画 / 快捷键与行为 / 高级）+ 右侧圆角卡片 + 底部「打开 config.ini」「保存」「取消」；面板宽高位置、顶栏高度、触发热区、显隐 / 动画延迟与风格、全局热键、行为开关、预加载上限、宿主引擎、便携模式与数据目录全部收拢到设置窗口，保存后写回 INI 并即时热生效（主题、布局、热键、预加载上限；宿主 / 数据目录提示重启后生效）。
+- **其他**：清理 panel 窗口 `GWLP_USERDATA`、移除 `Cargo.toml` 的 UTF-8 BOM；`TabBarHeightDip` 解析上限放宽到 `80` 与设置窗口一致。
+
 ## v1.4.0
 - **嵌入式 WebView2 宿主（PanelHost）**：面板不再托管 Edge `--app` 窗口，改为进程内直接承载 WebView2——独立无边框面板窗口（`WS_POPUP | WS_CLIPCHILDREN`、`WS_EX_TOOLWINDOW`、`DWMWCP_ROUND` 圆角与 `DWMWA_BORDER_COLOR` 边框色）、单一共享 `ICoreWebView2Environment`、每站点一个 `ICoreWebView2Controller`；切换站点只切 `SetIsVisible` + `SetBounds`，默认全站预加载（`[Behavior] MaxPreloadSites`，`0` = 不限），未改动的站点会话不会被销毁。
 - **顶栏改为 PanelHost 子窗口**：顶部控制条的各类按钮、标签与拖动区域改为宿主面板的独立 `WS_CHILD` 子窗口，不再被网页子 HWND 遮盖（旧版单窗口自绘的结构瓶颈）；网页区固定在 `tab_bar_h..vis_h` 并四边内缩 `2px`，避免网页内容顶出 DWM 圆角。
