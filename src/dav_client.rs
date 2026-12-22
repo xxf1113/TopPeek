@@ -331,7 +331,7 @@ impl<'a> Client<'a> {
         let session = unsafe {
             Handle::new(WinHttpOpen(
                 to_wide("TopPeek").as_ptr(),
-                WINHTTP_ACCESS_TYPE_NO_PROXY,
+                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                 null(),
                 null(),
                 0,
@@ -372,23 +372,33 @@ impl<'a> Client<'a> {
                 null(),
                 WINHTTP_FLAG_SECURE | WINHTTP_FLAG_ESCAPE_DISABLE,
             ))?;
-            for (option, value) in [
-                (
-                    WINHTTP_OPTION_DISABLE_FEATURE,
-                    WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES,
-                ),
-                (
-                    WINHTTP_OPTION_AUTOLOGON_POLICY,
-                    WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH,
-                ),
-            ] {
+            let disable_features = if self.account.is_some() {
+                WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES
+            } else {
+                WINHTTP_DISABLE_COOKIES
+            };
+            check(WinHttpSetOption(
+                request.0,
+                WINHTTP_OPTION_DISABLE_FEATURE,
+                (&disable_features as *const u32).cast(),
+                4,
+            ))?;
+            if self.account.is_none() {
+                let policy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
                 check(WinHttpSetOption(
                     request.0,
-                    option,
-                    (&value as *const u32).cast(),
+                    WINHTTP_OPTION_REDIRECT_POLICY,
+                    (&policy as *const u32).cast(),
                     4,
                 ))?;
             }
+            let autologon = WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH;
+            check(WinHttpSetOption(
+                request.0,
+                WINHTTP_OPTION_AUTOLOGON_POLICY,
+                (&autologon as *const u32).cast(),
+                4,
+            ))?;
             if let Some((username, password)) = self.account {
                 check(WinHttpSetCredentials(
                     request.0,
@@ -427,7 +437,7 @@ impl<'a> Client<'a> {
                 return Err(if self.account.is_some() {
                     http_error(code)
                 } else {
-                    format!("依赖下载失败（HTTP {code}，不跟随重定向）。")
+                    format!("依赖下载失败（HTTP {code}）。")
                 });
             }
             let mut buf = [0u8; 16 * 1024];

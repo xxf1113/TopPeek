@@ -1,7 +1,7 @@
 //! 轻量级用户脚本（`scripts/*.user.js`）。
 //!
 //! 解析 `@name` / `@version` / `@match` / `@include` / `@exclude` / `@run-at` / `@require`，
-//! 并把脚本包进「top-frame 守卫 + location.href 精确校验 + 局部 GM_info + try/catch」的
+//! 并把脚本包进「top-frame 守卫 + location.href 精确校验 + 局部 GM_info / GM_* 兼容层 + try/catch」的
 //! 外层立即执行函数，交给 WebView2 的 `AddScriptToExecuteOnDocumentCreated` 在
 //! 文档创建时注入（等价 Tampermonkey 的 `@run-at document-start`）。
 //!
@@ -85,7 +85,7 @@ pub(crate) fn parse_userscript(file_name: String, raw: &str) -> Result<UserScrip
     let mut includes: Vec<String> = Vec::new();
     let mut excludes = Vec::new();
     let mut requires = Vec::new();
-    let mut run_at = "document-start";
+    let mut run_at = "document-start".to_string();
 
     for line in header.lines() {
         let line = line.trim_start();
@@ -103,7 +103,7 @@ pub(crate) fn parse_userscript(file_name: String, raw: &str) -> Result<UserScrip
             "version" if version.is_none() => version = Some(value.to_string()),
             "match" => matches.push(value.to_string()),
             "include" => includes.push(value.to_string()),
-            "run-at" => run_at = value,
+            "run-at" => run_at = value.to_ascii_lowercase(),
             "require" => requires.push(value.to_owned()),
             "exclude" | "exclude-match" => {
                 if value.starts_with('/') && value.ends_with('/') {
@@ -147,19 +147,25 @@ pub(crate) fn parse_userscript(file_name: String, raw: &str) -> Result<UserScrip
         json_string(&name),
         json_string(&version)
     ));
-    wrapped.push_str("  const __tp_run = () => {\n    try {\n");
+    wrapped.push_str("  const unsafeWindow = window;\n");
+    wrapped.push_str(&format!(
+        "  const __tp_gm_prefix = \"__tp_gm:\" + {} + \":\";\n",
+        json_string(&file_name)
+    ));
+    wrapped.push_str(GM_SHIM);
+    wrapped.push_str("  const __tp_run = function () {\n    try {\n");
     let body_start = wrapped.len();
     wrapped.push_str(body);
     wrapped.push_str("\n    } catch (e) {\n      console.error('[TopPeek UserScript]', ");
     wrapped.push_str(&json_string(&file_name));
     wrapped.push_str(", e);\n    }\n  };\n");
-    match run_at {
-        "document-end" => wrapped.push_str("  document.addEventListener('DOMContentLoaded', __tp_run, { once: true });\n"),
-        "document-idle" => wrapped.push_str("  document.addEventListener('DOMContentLoaded', () => setTimeout(__tp_run, 0), { once: true });\n"),
+    match run_at.as_str() {
+        "document-end" => wrapped.push_str("  if (document.readyState === 'loading') {\n    document.addEventListener('DOMContentLoaded', () => __tp_run.call(window), { once: true });\n  } else {\n    __tp_run.call(window);\n  }\n"),
+        "document-idle" => wrapped.push_str("  if (document.readyState === 'loading') {\n    document.addEventListener('DOMContentLoaded', () => setTimeout(() => __tp_run.call(window), 0), { once: true });\n  } else {\n    setTimeout(() => __tp_run.call(window), 0);\n  }\n"),
         _ => {
             // 保留原来的启动时机；document-start 时可能还没有 <html>。
-            wrapped.push_str("  if (document.documentElement) {\n    __tp_run();\n  } else {\n");
-            wrapped.push_str("    const __tp_obs = new MutationObserver(() => {\n      if (document.documentElement) {\n        __tp_obs.disconnect();\n        __tp_run();\n      }\n    });\n");
+            wrapped.push_str("  if (document.documentElement) {\n    __tp_run.call(window);\n  } else {\n");
+            wrapped.push_str("    const __tp_obs = new MutationObserver(() => {\n      if (document.documentElement) {\n        __tp_obs.disconnect();\n        __tp_run.call(window);\n      }\n    });\n");
             wrapped.push_str("    __tp_obs.observe(document, { childList: true });\n  }\n");
         }
     }
@@ -175,6 +181,166 @@ pub(crate) fn parse_userscript(file_name: String, raw: &str) -> Result<UserScrip
         body_start,
     })
 }
+
+const GM_SHIM: &str = r##"  const GM_getValue = (key, fallback) => {
+    try {
+      const raw = localStorage.getItem(__tp_gm_prefix + String(key));
+      return raw === null ? fallback : JSON.parse(raw);
+    } catch (_) {
+      return fallback;
+    }
+  };
+  const GM_setValue = (key, value) => {
+    try {
+      localStorage.setItem(__tp_gm_prefix + String(key), JSON.stringify(value));
+    } catch (_) {}
+  };
+  const GM_deleteValue = (key) => {
+    try {
+      localStorage.removeItem(__tp_gm_prefix + String(key));
+    } catch (_) {}
+  };
+  const GM_listValues = () => {
+    try {
+      const keys = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (key !== null && key.startsWith(__tp_gm_prefix)) {
+          keys.push(key.slice(__tp_gm_prefix.length));
+        }
+      }
+      return keys;
+    } catch (_) {
+      return [];
+    }
+  };
+  const GM_addStyle = (css) => {
+    const style = document.createElement('style');
+    style.textContent = String(css || '');
+    const parent = document.head || document.documentElement;
+    if (parent) parent.appendChild(style);
+    return style;
+  };
+  let __tp_gm_menu_id = 0;
+  const GM_registerMenuCommand = (caption, fn) => ++__tp_gm_menu_id;
+  const GM_unregisterMenuCommand = (id) => {};
+  const GM_notification = (details) => {};
+  const GM_openInTab = (url) => window.open(url, '_blank', 'noopener');
+  const GM_setClipboard = (text) => {
+    try {
+      navigator.clipboard?.writeText(String(text ?? '')).catch(() => {});
+    } catch (_) {}
+  };
+  const GM_download = (detailsOrUrl, name) => {
+    const details = typeof detailsOrUrl === 'string' ? { url: detailsOrUrl, name } : (detailsOrUrl || {});
+    let anchor;
+    try {
+      if (!details.url) throw new Error('GM_download: missing URL');
+      anchor = document.createElement('a');
+      anchor.href = String(details.url);
+      if (details.name) anchor.download = String(details.name);
+      anchor.style.display = 'none';
+      const parent = document.body || document.documentElement;
+      if (!parent) throw new Error('GM_download: no document root');
+      parent.appendChild(anchor);
+      anchor.click();
+      if (typeof details.onload === 'function') {
+        setTimeout(() => {
+          try { details.onload({}); } catch (_) {}
+        }, 0);
+      }
+    } catch (err) {
+      if (typeof details.onerror === 'function') {
+        setTimeout(() => {
+          try { details.onerror(err); } catch (_) {}
+        }, 0);
+      }
+    } finally {
+      if (anchor && anchor.parentNode) anchor.parentNode.removeChild(anchor);
+    }
+    return { abort() {} };
+  };
+  const GM_xmlhttpRequest = (details) => {
+    const d = details || {};
+    const controller = new AbortController();
+    const response = {
+      readyState: 1,
+      status: 0,
+      statusText: '',
+      response: null,
+      responseText: '',
+      responseHeaders: '',
+      finalUrl: typeof d.url === 'string' ? d.url : '',
+      responseURL: typeof d.url === 'string' ? d.url : ''
+    };
+    const call = (fn) => {
+      if (typeof fn === 'function') {
+        try { fn(response); } catch (err) { console.error('[TopPeek GM]', err); }
+      }
+    };
+    const ready = (state) => {
+      response.readyState = state;
+      call(d.onreadystatechange);
+    };
+    (async () => {
+      try {
+        ready(1);
+        if (!d.url) throw new Error('GM_xmlhttpRequest: missing URL');
+        const method = String(d.method || 'GET').toUpperCase();
+        const init = {
+          method,
+          headers: d.headers || {},
+          signal: controller.signal
+        };
+        if (d.data !== undefined && method !== 'GET' && method !== 'HEAD') {
+          init.body = d.data;
+        }
+        const res = await fetch(String(d.url), init);
+        response.status = res.status;
+        response.statusText = res.statusText;
+        response.finalUrl = res.url || response.finalUrl;
+        response.responseURL = response.finalUrl;
+        const headerLines = [];
+        res.headers.forEach((value, key) => headerLines.push(key + ': ' + value));
+        response.responseHeaders = headerLines.join('\r\n');
+        ready(2);
+        ready(3);
+        const type = String(d.responseType || 'text').toLowerCase();
+        if (type === 'json') {
+          response.response = await res.json();
+          response.responseText = JSON.stringify(response.response);
+        } else if (type === 'blob') {
+          response.response = await res.blob();
+        } else if (type === 'arraybuffer') {
+          response.response = await res.arrayBuffer();
+        } else {
+          response.responseText = await res.text();
+          response.response = response.responseText;
+        }
+        ready(4);
+        call(d.onload);
+      } catch (err) {
+        response.error = err;
+        ready(4);
+        call(d.onerror);
+      }
+    })();
+    return { abort() { controller.abort(); } };
+  };
+  const getValue = (key, fallback) => Promise.resolve(GM_getValue(key, fallback));
+  const setValue = (key, value) => Promise.resolve(GM_setValue(key, value));
+  const deleteValue = (key) => Promise.resolve(GM_deleteValue(key));
+  const listValues = () => Promise.resolve(GM_listValues());
+  const addStyle = (css) => Promise.resolve(GM_addStyle(css));
+  const openInTab = GM_openInTab;
+  const setClipboard = (text) => Promise.resolve(GM_setClipboard(text));
+  const registerMenuCommand = GM_registerMenuCommand;
+  const unregisterMenuCommand = GM_unregisterMenuCommand;
+  const notification = GM_notification;
+  const download = GM_download;
+  const xmlHttpRequest = GM_xmlhttpRequest;
+  const GM = { info: GM_info, getValue, setValue, deleteValue, listValues, addStyle, openInTab, setClipboard, registerMenuCommand, unregisterMenuCommand, notification, download, xmlHttpRequest };
+"##;
 
 const MAX_LIBRARY: usize = 4 * 1024 * 1024;
 const MAX_LIBRARIES_SIZE: usize = 8 * 1024 * 1024;
@@ -620,18 +786,20 @@ mod tests {
     fn script_scope_and_timing() {
         let text = SAMPLE.replace(
             "// @name",
-            "// @exclude https://example.com/app/private/*\n// @run-at document-end\n// @name",
+            "// @exclude https://example.com/app/private/*\n// @run-at DOCUMENT-END\n// @name",
         );
         let js = parse_userscript("end.user.js".into(), &text)
             .unwrap()
             .wrapped_js;
         assert!(js.contains(r"private\/.*$/i.test(__u)) return;"));
-        assert!(js.contains("'DOMContentLoaded', __tp_run"));
-        let idle = text.replace("document-end", "document-idle");
+        assert!(js.contains("const __tp_run = function () {"));
+        assert!(js.contains("if (document.readyState === 'loading')"));
+        assert!(js.contains("'DOMContentLoaded', () => __tp_run.call(window), { once: true }"));
+        let idle = text.replace("DOCUMENT-END", "document-idle");
         assert!(parse_userscript("idle.user.js".into(), &idle)
             .unwrap()
             .wrapped_js
-            .contains("setTimeout(__tp_run, 0)"));
+            .contains("setTimeout(() => __tp_run.call(window), 0)"));
         let empty = SAMPLE.split_once("(function").unwrap().0;
         assert!(parse_userscript("empty.user.js".into(), empty).is_err());
     }
