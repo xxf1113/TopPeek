@@ -9,6 +9,7 @@ mod edge;
 mod focus;
 mod hotzone_editor;
 mod monitor;
+mod screenshot;
 mod settings_dialog;
 mod tab_switcher;
 mod tabbar;
@@ -19,7 +20,7 @@ mod webview_host;
 
 use crate::webview_host::{
     PanelHost, WM_APP_HOST_DPI, WM_APP_HOST_ENV_FAILED, WM_APP_HOST_ESC, WM_APP_HOST_FAVICON,
-    WM_APP_HOST_TAB,
+    WM_APP_HOST_SCREENSHOT_FALLBACK, WM_APP_HOST_TAB,
 };
 use animator::{
     animation_frame, animation_progress, capture_screen_rect, slide_distance, wake_threshold,
@@ -64,7 +65,7 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Graphics::GdiPlus::{GdiplusShutdown, GdiplusStartup, GdiplusStartupInput};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::System::Threading::CreateMutexW;
+use windows_sys::Win32::System::Threading::{CreateMutexW, Sleep};
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows_sys::Win32::UI::Controls::{
     InitCommonControlsEx, ICC_WIN95_CLASSES, INITCOMMONCONTROLSEX,
@@ -100,6 +101,7 @@ const POLL_INTERVAL_MS: u32 = 50;
 const TAB_HOLD_DELAY_MS: u32 = 180;
 const FOCUS_STABLE_MS: u128 = 300;
 const HOTKEY_ID: i32 = 1;
+const SCREENSHOT_HOTKEY_ID: i32 = 2;
 const WM_APP_FOREGROUND_CHANGED: u32 = WM_APP + 35;
 const WM_APP_TAB_HOLD_DOWN: u32 = WM_APP + 31;
 const WM_APP_TAB_HOLD_UP: u32 = WM_APP + 32;
@@ -358,6 +360,8 @@ struct AppState {
     modal_open: bool,
     external_resize_dirty: bool,
     hotkey_registered: bool,
+    screenshot_hotkey_registered: bool,
+    screenshot_active: bool,
     spawning: bool,
     /// WebView2 宿主（HostType=webview2 时启用；None 表示旧 Edge 窗口逻辑）
     host: Option<PanelHost>,
@@ -408,6 +412,8 @@ impl AppState {
             modal_open: false,
             external_resize_dirty: false,
             hotkey_registered: false,
+            screenshot_hotkey_registered: false,
+            screenshot_active: false,
             spawning: false,
             host: None,
         }
@@ -617,6 +623,29 @@ impl AppState {
         }
     }
 
+    fn register_screenshot_hotkey(&mut self) -> bool {
+        unsafe {
+            if self.screenshot_hotkey_registered {
+                UnregisterHotKey(self.controller_hwnd, SCREENSHOT_HOTKEY_ID);
+                self.screenshot_hotkey_registered = false;
+            }
+            if let Some(hk) = &self.cfg.screenshot_hotkey {
+                if RegisterHotKey(
+                    self.controller_hwnd,
+                    SCREENSHOT_HOTKEY_ID,
+                    hk.modifiers,
+                    hk.vk,
+                ) != 0
+                {
+                    self.screenshot_hotkey_registered = true;
+                    return true;
+                }
+                return false;
+            }
+            true
+        }
+    }
+
     fn open_settings_dialog(&mut self) {
         if self.modal_open || self.spawning {
             return;
@@ -628,12 +657,16 @@ impl AppState {
         self.away_since = None;
         self.uninstall_keyboard_hook();
 
-        // Release the current hotkey so pressing it while recording cannot
+        // Release the current hotkeys so pressing them while recording cannot
         // toggle the panel, and so the probe can register candidates.
         unsafe {
             if self.hotkey_registered {
                 UnregisterHotKey(self.controller_hwnd, HOTKEY_ID);
                 self.hotkey_registered = false;
+            }
+            if self.screenshot_hotkey_registered {
+                UnregisterHotKey(self.controller_hwnd, SCREENSHOT_HOTKEY_ID);
+                self.screenshot_hotkey_registered = false;
             }
         }
 
@@ -663,6 +696,7 @@ impl AppState {
             }
         };
         let old_hotkey = self.cfg.toggle_hotkey.clone();
+        let old_screenshot_hotkey = self.cfg.screenshot_hotkey.clone();
         let old_theme = self.cfg.theme;
         let old_width = self.cfg.width;
         let old_height = self.cfg.height;
@@ -769,6 +803,23 @@ impl AppState {
                 .map(|hk| hk.display.clone())
                 .unwrap_or_default();
             update_ini_key(&self.cfg_path, "Behavior", "ToggleHotkey", &raw_hotkey);
+            let raw_shot_hotkey = res
+                .screenshot_hotkey
+                .as_ref()
+                .map(|hk| hk.display.clone())
+                .unwrap_or_default();
+            update_ini_key(
+                &self.cfg_path,
+                "Behavior",
+                "ScreenshotHotkey",
+                &raw_shot_hotkey,
+            );
+            update_ini_key(
+                &self.cfg_path,
+                "Behavior",
+                "ScreenshotTargetSite",
+                res.screenshot_target_site.trim(),
+            );
             update_ini_key(
                 &self.cfg_path,
                 "Behavior",
@@ -869,6 +920,28 @@ impl AppState {
                     );
                 }
             }
+            self.cfg.screenshot_hotkey = res.screenshot_hotkey.clone();
+            self.cfg.screenshot_target_site = res.screenshot_target_site.trim().to_string();
+            if !self.register_screenshot_hotkey() {
+                self.cfg.screenshot_hotkey = old_screenshot_hotkey.clone();
+                let raw_old_shot = old_screenshot_hotkey
+                    .as_ref()
+                    .map(|hk| hk.display.clone())
+                    .unwrap_or_default();
+                update_ini_key(
+                    &self.cfg_path,
+                    "Behavior",
+                    "ScreenshotHotkey",
+                    &raw_old_shot,
+                );
+                let _ = self.register_screenshot_hotkey();
+                if let Some(tray) = &self.tray {
+                    tray.show_balloon(
+                        "TopPeek",
+                        "截图发送热键注册失败（可能被其他程序占用），已恢复原热键。",
+                    );
+                }
+            }
 
             // ---- 主题 ----
             if res.theme != old_theme {
@@ -915,8 +988,15 @@ impl AppState {
         }
 
         // 取消对话框时热键已提前释放，这里补回注册。
-        if !self.hotkey_registered {
-            let _ = self.register_configured_hotkey();
+        if !self.hotkey_registered && !self.register_configured_hotkey() {
+            if let Some(tray) = &self.tray {
+                tray.show_balloon("TopPeek", "全局显隐热键注册失败（可能被其他程序占用）。");
+            }
+        }
+        if !self.screenshot_hotkey_registered && !self.register_screenshot_hotkey() {
+            if let Some(tray) = &self.tray {
+                tray.show_balloon("TopPeek", "截图发送热键注册失败（可能被其他程序占用）。");
+            }
         }
         self.modal_open = false;
         self.hot_since = None;
@@ -1844,6 +1924,61 @@ impl AppState {
             hide_edge_window(hwnd);
         }
         self.finish_hide_cleanup();
+    }
+
+    fn trigger_screenshot_to_ai(&mut self) {
+        if self.modal_open || self.spawning || self.screenshot_active {
+            return;
+        }
+        self.screenshot_active = true;
+        self.close_tab_switcher();
+        self.reset_tab_hold();
+        if matches!(self.panel_state, PanelState::Shown) || self.is_animating() {
+            self.hide_panel_immediately();
+            unsafe {
+                Sleep(60);
+            }
+        }
+        let shot = screenshot::capture_region_interactive();
+        self.screenshot_active = false;
+        let Some(shot) = shot else {
+            return;
+        };
+        crate::trace(&format!("Screenshot: 已截取 {}×{}", shot.width, shot.height));
+        let target_name = self.cfg.screenshot_target_site.trim();
+        let target_idx = if target_name.is_empty() {
+            0
+        } else {
+            self.cfg
+                .sites
+                .iter()
+                .position(|site| site.name == target_name)
+                .unwrap_or(0)
+        };
+        if self.cfg.sites.is_empty() {
+            screenshot::write_dib_to_clipboard(&shot.dib_bytes);
+            if let Some(tray) = &self.tray {
+                tray.show_balloon(
+                    "TopPeek",
+                    "未找到截图目标站点，截图已复制到剪贴板，请按 Ctrl+V 粘贴",
+                );
+            }
+            return;
+        }
+        self.switch_site(target_idx, true);
+        if self.webview_mode() {
+            if let Some(host) = &mut self.host {
+                host.paste_screenshot_to_site(target_idx, shot.png_bytes, shot.dib_bytes);
+            }
+        } else {
+            screenshot::write_dib_to_clipboard(&shot.dib_bytes);
+            if let Some(tray) = &self.tray {
+                tray.show_balloon(
+                    "TopPeek",
+                    "截图已复制到剪贴板，请按 Ctrl+V 粘贴到输入框",
+                );
+            }
+        }
     }
 
     fn apply_layout_live(&mut self) {
@@ -3014,6 +3149,7 @@ impl AppState {
 
         self.refresh_monitor_geometry();
         self.register_configured_hotkey();
+        let _ = self.register_screenshot_hotkey();
         if let Some(host) = &self.host {
             host.set_opacity(self.cfg.opacity_pct);
         }
@@ -3086,11 +3222,14 @@ impl AppState {
         }
         if self.cfg.host_type != HostType::WebView2 {
             // 配置改回 HostType=edge：立即切回旧宿主。
+            self.register_configured_hotkey();
+            let _ = self.register_screenshot_hotkey();
             self.fallback_to_edge_host();
             return;
         }
         self.refresh_monitor_geometry();
         self.register_configured_hotkey();
+        let _ = self.register_screenshot_hotkey();
         self.sync_web_sites();
         if let Some(host) = &mut self.host {
             host.set_download_dir(&self.cfg.download_dir);
@@ -3132,7 +3271,7 @@ impl AppState {
 
         match self.panel_state {
             PanelState::Hidden => {
-                if self.paused || self.spawning || self.modal_open {
+                if self.paused || self.spawning || self.modal_open || self.screenshot_active {
                     self.hot_since = None;
                     return;
                 }
@@ -3379,6 +3518,10 @@ impl AppState {
                 UnregisterHotKey(self.controller_hwnd, HOTKEY_ID);
                 self.hotkey_registered = false;
             }
+            if self.screenshot_hotkey_registered {
+                UnregisterHotKey(self.controller_hwnd, SCREENSHOT_HOTKEY_ID);
+                self.screenshot_hotkey_registered = false;
+            }
         }
         self.tray.take();
         self.anim_proxy.take();
@@ -3448,8 +3591,10 @@ unsafe extern "system" fn controller_wnd_proc(
             0
         }
         WM_HOTKEY => {
-            if wparam as i32 == HOTKEY_ID {
-                state.toggle_panel();
+            match wparam as i32 {
+                HOTKEY_ID => state.toggle_panel(),
+                SCREENSHOT_HOTKEY_ID => state.trigger_screenshot_to_ai(),
+                _ => {}
             }
             0
         }
@@ -3635,6 +3780,15 @@ unsafe extern "system" fn controller_wnd_proc(
                 if switcher.is_visible() {
                     switcher.refresh();
                 }
+            }
+            0
+        }
+        WM_APP_HOST_SCREENSHOT_FALLBACK => {
+            if let Some(tray) = &state.tray {
+                tray.show_balloon(
+                    "TopPeek",
+                    "未能自动注入图片，截图已复制到剪贴板，请按 Ctrl+V 粘贴",
+                );
             }
             0
         }
@@ -3937,6 +4091,7 @@ unsafe fn run_app() {
             );
         }
         state_ref.register_configured_hotkey();
+        let _ = state_ref.register_screenshot_hotkey();
         state_ref.fg_hook = SetWinEventHook(
             EVENT_SYSTEM_FOREGROUND,
             EVENT_SYSTEM_FOREGROUND,

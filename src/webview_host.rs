@@ -19,6 +19,7 @@ use std::ffi::c_void;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
@@ -70,6 +71,7 @@ pub const WM_APP_HOST_TAB: u32 = WM_APP + 41;
 pub const WM_APP_HOST_ESC: u32 = WM_APP + 42;
 pub const WM_APP_HOST_DPI: u32 = WM_APP + 43;
 pub const WM_APP_HOST_FAVICON: u32 = WM_APP + 45;
+pub const WM_APP_HOST_SCREENSHOT_FALLBACK: u32 = WM_APP + 46;
 
 #[derive(Clone)]
 pub struct ScriptMenuItem {
@@ -216,13 +218,130 @@ const FETCH_HIRES_FAVICON_JS: &str = r#"(() => {
   })().catch(() => {});
 })();"#;
 
+const SCREENSHOT_INJECT_TEMPLATE: &str = r##"(() => {
+  const run = () => {
+    try {
+      const hint = /prompt|message|ask|提问|输入/i;
+      const pictureHint = /image|图片|图像|附件|paste/i;
+      const visible = (el) => {
+        if (el.disabled || el.readOnly) return false;
+        if (el.offsetParent === null) return false;
+        if (!el.getClientRects || el.getClientRects().length === 0) return false;
+        const st = window.getComputedStyle(el);
+        if (!st || st.visibility === 'hidden' || st.display === 'none') return false;
+        const r = el.getBoundingClientRect();
+        if (r.width < 4 || r.height < 4) return false;
+        return true;
+      };
+      const selector = '#prompt-textarea, .ql-editor, rich-textarea, textarea, [contenteditable="true"]';
+      let best = null;
+      let bestScore = -Infinity;
+      const nodes = document.querySelectorAll(selector);
+      for (let i = 0; i < nodes.length; i++) {
+        const el = nodes[i];
+        if (!visible(el)) continue;
+        const r = el.getBoundingClientRect();
+        const text = [el.placeholder, el.getAttribute('aria-label'), el.name, el.id, el.className]
+          .filter(Boolean)
+          .join(' ');
+        let score = r.top + r.width * 0.5;
+        if (hint.test(text)) score += 500;
+        if (el.id === 'prompt-textarea') score += 1000;
+        if (el.classList && el.classList.contains('ql-editor')) score += 800;
+        if (el.getAttribute && el.getAttribute('contenteditable') === 'true') score += 600;
+        if (el.tagName === 'TEXTAREA') score += 400;
+        if (el.tagName === 'RICH-TEXTAREA') score += 200;
+        if (pictureHint.test(text)) score += 200;
+        if (score > bestScore) {
+          bestScore = score;
+          best = el;
+        }
+      }
+      if (!best) return 'fallback';
+      const target = best;
+      target.focus();
+      if (target.scrollIntoView) target.scrollIntoView({ block: 'center' });
+      const raw = atob('__TP_SHOT_B64__');
+      const bytes = new Uint8Array(raw.length);
+      for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+      const file = new File([bytes], 'screenshot.png', { type: 'image/png' });
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      const event = new ClipboardEvent('paste', {
+        clipboardData: dt,
+        bubbles: true,
+        cancelable: true
+      });
+      target.dispatchEvent(event);
+      return 'ok';
+    } catch (_) {
+      return 'fallback';
+    }
+  };
+  const delay = __TP_SHOT_DELAY__;
+  if (delay <= 0) return run();
+  setTimeout(() => {
+    const status = run();
+    try {
+      window.chrome?.webview?.postMessage('TP_SHOT_RESULT\t' + status);
+    } catch (_) {}
+  }, delay);
+  return 'queued';
+})();"##;
+
+fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((n >> 6) & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(n & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+fn screenshot_inject_script(png_base64: &str, delay_ms: u32) -> String {
+    SCREENSHOT_INJECT_TEMPLATE
+        .replace("__TP_SHOT_B64__", png_base64)
+        .replace("__TP_SHOT_DELAY__", &delay_ms.to_string())
+}
+
 struct SiteSession {
     url: String,
     controller: Option<ICoreWebView2Controller>,
     webview: Option<ICoreWebView2>,
     /// 已发起 CreateCoreWebView2Controller、等待完成回调
     pending: bool,
+    nav_completed: bool,
     script_menus: Vec<ScriptMenuItem>,
+}
+
+struct PendingScreenshot {
+    site_idx: usize,
+    png_bytes: Vec<u8>,
+    dib_bytes: Vec<u8>,
+    created_at: Instant,
+}
+
+enum NavScreenshotAction {
+    Inject {
+        webview: ICoreWebView2,
+        script: String,
+    },
+    Fallback(Vec<u8>),
 }
 
 struct PopupEntry {
@@ -250,6 +369,8 @@ struct HostCore {
     exe_dir: Option<PathBuf>,
     download_dir: String,
     download_dir_applied: bool,
+    pending_screenshot: Option<PendingScreenshot>,
+    pending_fallback_dib: Option<Vec<u8>>,
 }
 
 impl HostCore {
@@ -275,6 +396,38 @@ impl HostCore {
 
     fn target_alpha(&self) -> u8 {
         ((self.opacity_pct as u32 * 255 + 50) / 100).clamp(76, 255) as u8
+    }
+
+    fn handle_navigation_completed(
+        &mut self,
+        site_url: &str,
+        success: bool,
+    ) -> Option<NavScreenshotAction> {
+        let site_idx = self.sessions.iter().position(|s| s.url == site_url)?;
+        self.sessions[site_idx].nav_completed = success;
+        if !success {
+            return None;
+        }
+        let pending = self.pending_screenshot.as_ref()?;
+        if pending.site_idx != site_idx {
+            return None;
+        }
+        let pending = self.pending_screenshot.take()?;
+        if pending.created_at.elapsed() > Duration::from_secs(15) {
+            self.pending_fallback_dib = None;
+            return Some(NavScreenshotAction::Fallback(pending.dib_bytes));
+        }
+        let webview = self
+            .sessions
+            .get(site_idx)
+            .and_then(|session| session.webview.clone());
+        let Some(webview) = webview else {
+            self.pending_fallback_dib = None;
+            return Some(NavScreenshotAction::Fallback(pending.dib_bytes));
+        };
+        self.pending_fallback_dib = Some(pending.dib_bytes.clone());
+        let script = screenshot_inject_script(&encode_base64(&pending.png_bytes), 450);
+        Some(NavScreenshotAction::Inject { webview, script })
     }
 
     /// 仅当前站点可见（且铺满网页区），其余站点保持隐藏但存活。
@@ -341,6 +494,7 @@ impl HostCore {
                     controller: None,
                     webview: None,
                     pending: false,
+                    nav_completed: false,
                     script_menus: Vec::new(),
                 },
             })
@@ -664,6 +818,8 @@ impl PanelHost {
                 exe_dir: exe_dir.map(Path::to_path_buf),
                 download_dir: cfg.download_dir.clone(),
                 download_dir_applied: false,
+                pending_screenshot: None,
+                pending_fallback_dib: None,
             }));
 
             let hwnd = CreateWindowExW(
@@ -966,6 +1122,74 @@ impl PanelHost {
                 );
             }
         }
+    }
+
+    pub fn paste_screenshot_to_site(
+        &mut self,
+        site_idx: usize,
+        png_bytes: Vec<u8>,
+        dib_bytes: Vec<u8>,
+    ) {
+        let (webview, ctrl_hwnd) = {
+            let mut core = self.core.borrow_mut();
+            let ready = core
+                .sessions
+                .get(site_idx)
+                .filter(|session| session.webview.is_some() && session.nav_completed)
+                .and_then(|session| session.webview.clone());
+            if ready.is_some() {
+                core.pending_screenshot = None;
+                core.pending_fallback_dib = None;
+            }
+            (ready, core.controller_hwnd)
+        };
+        if let Some(webview) = webview {
+            let script = screenshot_inject_script(&encode_base64(&png_bytes), 0);
+            let dib_for_handler = dib_bytes.clone();
+            let handler = ExecuteScriptCompletedHandler::create(Box::new(
+                move |hr: windows::core::Result<()>,
+                      result: String|
+                      -> windows::core::Result<()> {
+                    if hr.is_err() || result != "\"ok\"" {
+                        crate::screenshot::write_dib_to_clipboard(&dib_for_handler);
+                        unsafe {
+                            PostMessageW(
+                                ctrl_hwnd,
+                                WM_APP_HOST_SCREENSHOT_FALLBACK,
+                                0,
+                                0,
+                            );
+                        }
+                    }
+                    Ok(())
+                },
+            ));
+            let js = HSTRING::from(script);
+            if let Err(err) = unsafe { webview.ExecuteScript(PCWSTR(js.as_ptr()), &handler) } {
+                crate::trace(&format!("Screenshot: 注入调用失败: {err:?}"));
+                crate::screenshot::write_dib_to_clipboard(&dib_bytes);
+                unsafe {
+                    PostMessageW(ctrl_hwnd, WM_APP_HOST_SCREENSHOT_FALLBACK, 0, 0);
+                }
+            }
+            return;
+        }
+        let mut core = self.core.borrow_mut();
+        if site_idx >= core.sessions.len() {
+            drop(core);
+            crate::screenshot::write_dib_to_clipboard(&dib_bytes);
+            unsafe {
+                PostMessageW(ctrl_hwnd, WM_APP_HOST_SCREENSHOT_FALLBACK, 0, 0);
+            }
+            return;
+        }
+        core.pending_screenshot = Some(PendingScreenshot {
+            site_idx,
+            png_bytes,
+            dib_bytes,
+            created_at: Instant::now(),
+        });
+        core.pending_fallback_dib = None;
     }
 
     pub fn set_download_dir(&self, download_dir: &str) {
@@ -1656,6 +1880,7 @@ fn configure_page(
         move |_sender, _args: Option<ICoreWebView2NavigationStartingEventArgs>| {
             if let Ok(mut core) = rc_nav.try_borrow_mut() {
                 if let Some(session) = core.sessions.iter_mut().find(|s| s.url == nav_url) {
+                    session.nav_completed = false;
                     session.script_menus.clear();
                 }
             }
@@ -1768,11 +1993,70 @@ fn configure_page(
                     }
                 }
             }
+            if let Some(status) = text.strip_prefix("TP_SHOT_RESULT\t") {
+                if status == "ok" {
+                    if let Ok(mut core) = rc_msg.try_borrow_mut() {
+                        core.pending_fallback_dib = None;
+                    }
+                } else if status == "fallback" {
+                    let dib = rc_msg
+                        .try_borrow_mut()
+                        .ok()
+                        .and_then(|mut core| core.pending_fallback_dib.take());
+                    if let Some(dib) = dib {
+                        crate::screenshot::write_dib_to_clipboard(&dib);
+                        unsafe {
+                            PostMessageW(ctrl_hwnd, WM_APP_HOST_SCREENSHOT_FALLBACK, 0, 0);
+                        }
+                    }
+                }
+            }
             Ok(())
         },
     ));
     if unsafe { webview.add_WebMessageReceived(&msg_handler, &mut msg_token) }.is_err() {
         crate::trace("WebView2: add_WebMessageReceived 注册失败");
+    }
+
+    let rc_nav_done = rc.clone();
+    let nav_done_url = site_url.to_string();
+    let mut nav_done_general_token = EventRegistrationToken::default();
+    let nav_done_general_handler = NavigationCompletedEventHandler::create(Box::new(
+        move |_sender, args: Option<ICoreWebView2NavigationCompletedEventArgs>| {
+            let Some(args) = args else {
+                return Ok(());
+            };
+            let mut success = WinBool(0);
+            let ok = unsafe { args.IsSuccess(&mut success) }.is_ok() && success.0 != 0;
+            let action = rc_nav_done
+                .try_borrow_mut()
+                .ok()
+                .and_then(|mut core| core.handle_navigation_completed(&nav_done_url, ok));
+            match action {
+                Some(NavScreenshotAction::Inject { webview, script }) => {
+                    let js = HSTRING::from(script);
+                    unsafe {
+                        let _ = webview.ExecuteScript(
+                            PCWSTR(js.as_ptr()),
+                            None::<&ICoreWebView2ExecuteScriptCompletedHandler>,
+                        );
+                    }
+                }
+                Some(NavScreenshotAction::Fallback(dib)) => {
+                    crate::screenshot::write_dib_to_clipboard(&dib);
+                    unsafe {
+                        PostMessageW(ctrl_hwnd, WM_APP_HOST_SCREENSHOT_FALLBACK, 0, 0);
+                    }
+                }
+                None => {}
+            }
+            Ok(())
+        },
+    ));
+    if unsafe { webview.add_NavigationCompleted(&nav_done_general_handler, &mut nav_done_general_token) }
+        .is_err()
+    {
+        crate::trace("WebView2: add_NavigationCompleted 注册失败");
     }
 
     // 自定义站点：优先抓高清 Favicon，并保留 WebView2 原生 Favicon 作为兜底与防降级缓存。

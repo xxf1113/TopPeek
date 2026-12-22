@@ -74,6 +74,8 @@ pub struct SettingsDialogResult {
     pub anim_style: AnimStyle,
     pub anim_duration_ms: u32,
     pub toggle_hotkey: Option<HotkeySpec>,
+    pub screenshot_hotkey: Option<HotkeySpec>,
+    pub screenshot_target_site: String,
     pub pause_on_fullscreen: bool,
     pub keep_open_when_focused: bool,
     pub auto_focus_on_show: bool,
@@ -133,6 +135,8 @@ const ID_DAV_REVIEW: i32 = 309;
 const ID_DAV_MANAGE: i32 = 310;
 const ID_BROWSE_DOWNLOAD_DIR: i32 = 311;
 const ID_CHECK_UPDATE: i32 = 312;
+const ID_RESTORE_SHOT_HOTKEY: i32 = 313;
+const ID_CLEAR_SHOT_HOTKEY: i32 = 314;
 
 const BOX_CLASS: &str = "TopHoverPanelHotkeyBox";
 const NAV_CLASS: &str = "TopHoverPanelNavItem";
@@ -143,6 +147,12 @@ const WM_APP_SETTINGS_PAGE: u32 = WM_APP + 60;
 enum ButtonKind {
     Primary,
     Secondary,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HotkeyTarget {
+    Toggle,
+    Screenshot,
 }
 
 type SetWindowThemeFn = unsafe extern "system" fn(HWND, *const u16, *const u16) -> i32;
@@ -231,6 +241,8 @@ struct SettingsState {
     anim_duration_edit: HWND,
     // 分页 3：快捷键与行为
     hotkey_box: HWND,
+    screenshot_hotkey_box: HWND,
+    screenshot_target_combo: HWND,
     pause_cb: HWND,
     keep_open_cb: HWND,
     auto_focus_cb: HWND,
@@ -254,9 +266,10 @@ struct SettingsState {
     // 草稿
     cfg_snapshot: Option<Config>,
     hotkey_draft: Option<HotkeySpec>,
+    screenshot_hotkey_draft: Option<HotkeySpec>,
     hot_zone: (f32, f32, i32),
     orig_height_pct: i32,
-    recording: bool,
+    recording_target: Option<HotkeyTarget>,
     validate: Box<dyn FnMut(&HotkeySpec) -> bool>,
     done: bool,
     result: Option<SettingsDialogResult>,
@@ -271,16 +284,27 @@ unsafe fn set_error(state: &SettingsState, text: &str) {
     InvalidateRect(state.err_label, null_mut(), 1);
 }
 
-unsafe fn begin_recording(state: &mut SettingsState) {
-    state.recording = true;
+unsafe fn begin_recording(state: &mut SettingsState, target: HotkeyTarget) {
+    state.recording_target = Some(target);
     set_error(state, "");
-    InvalidateRect(state.hotkey_box, null_mut(), 0);
+    let hwnd = match target {
+        HotkeyTarget::Toggle => state.hotkey_box,
+        HotkeyTarget::Screenshot => state.screenshot_hotkey_box,
+    };
+    if !hwnd.is_null() {
+        InvalidateRect(hwnd, null_mut(), 0);
+    }
 }
 
 unsafe fn end_recording(state: &mut SettingsState) {
-    if state.recording {
-        state.recording = false;
-        InvalidateRect(state.hotkey_box, null_mut(), 0);
+    if let Some(target) = state.recording_target.take() {
+        let hwnd = match target {
+            HotkeyTarget::Toggle => state.hotkey_box,
+            HotkeyTarget::Screenshot => state.screenshot_hotkey_box,
+        };
+        if !hwnd.is_null() {
+            InvalidateRect(hwnd, null_mut(), 0);
+        }
     }
 }
 
@@ -595,7 +619,7 @@ unsafe fn refresh_dav_status(label: HWND) {
 
 unsafe fn switch_page(state: &mut SettingsState, page: usize) {
     let page = page.min(NAV_TITLES.len() - 1);
-    if state.recording {
+    if state.recording_target.is_some() {
         end_recording(state);
     }
     if state.page != page {
@@ -776,6 +800,8 @@ pub fn show_settings_dialog(
             anim_style_combo: null_mut(),
             anim_duration_edit: null_mut(),
             hotkey_box: null_mut(),
+            screenshot_hotkey_box: null_mut(),
+            screenshot_target_combo: null_mut(),
             pause_cb: null_mut(),
             keep_open_cb: null_mut(),
             auto_focus_cb: null_mut(),
@@ -795,9 +821,10 @@ pub fn show_settings_dialog(
             err_label: null_mut(),
             cfg_snapshot: Some(cfg.clone()),
             hotkey_draft: cfg.toggle_hotkey.clone(),
+            screenshot_hotkey_draft: cfg.screenshot_hotkey.clone(),
             hot_zone,
             orig_height_pct,
-            recording: false,
+            recording_target: None,
             validate,
             done: false,
             result: None,
@@ -1240,7 +1267,7 @@ pub fn show_settings_dialog(
             dlg,
             "全局显隐热键",
             content_x,
-            y0 + scale(3, dpi),
+            y0,
             content_w,
             label_h,
         );
@@ -1250,7 +1277,7 @@ pub fn show_settings_dialog(
         let clear_w = scale(64, dpi);
         let gap = scale(6, dpi);
         let box_w = content_w - restore_w - clear_w - gap * 2;
-        let box_y = y0 + scale(30, dpi);
+        let box_y = y0 + scale(22, dpi);
         let hotkey_box = CreateWindowExW(
             0,
             box_class.as_ptr(),
@@ -1296,20 +1323,106 @@ pub fn show_settings_dialog(
         );
         register_control(st, clear_btn, p3, false, false);
         register_button(st, clear_btn, ButtonKind::Secondary);
+
+        let shot_label = mk_static(
+            dlg,
+            "截图发送热键",
+            content_x,
+            y0 + scale(58, dpi),
+            content_w,
+            label_h,
+        );
+        register_control(st, shot_label, p3, false, false);
+        let shot_box_y = y0 + scale(80, dpi);
+        let screenshot_hotkey_box = CreateWindowExW(
+            0,
+            box_class.as_ptr(),
+            to_wide("").as_ptr(),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+            content_x,
+            shot_box_y,
+            box_w,
+            box_h,
+            dlg,
+            null_mut(),
+            hinst,
+            null_mut(),
+        );
+        if !screenshot_hotkey_box.is_null() {
+            SetWindowLongPtrW(screenshot_hotkey_box, GWLP_USERDATA, state_ptr as isize);
+        }
+        register_control(st, screenshot_hotkey_box, p3, false, false);
+        st.screenshot_hotkey_box = screenshot_hotkey_box;
+        let shot_restore_btn = mk_button(
+            dlg,
+            "恢复默认",
+            (
+                content_x + box_w + gap,
+                shot_box_y + scale(1, dpi),
+                restore_w,
+                btn_h,
+            ),
+            ID_RESTORE_SHOT_HOTKEY,
+        );
+        register_control(st, shot_restore_btn, p3, false, false);
+        register_button(st, shot_restore_btn, ButtonKind::Secondary);
+        let shot_clear_btn = mk_button(
+            dlg,
+            "清除",
+            (
+                content_x + box_w + gap * 2 + restore_w,
+                shot_box_y + scale(1, dpi),
+                clear_w,
+                btn_h,
+            ),
+            ID_CLEAR_SHOT_HOTKEY,
+        );
+        register_control(st, shot_clear_btn, p3, false, false);
+        register_button(st, shot_clear_btn, ButtonKind::Secondary);
+
         let hk_hint = mk_static(
             dlg,
             "支持 Ctrl / Alt / Shift / Win，单独 F1–F12 也可。",
             content_x,
-            box_y + box_h + scale(8, dpi),
+            y0 + scale(114, dpi),
             content_w,
             label_h,
         );
         register_control(st, hk_hint, p3, true, true);
 
+        let target_label = mk_static(
+            dlg,
+            "截图目标站点",
+            content_x,
+            y0 + scale(140, dpi),
+            label_w,
+            label_h,
+        );
+        register_control(st, target_label, p3, false, false);
+        let target_names: Vec<String> = cfg.sites.iter().map(|s| s.name.clone()).collect();
+        let target_items: Vec<&str> = target_names.iter().map(String::as_str).collect();
+        let screenshot_target_combo = mk_combo(
+            dlg,
+            field_x,
+            y0 + scale(140, dpi),
+            field_w.min(scale(220, dpi)),
+            &target_items,
+            dpi,
+        );
+        let selected_target = cfg
+            .sites
+            .iter()
+            .position(|s| s.name == cfg.screenshot_target_site)
+            .unwrap_or(0);
+        combo_select(screenshot_target_combo, selected_target);
+        register_control(st, screenshot_target_combo, p3, false, false);
+        theme_control(st, screenshot_target_combo, "DarkMode_CFD");
+        st.screenshot_target_combo = screenshot_target_combo;
+
         let cb_x = content_x;
         let cb_w = content_w;
-        let cb_h = scale(24, dpi);
-        let cb_y0 = y0 + scale(96, dpi);
+        let cb_h = scale(22, dpi);
+        let cb_y0 = y0 + scale(178, dpi);
         let checkboxes = [
             ("全屏应用时暂停顶部触发", cfg.pause_on_fullscreen),
             ("面板获得焦点时阻止自动收起", cfg.keep_open_when_focused),
@@ -1323,7 +1436,7 @@ pub fn show_settings_dialog(
                 dlg,
                 text,
                 cb_x,
-                cb_y0 + (i as i32) * scale(38, dpi),
+                cb_y0 + (i as i32) * scale(32, dpi),
                 cb_w,
                 cb_h,
                 *checked,
@@ -1707,16 +1820,25 @@ pub fn show_settings_dialog(
                 // capture box. IsDialogMessageW would otherwise treat Alt
                 // combinations as menu input and swallow WM_SYSKEYDOWN.
                 let state = &*state_ptr;
-                let recording = state.recording;
-                let enter = !recording
+                let recording = state.recording_target;
+                let recording_box = match recording {
+                    Some(HotkeyTarget::Toggle) => state.hotkey_box,
+                    Some(HotkeyTarget::Screenshot) => state.screenshot_hotkey_box,
+                    None => null_mut(),
+                };
+                let enter = recording.is_none()
                     && msg.message == WM_KEYDOWN
                     && msg.wParam as u32 == VK_RETURN as u32;
                 let key_message = matches!(
                     msg.message,
                     WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP | WM_SYSCHAR | WM_CHAR
                 );
-                if recording && key_message && GetFocus() == state.hotkey_box {
-                    SendMessageW(state.hotkey_box, msg.message, msg.wParam, msg.lParam);
+                if recording.is_some()
+                    && key_message
+                    && !recording_box.is_null()
+                    && GetFocus() == recording_box
+                {
+                    SendMessageW(recording_box, msg.message, msg.wParam, msg.lParam);
                 } else if enter && state.buttons.iter().any(|&(h, _)| h == msg.hwnd) {
                     // BS_OWNERDRAW 不提供默认按钮行为，回车应激活当前按钮而非一律保存。
                     SendMessageW(msg.hwnd, BM_CLICK, 0, 0);
@@ -1874,20 +1996,27 @@ unsafe extern "system" fn hotkey_box_proc(
         return DefWindowProcW(hwnd, msg, wparam, lparam);
     }
     let state = &mut *state_ptr;
+    let target = if hwnd == state.hotkey_box {
+        HotkeyTarget::Toggle
+    } else if hwnd == state.screenshot_hotkey_box {
+        HotkeyTarget::Screenshot
+    } else {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    };
 
     match msg {
         WM_ERASEBKGND => 1,
         WM_PAINT => {
             let mut ps: PAINTSTRUCT = std::mem::zeroed();
             let hdc = BeginPaint(hwnd, &mut ps);
-            paint_hotkey_box(hdc, hwnd, state);
+            paint_hotkey_box(hdc, hwnd, state, target);
             EndPaint(hwnd, &ps);
             0
         }
         WM_GETDLGCODE => DLGC_WANTALLKEYS as LRESULT,
         WM_LBUTTONDOWN => {
             SetFocus(hwnd);
-            begin_recording(state);
+            begin_recording(state, target);
             0
         }
         WM_SETFOCUS => {
@@ -1895,13 +2024,13 @@ unsafe extern "system" fn hotkey_box_proc(
             0
         }
         windows_sys::Win32::UI::WindowsAndMessaging::WM_KILLFOCUS => {
-            if state.recording {
+            if state.recording_target == Some(target) {
                 end_recording(state);
             }
             0
         }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
-            if !state.recording {
+            if state.recording_target != Some(target) {
                 return DefWindowProcW(hwnd, msg, wparam, lparam);
             }
             let vk = wparam as u32;
@@ -1928,9 +2057,12 @@ unsafe extern "system" fn hotkey_box_proc(
                 return 0;
             }
             if (vk == VK_BACK as u32 || vk == VK_DELETE as u32) && modifiers == 0 {
-                state.hotkey_draft = None;
+                match target {
+                    HotkeyTarget::Toggle => state.hotkey_draft = None,
+                    HotkeyTarget::Screenshot => state.screenshot_hotkey_draft = None,
+                }
                 end_recording(state);
-                InvalidateRect(state.hotkey_box, null_mut(), 0);
+                InvalidateRect(hwnd, null_mut(), 0);
                 return 0;
             }
 
@@ -1947,7 +2079,10 @@ unsafe extern "system" fn hotkey_box_proc(
 
             match hotkey_from_vk(modifiers, vk) {
                 Some(hk) if is_valid_global_hotkey(modifiers, vk) => {
-                    state.hotkey_draft = Some(hk);
+                    match target {
+                        HotkeyTarget::Toggle => state.hotkey_draft = Some(hk),
+                        HotkeyTarget::Screenshot => state.screenshot_hotkey_draft = Some(hk),
+                    }
                     end_recording(state);
                 }
                 Some(_) => {
@@ -1960,14 +2095,14 @@ unsafe extern "system" fn hotkey_box_proc(
             0
         }
         WM_SYSCHAR | WM_CHAR => {
-            if state.recording {
+            if state.recording_target.is_some() {
                 0
             } else {
                 DefWindowProcW(hwnd, msg, wparam, lparam)
             }
         }
         WM_KEYUP | WM_SYSKEYUP => {
-            if state.recording {
+            if state.recording_target.is_some() {
                 0
             } else {
                 DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -1977,12 +2112,18 @@ unsafe extern "system" fn hotkey_box_proc(
     }
 }
 
-unsafe fn paint_hotkey_box(hdc: HDC, hwnd: HWND, state: &SettingsState) {
+unsafe fn paint_hotkey_box(
+    hdc: HDC,
+    hwnd: HWND,
+    state: &SettingsState,
+    target: HotkeyTarget,
+) {
     let mut rc: RECT = std::mem::zeroed();
     GetClientRect(hwnd, &mut rc);
     FillRect(hdc, &rc, state.input_brush);
 
-    let border = if state.recording {
+    let active = state.recording_target == Some(target);
+    let border = if active {
         state.accent_col
     } else {
         state.border_col
@@ -1993,9 +2134,13 @@ unsafe fn paint_hotkey_box(hdc: HDC, hwnd: HWND, state: &SettingsState) {
 
     SetBkMode(hdc, TRANSPARENT as i32);
     SelectObject(hdc, state.font);
-    let (text, color) = if state.recording {
+    let draft = match target {
+        HotkeyTarget::Toggle => &state.hotkey_draft,
+        HotkeyTarget::Screenshot => &state.screenshot_hotkey_draft,
+    };
+    let (text, color) = if active {
         ("请按下组合键...".to_string(), state.muted_col)
-    } else if let Some(hk) = &state.hotkey_draft {
+    } else if let Some(hk) = draft {
         (hk.display.clone(), state.text_col)
     } else {
         ("未设置（已禁用）".to_string(), state.muted_col)
@@ -2072,6 +2217,12 @@ unsafe fn collect_result(state: &SettingsState, cfg: &Config) -> SettingsDialogR
         anim_style,
         anim_duration_ms,
         toggle_hotkey: state.hotkey_draft.clone(),
+        screenshot_hotkey: state.screenshot_hotkey_draft.clone(),
+        screenshot_target_site: cfg
+            .sites
+            .get(combo_index(state.screenshot_target_combo))
+            .map(|s| s.name.clone())
+            .unwrap_or_default(),
         // 复选框按创建顺序存放在 controls 里不便于反查，这里直接读取对话框子窗口：
         // 通过 ID 区分不方便，改为在 state 中保存的句柄读取。
         pause_on_fullscreen: checkbox_checked(state.pause_cb),
@@ -2569,6 +2720,18 @@ unsafe extern "system" fn settings_dialog_proc(
                 return 0;
             }
             if id == IDOK {
+                let same_hotkey = match (&state.hotkey_draft, &state.screenshot_hotkey_draft) {
+                    (Some(toggle), Some(shot)) => {
+                        toggle.modifiers == shot.modifiers && toggle.vk == shot.vk
+                    }
+                    _ => false,
+                };
+                if same_hotkey {
+                    switch_page(state, 2);
+                    set_error(state, "全局显隐热键与截图发送热键不能相同");
+                    SetFocus(state.screenshot_hotkey_box);
+                    return 0;
+                }
                 if let Some(hk) = &state.hotkey_draft {
                     if !(state.validate)(hk) {
                         // 先切回热键页再写错误，否则提示会被切页时的 set_error("") 清掉。
@@ -2576,6 +2739,20 @@ unsafe extern "system" fn settings_dialog_proc(
                         set_error(state, "该热键已被其他程序占用，请更换组合");
                         SetFocus(state.hotkey_box);
                         return 0;
+                    }
+                }
+                let shot_changed = state
+                    .cfg_snapshot
+                    .as_ref()
+                    .is_some_and(|cfg| state.screenshot_hotkey_draft != cfg.screenshot_hotkey);
+                if shot_changed {
+                    if let Some(hk) = &state.screenshot_hotkey_draft {
+                        if !(state.validate)(hk) {
+                            switch_page(state, 2);
+                            set_error(state, "该热键已被其他程序占用，请更换组合");
+                            SetFocus(state.screenshot_hotkey_box);
+                            return 0;
+                        }
                     }
                 }
                 if state.dav_dirty {
@@ -2625,6 +2802,20 @@ unsafe extern "system" fn settings_dialog_proc(
                 end_recording(state);
                 set_error(state, "");
                 InvalidateRect(state.hotkey_box, null_mut(), 0);
+                return 0;
+            }
+            if id == ID_RESTORE_SHOT_HOTKEY {
+                state.screenshot_hotkey_draft = parse_hotkey("Ctrl+Alt+A");
+                end_recording(state);
+                set_error(state, "");
+                InvalidateRect(state.screenshot_hotkey_box, null_mut(), 0);
+                return 0;
+            }
+            if id == ID_CLEAR_SHOT_HOTKEY {
+                state.screenshot_hotkey_draft = None;
+                end_recording(state);
+                set_error(state, "");
+                InvalidateRect(state.screenshot_hotkey_box, null_mut(), 0);
                 return 0;
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)

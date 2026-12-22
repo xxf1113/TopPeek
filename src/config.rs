@@ -81,6 +81,8 @@ pub struct Config {
     pub bottom_tolerance_px: i32,
     pub pause_on_fullscreen: bool,
     pub toggle_hotkey: Option<HotkeySpec>,
+    pub screenshot_hotkey: Option<HotkeySpec>,
+    pub screenshot_target_site: String,
     pub keep_open_when_focused: bool,
     pub preload_default_site: bool,
     pub auto_focus_on_show: bool,
@@ -151,6 +153,10 @@ BottomTolerancePx=8
 PauseOnFullscreen=1
 ; 全局手动切换面板显隐热键：支持 Ctrl+Alt+Space 或 ^!Space 格式
 ToggleHotkey=Ctrl+Alt+Space
+; 截图发送到 AI 站点的全局热键：格式同上，留空表示禁用
+ScreenshotHotkey=Ctrl+Alt+A
+; 截图目标站点名称（留空=默认第 1 个站点）
+ScreenshotTargetSite=
 ; 面板获得焦点时是否阻止自动收起：0=移开鼠标即自动收起（推荐，配合固定按钮使用），1=保持展开直到点击外部
 KeepOpenWhenFocused=0
 ; 启动时自动预加载第一个站点：1=是，0=首次滑出时再打开
@@ -208,6 +214,8 @@ impl Default for Config {
             bottom_tolerance_px: 8,
             pause_on_fullscreen: true,
             toggle_hotkey: parse_hotkey("Ctrl+Alt+Space"),
+            screenshot_hotkey: parse_hotkey("Ctrl+Alt+A"),
+            screenshot_target_site: String::new(),
             keep_open_when_focused: false,
             preload_default_site: true,
             auto_focus_on_show: true,
@@ -488,6 +496,8 @@ pub fn parse_ini(content: &str) -> Config {
                         cfg.toggle_hotkey = Some(hk);
                     }
                 }
+                "screenshothotkey" => cfg.screenshot_hotkey = parse_hotkey(val),
+                "screenshottargetsite" => cfg.screenshot_target_site = val.trim().to_string(),
                 "keepopenwhenfocused" => {
                     cfg.keep_open_when_focused = parse_bool(val, cfg.keep_open_when_focused);
                 }
