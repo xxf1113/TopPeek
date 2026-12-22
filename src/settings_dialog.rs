@@ -1,7 +1,7 @@
 use crate::config::{
-    format_dimension, format_horizontal_pos, format_pct_value, hotkey_from_vk,
-    is_valid_global_hotkey, normalize_hot_zone, parse_hotkey, AnimStyle, Config, Dimension,
-    HorizontalPos, HostType, HotkeySpec, Theme,
+    default_screenshot_prompts, format_dimension, format_horizontal_pos, format_pct_value,
+    hotkey_from_vk, is_valid_global_hotkey, normalize_hot_zone, parse_hotkey, AnimStyle, Config,
+    Dimension, HorizontalPos, HostType, HotkeySpec, ScreenshotPrompt, Theme,
 };
 use crate::dav_sync;
 use crate::focus::force_foreground_window;
@@ -49,14 +49,18 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SetWindowTextW, ShowWindow, TranslateMessage, BM_CLICK, BM_GETCHECK, BM_SETCHECK,
     BS_AUTOCHECKBOX, BS_OWNERDRAW, CBN_SELCHANGE, CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCURSEL,
     CB_SETCURSEL, CREATESTRUCTW, DLGC_WANTALLKEYS, EC_LEFTMARGIN, EC_RIGHTMARGIN, EN_CHANGE,
-    EN_KILLFOCUS, EN_SETFOCUS, ES_AUTOHSCROLL, ES_NUMBER, GWLP_USERDATA, GWLP_WNDPROC, IDCANCEL,
-    IDC_ARROW, IDOK, IDYES, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONWARNING,
-    MB_YESNO, MSG, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNORMAL, WM_APP, WM_CHAR,
-    WM_CLOSE, WM_COMMAND, WM_CREATE, WM_CTLCOLORBTN, WM_CTLCOLORDLG, WM_CTLCOLOREDIT,
-    WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DRAWITEM, WM_ERASEBKGND, WM_GETDLGCODE, WM_KEYDOWN,
-    WM_KEYUP, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT, WM_SETFOCUS, WM_SIZE, WM_SYSCHAR,
-    WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW, WNDPROC, WS_CAPTION, WS_CHILD,
-    WS_EX_DLGMODALFRAME, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    EN_KILLFOCUS, EN_SETFOCUS, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_NUMBER,
+    ES_WANTRETURN, GWLP_USERDATA, GWLP_WNDPROC, IDCANCEL, IDC_ARROW, IDOK, IDYES, LB_ADDSTRING,
+    LB_DELETESTRING, LB_GETCURSEL, LB_INSERTSTRING, LB_RESETCONTENT, LB_SETCURSEL, LBN_SELCHANGE,
+    LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONINFORMATION,
+    MB_ICONWARNING, MB_YESNO, MSG, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNORMAL,
+    WM_APP, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_CTLCOLORBTN, WM_CTLCOLORDLG,
+    WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DRAWITEM,
+    WM_ERASEBKGND,
+    WM_GETDLGCODE, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT, WM_SETFOCUS,
+    WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW, WNDPROC, WS_CAPTION,
+    WS_CHILD, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU,
+    WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
 /// 设置窗口返回的完整配置草稿（保存时由 main.rs 写回 config.ini 并热生效）。
@@ -76,6 +80,7 @@ pub struct SettingsDialogResult {
     pub toggle_hotkey: Option<HotkeySpec>,
     pub screenshot_hotkey: Option<HotkeySpec>,
     pub screenshot_target_site: String,
+    pub screenshot_prompts: Vec<ScreenshotPrompt>,
     pub pause_on_fullscreen: bool,
     pub keep_open_when_focused: bool,
     pub auto_focus_on_show: bool,
@@ -137,6 +142,13 @@ const ID_BROWSE_DOWNLOAD_DIR: i32 = 311;
 const ID_CHECK_UPDATE: i32 = 312;
 const ID_RESTORE_SHOT_HOTKEY: i32 = 313;
 const ID_CLEAR_SHOT_HOTKEY: i32 = 314;
+const ID_MANAGE_SHOT_PROMPTS: i32 = 315;
+const ID_PM_ADD: i32 = 320;
+const ID_PM_DELETE: i32 = 321;
+const ID_PM_UP: i32 = 322;
+const ID_PM_DOWN: i32 = 323;
+const ID_PM_RESTORE: i32 = 324;
+const PM_WINDOW_CLASS: &str = "TopPeekPromptManager";
 
 const BOX_CLASS: &str = "TopHoverPanelHotkeyBox";
 const NAV_CLASS: &str = "TopHoverPanelNavItem";
@@ -243,6 +255,7 @@ struct SettingsState {
     hotkey_box: HWND,
     screenshot_hotkey_box: HWND,
     screenshot_target_combo: HWND,
+    manage_prompts_btn: HWND,
     pause_cb: HWND,
     keep_open_cb: HWND,
     auto_focus_cb: HWND,
@@ -267,6 +280,7 @@ struct SettingsState {
     cfg_snapshot: Option<Config>,
     hotkey_draft: Option<HotkeySpec>,
     screenshot_hotkey_draft: Option<HotkeySpec>,
+    screenshot_prompts_draft: Vec<ScreenshotPrompt>,
     hot_zone: (f32, f32, i32),
     orig_height_pct: i32,
     recording_target: Option<HotkeyTarget>,
@@ -802,6 +816,7 @@ pub fn show_settings_dialog(
             hotkey_box: null_mut(),
             screenshot_hotkey_box: null_mut(),
             screenshot_target_combo: null_mut(),
+            manage_prompts_btn: null_mut(),
             pause_cb: null_mut(),
             keep_open_cb: null_mut(),
             auto_focus_cb: null_mut(),
@@ -822,6 +837,7 @@ pub fn show_settings_dialog(
             cfg_snapshot: Some(cfg.clone()),
             hotkey_draft: cfg.toggle_hotkey.clone(),
             screenshot_hotkey_draft: cfg.screenshot_hotkey.clone(),
+            screenshot_prompts_draft: cfg.screenshot_prompts.clone(),
             hot_zone,
             orig_height_pct,
             recording_target: None,
@@ -1401,11 +1417,12 @@ pub fn show_settings_dialog(
         register_control(st, target_label, p3, false, false);
         let target_names: Vec<String> = cfg.sites.iter().map(|s| s.name.clone()).collect();
         let target_items: Vec<&str> = target_names.iter().map(String::as_str).collect();
+        let combo_w = (field_w - scale(124, dpi)).max(scale(140, dpi));
         let screenshot_target_combo = mk_combo(
             dlg,
             field_x,
             y0 + scale(140, dpi),
-            field_w.min(scale(220, dpi)),
+            combo_w,
             &target_items,
             dpi,
         );
@@ -1418,6 +1435,20 @@ pub fn show_settings_dialog(
         register_control(st, screenshot_target_combo, p3, false, false);
         theme_control(st, screenshot_target_combo, "DarkMode_CFD");
         st.screenshot_target_combo = screenshot_target_combo;
+        let manage_prompts_btn = mk_button(
+            dlg,
+            "快捷提示词...",
+            (
+                field_x + combo_w + scale(8, dpi),
+                y0 + scale(140, dpi),
+                scale(116, dpi),
+                btn_h,
+            ),
+            ID_MANAGE_SHOT_PROMPTS,
+        );
+        register_control(st, manage_prompts_btn, p3, false, false);
+        register_button(st, manage_prompts_btn, ButtonKind::Secondary);
+        st.manage_prompts_btn = manage_prompts_btn;
 
         let cb_x = content_x;
         let cb_w = content_w;
@@ -2223,6 +2254,7 @@ unsafe fn collect_result(state: &SettingsState, cfg: &Config) -> SettingsDialogR
             .get(combo_index(state.screenshot_target_combo))
             .map(|s| s.name.clone())
             .unwrap_or_default(),
+        screenshot_prompts: state.screenshot_prompts_draft.clone(),
         // 复选框按创建顺序存放在 controls 里不便于反查，这里直接读取对话框子窗口：
         // 通过 ID 区分不方便，改为在 state 中保存的句柄读取。
         pause_on_fullscreen: checkbox_checked(state.pause_cb),
@@ -2456,6 +2488,603 @@ unsafe fn pick_download_dir(
     Ok(Some(crate::webview_host::take_pwstr(path)).filter(|path| !path.is_empty()))
 }
 
+struct PromptManagerState {
+    bg_col: u32,
+    text_col: u32,
+    input_bg_col: u32,
+    bg_brush: HBRUSH,
+    input_brush: HBRUSH,
+    font: HFONT,
+    list: HWND,
+    name_edit: HWND,
+    text_edit: HWND,
+    prompts: Vec<ScreenshotPrompt>,
+    selected: Option<usize>,
+    syncing: bool,
+    done: bool,
+    result: Option<Vec<ScreenshotPrompt>>,
+}
+
+unsafe fn pm_set_multiline(hwnd: HWND, text: &str) {
+    let normalized = text
+        .replace("\r\n", "\n")
+        .replace('\r', "")
+        .replace('\n', "\r\n");
+    SetWindowTextW(hwnd, to_wide(&normalized).as_ptr());
+}
+
+unsafe fn pm_get_multiline(hwnd: HWND) -> String {
+    get_text(hwnd).replace("\r\n", "\n").replace('\r', "\n")
+}
+
+unsafe fn pm_refresh_list(state: &PromptManagerState) {
+    SendMessageW(state.list, LB_RESETCONTENT, 0, 0);
+    for item in &state.prompts {
+        let label = item.label.trim();
+        let shown = if label.is_empty() { "（未命名）" } else { label };
+        let wide_label = to_wide(shown);
+        SendMessageW(state.list, LB_ADDSTRING, 0, wide_label.as_ptr() as LPARAM);
+    }
+    if let Some(idx) = state.selected {
+        if idx < state.prompts.len() {
+            SendMessageW(state.list, LB_SETCURSEL, idx, 0);
+        }
+    }
+}
+
+unsafe fn pm_load_selected(state: &mut PromptManagerState) {
+    state.syncing = true;
+    if let Some(item) = state.selected.and_then(|idx| state.prompts.get(idx)) {
+        SetWindowTextW(state.name_edit, to_wide(&item.label).as_ptr());
+        pm_set_multiline(state.text_edit, &item.prompt);
+    } else {
+        SetWindowTextW(state.name_edit, to_wide("").as_ptr());
+        SetWindowTextW(state.text_edit, to_wide("").as_ptr());
+    }
+    state.syncing = false;
+}
+
+unsafe fn pm_sync_current(state: &mut PromptManagerState) {
+    if state.syncing {
+        return;
+    }
+    let Some(idx) = state.selected else {
+        return;
+    };
+    if idx >= state.prompts.len() {
+        return;
+    }
+    let label = get_text(state.name_edit);
+    let prompt = pm_get_multiline(state.text_edit);
+    state.prompts[idx].label = label;
+    state.prompts[idx].prompt = prompt;
+    let label = state.prompts[idx].label.trim();
+    let shown = if label.is_empty() { "（未命名）" } else { label };
+    let wide_label = to_wide(shown);
+    state.syncing = true;
+    SendMessageW(state.list, LB_DELETESTRING, idx, 0);
+    SendMessageW(
+        state.list,
+        LB_INSERTSTRING,
+        idx,
+        wide_label.as_ptr() as LPARAM,
+    );
+    SendMessageW(state.list, LB_SETCURSEL, idx, 0);
+    state.syncing = false;
+}
+
+unsafe fn pm_mk_button(
+    parent: HWND,
+    text: &str,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    id: i32,
+    font: HFONT,
+    theme_fn: Option<SetWindowThemeFn>,
+) -> HWND {
+    let hinst = GetModuleHandleW(null_mut());
+    let hwnd = CreateWindowExW(
+        0,
+        to_wide("BUTTON").as_ptr(),
+        to_wide(text).as_ptr(),
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+        x,
+        y,
+        w,
+        h,
+        parent,
+        id as isize as HWND,
+        hinst,
+        null_mut(),
+    );
+    if !hwnd.is_null() {
+        apply_font(hwnd, font);
+        if let Some(set) = theme_fn {
+            let class = to_wide("DarkMode_Explorer");
+            set(hwnd, class.as_ptr(), null_mut());
+        }
+    }
+    hwnd
+}
+
+unsafe extern "system" fn prompt_manager_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_CREATE {
+        let cs = &*(lparam as *const CREATESTRUCTW);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
+        return 0;
+    }
+    let state_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut PromptManagerState;
+    if state_ptr.is_null() {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+    let state = &mut *state_ptr;
+    match msg {
+        WM_ERASEBKGND => {
+            let hdc = wparam as HDC;
+            let mut rc: RECT = std::mem::zeroed();
+            GetClientRect(hwnd, &mut rc);
+            FillRect(hdc, &rc, state.bg_brush);
+            1
+        }
+        WM_PAINT => {
+            let mut ps: PAINTSTRUCT = std::mem::zeroed();
+            let _hdc = BeginPaint(hwnd, &mut ps);
+            EndPaint(hwnd, &ps);
+            0
+        }
+        WM_CTLCOLORSTATIC => {
+            let hdc = wparam as HDC;
+            SetBkColor(hdc, state.bg_col);
+            SetTextColor(hdc, state.text_col);
+            state.bg_brush as LRESULT
+        }
+        WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
+            let hdc = wparam as HDC;
+            SetBkColor(hdc, state.input_bg_col);
+            SetTextColor(hdc, state.text_col);
+            state.input_brush as LRESULT
+        }
+        WM_CTLCOLORBTN => {
+            let hdc = wparam as HDC;
+            SetBkColor(hdc, state.bg_col);
+            SetTextColor(hdc, state.text_col);
+            state.bg_brush as LRESULT
+        }
+        WM_COMMAND => {
+            let id = (wparam & 0xFFFF) as i32;
+            let notify = ((wparam >> 16) & 0xFFFF) as u32;
+            let ctrl = lparam as HWND;
+            if state.syncing {
+                return 0;
+            }
+            if notify == EN_CHANGE && (ctrl == state.name_edit || ctrl == state.text_edit) {
+                pm_sync_current(state);
+                return 0;
+            }
+            if notify == LBN_SELCHANGE && ctrl == state.list {
+                let cur = SendMessageW(state.list, LB_GETCURSEL, 0, 0);
+                state.selected = if cur >= 0 && (cur as usize) < state.prompts.len() {
+                    Some(cur as usize)
+                } else {
+                    None
+                };
+                pm_load_selected(state);
+                return 0;
+            }
+            match id {
+                ID_PM_ADD => {
+                    pm_sync_current(state);
+                    state.prompts.push(ScreenshotPrompt {
+                        label: "新提示词".to_string(),
+                        prompt: String::new(),
+                    });
+                    state.selected = Some(state.prompts.len() - 1);
+                    pm_refresh_list(state);
+                    pm_load_selected(state);
+                    SetFocus(state.name_edit);
+                }
+                ID_PM_DELETE => {
+                    pm_sync_current(state);
+                    if let Some(idx) = state.selected {
+                        if idx < state.prompts.len() {
+                            state.prompts.remove(idx);
+                            state.selected = if state.prompts.is_empty() {
+                                None
+                            } else {
+                                Some(idx.min(state.prompts.len() - 1))
+                            };
+                            pm_refresh_list(state);
+                            pm_load_selected(state);
+                        }
+                    }
+                }
+                ID_PM_UP => {
+                    pm_sync_current(state);
+                    if let Some(idx) = state.selected {
+                        if idx > 0 && idx < state.prompts.len() {
+                            state.prompts.swap(idx - 1, idx);
+                            state.selected = Some(idx - 1);
+                            pm_refresh_list(state);
+                            pm_load_selected(state);
+                        }
+                    }
+                }
+                ID_PM_DOWN => {
+                    pm_sync_current(state);
+                    if let Some(idx) = state.selected {
+                        if idx + 1 < state.prompts.len() {
+                            state.prompts.swap(idx, idx + 1);
+                            state.selected = Some(idx + 1);
+                            pm_refresh_list(state);
+                            pm_load_selected(state);
+                        }
+                    }
+                }
+                ID_PM_RESTORE => {
+                    state.prompts = default_screenshot_prompts();
+                    state.selected = if state.prompts.is_empty() {
+                        None
+                    } else {
+                        Some(0)
+                    };
+                    pm_refresh_list(state);
+                    pm_load_selected(state);
+                }
+                IDOK => {
+                    pm_sync_current(state);
+                    let invalid = state.prompts.iter().any(|item| {
+                        item.label.trim().is_empty() || item.prompt.trim().is_empty()
+                    });
+                    if invalid {
+                        MessageBoxW(
+                            hwnd,
+                            to_wide("按钮名称和提示词内容不能为空。").as_ptr(),
+                            to_wide("快捷提示词").as_ptr(),
+                            MB_ICONWARNING,
+                        );
+                        return 0;
+                    }
+                    let cleaned = state
+                        .prompts
+                        .iter()
+                        .map(|item| ScreenshotPrompt {
+                            label: item.label.trim().to_string(),
+                            prompt: item.prompt.trim().to_string(),
+                        })
+                        .collect::<Vec<_>>();
+                    state.result = Some(cleaned);
+                    state.done = true;
+                    DestroyWindow(hwnd);
+                }
+                IDCANCEL => {
+                    state.result = None;
+                    state.done = true;
+                    DestroyWindow(hwnd);
+                }
+                _ => {}
+            }
+            0
+        }
+        WM_CLOSE => {
+            state.result = None;
+            state.done = true;
+            DestroyWindow(hwnd);
+            0
+        }
+        WM_DESTROY => {
+            state.done = true;
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+unsafe fn show_prompt_manager_dialog(
+    owner: HWND,
+    initial: &[ScreenshotPrompt],
+    dark_mode: bool,
+    dpi: u32,
+) -> Option<Vec<ScreenshotPrompt>> {
+    let (bg_col, text_col, input_bg_col) = if dark_mode {
+        (COL_DARK_BG, COL_DARK_TEXT, COL_DARK_CARD)
+    } else {
+        (COL_LIGHT_BG, COL_LIGHT_TEXT, COL_LIGHT_CARD)
+    };
+    let bg_brush = CreateSolidBrush(bg_col);
+    let input_brush = CreateSolidBrush(input_bg_col);
+    let font = create_dialog_font(dpi, 13, FW_NORMAL as i32);
+    let theme_fn = if dark_mode {
+        static PM_THEME: std::sync::OnceLock<Option<SetWindowThemeFn>> =
+            std::sync::OnceLock::new();
+        *PM_THEME.get_or_init(|| load_set_window_theme())
+    } else {
+        None
+    };
+    let state = Box::new(PromptManagerState {
+        bg_col,
+        text_col,
+        input_bg_col,
+        bg_brush,
+        input_brush,
+        font,
+        list: null_mut(),
+        name_edit: null_mut(),
+        text_edit: null_mut(),
+        prompts: initial.to_vec(),
+        selected: if initial.is_empty() { None } else { Some(0) },
+        syncing: false,
+        done: false,
+        result: None,
+    });
+    let state_ptr = Box::into_raw(state);
+    let hinst = GetModuleHandleW(null_mut());
+    let class_name = to_wide(PM_WINDOW_CLASS);
+    let mut wc: WNDCLASSEXW = std::mem::zeroed();
+    wc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
+    wc.lpfnWndProc = Some(prompt_manager_proc);
+    wc.hInstance = hinst;
+    wc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
+    wc.lpszClassName = class_name.as_ptr();
+    RegisterClassExW(&wc);
+
+    let want_cw = scale(540, dpi);
+    let want_ch = scale(400, dpi);
+    let hwnd = CreateWindowExW(
+        WS_EX_TOPMOST | WS_EX_DLGMODALFRAME,
+        class_name.as_ptr(),
+        to_wide("快捷提示词").as_ptr(),
+        WS_POPUP | WS_CAPTION | WS_SYSMENU,
+        0,
+        0,
+        want_cw,
+        want_ch,
+        owner,
+        null_mut(),
+        hinst,
+        state_ptr as *const _,
+    );
+    if hwnd.is_null() {
+        DeleteObject(font);
+        DeleteObject(bg_brush);
+        DeleteObject(input_brush);
+        drop(Box::from_raw(state_ptr));
+        return None;
+    }
+
+    let dark_flag: i32 = i32::from(dark_mode);
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+        &dark_flag as *const i32 as *const _,
+        std::mem::size_of::<i32>() as u32,
+    );
+    let corner_pref: i32 = DWMWCP_ROUND;
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+        &corner_pref as *const i32 as *const _,
+        std::mem::size_of::<i32>() as u32,
+    );
+    let border_bgr: u32 = if dark_mode {
+        0x0042_3630
+    } else {
+        0x00E6_DED8
+    };
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_BORDER_COLOR as u32,
+        &border_bgr as *const u32 as *const _,
+        std::mem::size_of::<u32>() as u32,
+    );
+
+    let mut wr: RECT = std::mem::zeroed();
+    let mut cr: RECT = std::mem::zeroed();
+    GetWindowRect(hwnd, &mut wr);
+    GetClientRect(hwnd, &mut cr);
+    let frame_w = (wr.right - wr.left) - (cr.right - cr.left);
+    let frame_h = (wr.bottom - wr.top) - (cr.bottom - cr.top);
+    let outer_w = want_cw + frame_w;
+    let outer_h = want_ch + frame_h;
+    let mut owner_rc: RECT = std::mem::zeroed();
+    GetWindowRect(owner, &mut owner_rc);
+    let x = owner_rc.left + ((owner_rc.right - owner_rc.left) - outer_w) / 2;
+    let y = owner_rc.top + ((owner_rc.bottom - owner_rc.top) - outer_h) / 2;
+    SetWindowPos(
+        hwnd,
+        null_mut(),
+        x,
+        y,
+        outer_w,
+        outer_h,
+        SWP_NOZORDER | SWP_NOACTIVATE,
+    );
+    GetClientRect(hwnd, &mut cr);
+    let cw = cr.right.max(1);
+    let ch = cr.bottom.max(1);
+    let margin = scale(14, dpi);
+    let bottom_h = scale(30, dpi);
+    let bottom_y = ch - margin - bottom_h;
+    let list_w = scale(150, dpi);
+    let small_h = scale(26, dpi);
+    let small_gap = scale(6, dpi);
+    let list_top = margin;
+    let list_bottom = bottom_y - scale(10, dpi) - small_h * 2 - small_gap;
+    let list_h = (list_bottom - list_top).max(scale(80, dpi));
+    let right_x = margin + list_w + scale(14, dpi);
+    let right_w = (cw - right_x - margin).max(scale(120, dpi));
+    let label_h = scale(20, dpi);
+    let edit_h = scale(26, dpi);
+    let name_edit_y = margin + label_h;
+    let prompt_label_y = name_edit_y + edit_h + scale(12, dpi);
+    let prompt_edit_y = prompt_label_y + label_h;
+    let prompt_h = (bottom_y - scale(10, dpi) - prompt_edit_y).max(scale(80, dpi));
+
+    let st = &mut *state_ptr;
+    let name_label = mk_static(hwnd, "按钮名称", right_x, margin, right_w, label_h);
+    apply_font(name_label, st.font);
+    let prompt_label = mk_static(
+        hwnd,
+        "提示词内容",
+        right_x,
+        prompt_label_y,
+        right_w,
+        label_h,
+    );
+    apply_font(prompt_label, st.font);
+
+    let list = CreateWindowExW(
+        WS_EX_CLIENTEDGE,
+        to_wide("LISTBOX").as_ptr(),
+        null_mut(),
+        WS_CHILD
+            | WS_VISIBLE
+            | WS_TABSTOP
+            | WS_VSCROLL
+            | (LBS_NOTIFY as u32)
+            | (LBS_NOINTEGRALHEIGHT as u32),
+        margin,
+        list_top,
+        list_w,
+        list_h,
+        hwnd,
+        null_mut(),
+        hinst,
+        null_mut(),
+    );
+    if !list.is_null() {
+        apply_font(list, st.font);
+        if let Some(set) = theme_fn {
+            let class = to_wide("DarkMode_Explorer");
+            set(list, class.as_ptr(), null_mut());
+        }
+    }
+    st.list = list;
+
+    let name_edit = CreateWindowExW(
+        WS_EX_CLIENTEDGE,
+        to_wide("EDIT").as_ptr(),
+        to_wide("").as_ptr(),
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | (ES_AUTOHSCROLL as u32),
+        right_x,
+        name_edit_y,
+        right_w,
+        edit_h,
+        hwnd,
+        null_mut(),
+        hinst,
+        null_mut(),
+    );
+    apply_font(name_edit, st.font);
+    st.name_edit = name_edit;
+
+    let prompt_edit = CreateWindowExW(
+        WS_EX_CLIENTEDGE,
+        to_wide("EDIT").as_ptr(),
+        to_wide("").as_ptr(),
+        WS_CHILD
+            | WS_VISIBLE
+            | WS_TABSTOP
+            | WS_VSCROLL
+            | (ES_MULTILINE as u32)
+            | (ES_AUTOVSCROLL as u32)
+            | (ES_WANTRETURN as u32),
+        right_x,
+        prompt_edit_y,
+        right_w,
+        prompt_h,
+        hwnd,
+        null_mut(),
+        hinst,
+        null_mut(),
+    );
+    apply_font(prompt_edit, st.font);
+    st.text_edit = prompt_edit;
+
+    let small_gap_x = scale(4, dpi);
+    let btn_w = ((list_w - small_gap_x) / 2).max(scale(48, dpi));
+    let row1_y = list_top + list_h + scale(8, dpi);
+    let row2_y = row1_y + small_h + small_gap;
+    let add_btn = pm_mk_button(hwnd, "新增", margin, row1_y, btn_w, small_h, ID_PM_ADD, st.font, theme_fn);
+    let del_btn = pm_mk_button(
+        hwnd,
+        "删除",
+        margin + btn_w + small_gap_x,
+        row1_y,
+        btn_w,
+        small_h,
+        ID_PM_DELETE,
+        st.font,
+        theme_fn,
+    );
+    let up_btn = pm_mk_button(hwnd, "上移", margin, row2_y, btn_w, small_h, ID_PM_UP, st.font, theme_fn);
+    let down_btn = pm_mk_button(
+        hwnd,
+        "下移",
+        margin + btn_w + small_gap_x,
+        row2_y,
+        btn_w,
+        small_h,
+        ID_PM_DOWN,
+        st.font,
+        theme_fn,
+    );
+    let restore_btn = pm_mk_button(hwnd, "恢复默认", margin, bottom_y, scale(92, dpi), bottom_h, ID_PM_RESTORE, st.font, theme_fn);
+    let bottom_btn_w = scale(84, dpi);
+    let cancel_x = cw - margin - bottom_btn_w;
+    let ok_x = cancel_x - scale(8, dpi) - bottom_btn_w;
+    let ok_btn = pm_mk_button(hwnd, "确定", ok_x, bottom_y, bottom_btn_w, bottom_h, IDOK, st.font, theme_fn);
+    let cancel_btn = pm_mk_button(hwnd, "取消", cancel_x, bottom_y, bottom_btn_w, bottom_h, IDCANCEL, st.font, theme_fn);
+
+    pm_refresh_list(st);
+    pm_load_selected(st);
+    ShowWindow(hwnd, SW_SHOW);
+    force_foreground_window(hwnd);
+    if !initial.is_empty() {
+        SetFocus(name_edit);
+    } else if !add_btn.is_null() {
+        SetFocus(add_btn);
+    }
+
+    let mut msg: MSG = std::mem::zeroed();
+    while !(*state_ptr).done {
+        let ret = GetMessageW(&mut msg, null_mut(), 0, 0);
+        if ret <= 0 {
+            if ret == 0 {
+                PostQuitMessage(msg.wParam as i32);
+            }
+            break;
+        }
+        let st_ref = &*state_ptr;
+        let multiline_enter = msg.message == WM_KEYDOWN
+            && msg.wParam as u32 == VK_RETURN as u32
+            && msg.hwnd == st_ref.text_edit;
+        if multiline_enter {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        } else if IsDialogMessageW(hwnd, &msg) == 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+
+    let result = (*state_ptr).result.take();
+    DestroyWindow(hwnd);
+    let state = Box::from_raw(state_ptr);
+    DeleteObject(state.font);
+    DeleteObject(state.bg_brush);
+    DeleteObject(state.input_brush);
+    drop(state);
+    let _ = (del_btn, up_btn, down_btn, restore_btn, ok_btn, cancel_btn);
+    result
+}
+
 unsafe extern "system" fn settings_dialog_proc(
     hwnd: HWND,
     msg: u32,
@@ -2477,6 +3106,25 @@ unsafe extern "system" fn settings_dialog_proc(
         let id = (wparam & 0xFFFF) as i32;
         if id == ID_EDIT_HOTZONE {
             handle_edit_hotzone(hwnd, state_ptr);
+            return 0;
+        }
+        if id == ID_MANAGE_SHOT_PROMPTS {
+            let (initial, dark_mode, dpi) = {
+                let state = &mut *state_ptr;
+                end_recording(state);
+                (
+                    state.screenshot_prompts_draft.clone(),
+                    state.bg_col == COL_DARK_BG,
+                    state.dpi,
+                )
+            };
+            EnableWindow(hwnd, 0);
+            let updated = show_prompt_manager_dialog(hwnd, &initial, dark_mode, dpi);
+            EnableWindow(hwnd, 1);
+            if let Some(items) = updated {
+                (*state_ptr).screenshot_prompts_draft = items;
+            }
+            force_foreground_window(hwnd);
             return 0;
         }
         if id == ID_BROWSE_DOWNLOAD_DIR {

@@ -28,8 +28,9 @@ use animator::{
 };
 use config::{
     config_path, format_dimension, format_horizontal_pos, format_pct_value, format_theme,
-    load_or_create_config, normalize_hot_zone, save_ini_sites, update_ini_key, AnimStyle, Config,
-    Dimension, HorizontalPos, HostType, HotkeySpec, SiteEntry, Theme,
+    load_or_create_config, normalize_hot_zone, save_ini_screenshot_prompts, save_ini_sites,
+    update_ini_key, AnimStyle, Config, Dimension, HorizontalPos, HostType, HotkeySpec, SiteEntry,
+    Theme,
 };
 use edge::{
     activate_edge_window, apply_edge_window_theme, close_edge_window, find_edge_exe,
@@ -922,6 +923,8 @@ impl AppState {
             }
             self.cfg.screenshot_hotkey = res.screenshot_hotkey.clone();
             self.cfg.screenshot_target_site = res.screenshot_target_site.trim().to_string();
+            self.cfg.screenshot_prompts = res.screenshot_prompts.clone();
+            let _ = save_ini_screenshot_prompts(&self.cfg_path, &self.cfg.screenshot_prompts);
             if !self.register_screenshot_hotkey() {
                 self.cfg.screenshot_hotkey = old_screenshot_hotkey.clone();
                 let raw_old_shot = old_screenshot_hotkey
@@ -1939,7 +1942,7 @@ impl AppState {
                 Sleep(60);
             }
         }
-        let shot = screenshot::capture_region_interactive();
+        let shot = screenshot::capture_region_interactive(self.cfg.theme, &self.cfg.screenshot_prompts);
         self.screenshot_active = false;
         let Some(shot) = shot else {
             return;
@@ -1968,15 +1971,23 @@ impl AppState {
         self.switch_site(target_idx, true);
         if self.webview_mode() {
             if let Some(host) = &mut self.host {
-                host.paste_screenshot_to_site(target_idx, shot.png_bytes, shot.dib_bytes);
+                host.paste_screenshot_to_site(
+                    target_idx,
+                    shot.png_bytes,
+                    shot.dib_bytes,
+                    shot.prompt,
+                );
             }
         } else {
             screenshot::write_dib_to_clipboard(&shot.dib_bytes);
             if let Some(tray) = &self.tray {
-                tray.show_balloon(
-                    "TopPeek",
-                    "截图已复制到剪贴板，请按 Ctrl+V 粘贴到输入框",
-                );
+                let body = if let Some(prompt) = &shot.prompt {
+                    let preview: String = prompt.chars().take(80).collect();
+                    format!("截图已复制到剪贴板，请按 Ctrl+V 粘贴；提示词：{preview}")
+                } else {
+                    "截图已复制到剪贴板，请按 Ctrl+V 粘贴到输入框".to_string()
+                };
+                tray.show_balloon("TopPeek", &body);
             }
         }
     }

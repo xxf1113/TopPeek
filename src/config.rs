@@ -32,6 +32,29 @@ pub struct SiteEntry {
     pub url: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScreenshotPrompt {
+    pub label: String,
+    pub prompt: String,
+}
+
+pub fn default_screenshot_prompts() -> Vec<ScreenshotPrompt> {
+    vec![
+        ScreenshotPrompt {
+            label: "讲解".to_string(),
+            prompt: "详细讲解这道题".to_string(),
+        },
+        ScreenshotPrompt {
+            label: "整理".to_string(),
+            prompt: "整理，简单符号用unicode，公式行内用 $...$，独立公式用 $$...$$".to_string(),
+        },
+        ScreenshotPrompt {
+            label: "翻译".to_string(),
+            prompt: "翻译成自然流畅的中文".to_string(),
+        },
+    ]
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnimStyle {
     Pop,
@@ -83,6 +106,7 @@ pub struct Config {
     pub toggle_hotkey: Option<HotkeySpec>,
     pub screenshot_hotkey: Option<HotkeySpec>,
     pub screenshot_target_site: String,
+    pub screenshot_prompts: Vec<ScreenshotPrompt>,
     pub keep_open_when_focused: bool,
     pub preload_default_site: bool,
     pub auto_focus_on_show: bool,
@@ -177,6 +201,12 @@ Portable=0
 UserDataDir=
 ; 自定义下载目录（留空=系统默认下载目录；支持绝对路径或相对 EXE 目录，仅 WebView2，即时生效）
 DownloadDir=
+
+[ScreenshotPrompts]
+; 截图浮条自定义快捷提示词，格式：序号=按钮名称|提示词内容（换行用 \n 表示）
+1=讲解|详细讲解这道题
+2=整理|整理，简单符号用unicode，公式行内用 $...$，独立公式用 $$...$$
+3=翻译|翻译成自然流畅的中文
 "#;
 
 impl Default for Config {
@@ -216,6 +246,7 @@ impl Default for Config {
             toggle_hotkey: parse_hotkey("Ctrl+Alt+Space"),
             screenshot_hotkey: parse_hotkey("Ctrl+Alt+A"),
             screenshot_target_site: String::new(),
+            screenshot_prompts: default_screenshot_prompts(),
             keep_open_when_focused: false,
             preload_default_site: true,
             auto_focus_on_show: true,
@@ -371,6 +402,8 @@ pub fn parse_ini(content: &str) -> Config {
     let mut section = String::new();
     let mut raw_sites: Vec<(Option<i32>, usize, SiteEntry)> = Vec::new();
     let mut saw_sites_section = false;
+    let mut raw_prompts: Vec<(Option<i32>, usize, ScreenshotPrompt)> = Vec::new();
+    let mut saw_prompts_section = false;
     let mut saw_pos_x = false;
 
     let clean = content.strip_prefix('\u{feff}').unwrap_or(content);
@@ -384,6 +417,8 @@ pub fn parse_ini(content: &str) -> Config {
             section = line[1..line.len() - 1].trim().to_ascii_lowercase();
             if section == "sites" {
                 saw_sites_section = true;
+            } else if section == "screenshotprompts" {
+                saw_prompts_section = true;
             }
             continue;
         }
@@ -439,6 +474,21 @@ pub fn parse_ini(content: &str) -> Config {
                 if let Some(entry) = parse_site_entry(val) {
                     let order = key.parse::<i32>().ok();
                     raw_sites.push((order, idx, entry));
+                }
+            }
+            "screenshotprompts" => {
+                if let Some((label, prompt)) = val.split_once('|') {
+                    let label = label.trim();
+                    if !label.is_empty() {
+                        raw_prompts.push((
+                            key.parse::<i32>().ok(),
+                            idx,
+                            ScreenshotPrompt {
+                                label: label.to_string(),
+                                prompt: unescape_prompt_value(prompt),
+                            },
+                        ));
+                    }
                 }
             }
             "trigger" => match key.to_ascii_lowercase().as_str() {
@@ -556,6 +606,10 @@ pub fn parse_ini(content: &str) -> Config {
             raw_sites.sort_by_key(|(num, line_idx, _)| (num.unwrap_or(i32::MAX), *line_idx));
             cfg.sites = raw_sites.into_iter().map(|(_, _, entry)| entry).collect();
         }
+    }
+    if saw_prompts_section {
+        raw_prompts.sort_by_key(|(num, line_idx, _)| (num.unwrap_or(i32::MAX), *line_idx));
+        cfg.screenshot_prompts = raw_prompts.into_iter().map(|(_, _, prompt)| prompt).collect();
     }
 
     cfg
@@ -773,6 +827,112 @@ pub fn save_ini_sites(path: &Path, sites: &[SiteEntry]) -> bool {
         }
         new_lines.push("[Sites]".to_string());
         append_site_lines(&mut new_lines);
+    }
+
+    let mut out = String::new();
+    if has_bom {
+        out.push('\u{feff}');
+    }
+    out.push_str(&new_lines.join(eol));
+    if had_trailing_newline {
+        out.push_str(eol);
+    }
+    fs::write(path, out).is_ok()
+}
+
+pub fn escape_prompt_value(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\r' => {}
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+pub fn unescape_prompt_value(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('\\') => out.push('\\'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+pub fn save_ini_screenshot_prompts(path: &Path, prompts: &[ScreenshotPrompt]) -> bool {
+    let raw = fs::read_to_string(path).unwrap_or_else(|_| DEFAULT_CONFIG_INI.to_string());
+    let eol = if raw.contains("\r\n") { "\r\n" } else { "\n" };
+    let clean = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+    let has_bom = raw.starts_with('\u{feff}');
+    let had_trailing_newline = clean.ends_with('\n');
+
+    let old_lines: Vec<String> = clean.lines().map(|l| l.to_string()).collect();
+    let mut new_lines: Vec<String> = Vec::with_capacity(old_lines.len() + prompts.len() + 2);
+    let mut current_section = String::new();
+    let mut saw_prompts = false;
+    let mut wrote_prompts = false;
+
+    let append_prompt_lines = |dst: &mut Vec<String>| {
+        for (idx, item) in prompts.iter().enumerate() {
+            dst.push(format!(
+                "{}={}|{}",
+                idx + 1,
+                item.label,
+                escape_prompt_value(&item.prompt)
+            ));
+        }
+    };
+
+    for line in old_lines {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            if current_section == "screenshotprompts" && !wrote_prompts {
+                append_prompt_lines(&mut new_lines);
+                wrote_prompts = true;
+            }
+            current_section = trimmed[1..trimmed.len() - 1].trim().to_ascii_lowercase();
+            if current_section == "screenshotprompts" {
+                saw_prompts = true;
+            }
+            new_lines.push(line);
+            continue;
+        }
+
+        if current_section == "screenshotprompts" {
+            if trimmed.is_empty() || trimmed.starts_with(';') || trimmed.starts_with('#') {
+                if !wrote_prompts {
+                    new_lines.push(line);
+                }
+            }
+            continue;
+        }
+
+        new_lines.push(line);
+    }
+
+    if saw_prompts && !wrote_prompts {
+        append_prompt_lines(&mut new_lines);
+    } else if !saw_prompts {
+        if !new_lines.last().is_some_and(|l| l.is_empty()) {
+            new_lines.push(String::new());
+        }
+        new_lines.push("[ScreenshotPrompts]".to_string());
+        append_prompt_lines(&mut new_lines);
     }
 
     let mut out = String::new();

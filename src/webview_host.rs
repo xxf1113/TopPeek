@@ -219,6 +219,7 @@ const FETCH_HIRES_FAVICON_JS: &str = r#"(() => {
 })();"#;
 
 const SCREENSHOT_INJECT_TEMPLATE: &str = r##"(() => {
+  const promptText = __TP_SHOT_PROMPT__;
   const run = () => {
     try {
       const hint = /prompt|message|ask|提问|输入/i;
@@ -273,10 +274,67 @@ const SCREENSHOT_INJECT_TEMPLATE: &str = r##"(() => {
         cancelable: true
       });
       target.dispatchEvent(event);
+      if (typeof promptText === 'string' && promptText.length > 0) {
+        setTimeout(() => insertPrompt(target, promptText), 80);
+      }
       return 'ok';
     } catch (_) {
       return 'fallback';
     }
+  };
+  const insertPrompt = (target, text) => {
+    try {
+      let el = target;
+      const tagOf = (node) => (node && node.tagName ? String(node.tagName).toUpperCase() : '');
+      const isEditable = (node) =>
+        node && (tagOf(node) === 'TEXTAREA' || tagOf(node) === 'INPUT' || node.isContentEditable ||
+          (node.getAttribute && node.getAttribute('contenteditable') === 'true'));
+      if (!isEditable(el) && el.querySelector) {
+        const inner = el.querySelector('textarea, input[type="text"], input:not([type]), [contenteditable="true"], .ql-editor');
+        if (inner) el = inner;
+      }
+      const tag = tagOf(el);
+      if (tag === 'TEXTAREA' || tag === 'INPUT') {
+        el.focus();
+        const proto = tag === 'INPUT' ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
+        let setter = null;
+        try {
+          setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set || null;
+        } catch (_) {}
+        if (setter) {
+          try {
+            setter.call(el, text);
+          } catch (_) {
+            el.value = text;
+          }
+        } else {
+          el.value = text;
+        }
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        return;
+      }
+      if (el.isContentEditable || (el.getAttribute && el.getAttribute('contenteditable') === 'true')) {
+        el.focus();
+        const putCaretAtEnd = () => {
+          try {
+            const sel = window.getSelection?.();
+            if (!sel) return;
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            range.collapse(false);
+            sel.removeAllRanges();
+            sel.addRange(range);
+          } catch (_) {}
+        };
+        putCaretAtEnd();
+        try { document.execCommand('insertText', false, text); } catch (_) {}
+        if (!(el.textContent || '').includes(text)) {
+          el.textContent = text;
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          putCaretAtEnd();
+        }
+      }
+    } catch (_) {}
   };
   const delay = __TP_SHOT_DELAY__;
   if (delay <= 0) return run();
@@ -313,9 +371,33 @@ fn encode_base64(bytes: &[u8]) -> String {
     out
 }
 
-fn screenshot_inject_script(png_base64: &str, delay_ms: u32) -> String {
+fn json_escape_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
+            ch if (ch as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", ch as u32)),
+            ch => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn screenshot_inject_script(png_base64: &str, prompt: Option<&str>, delay_ms: u32) -> String {
+    let prompt_json = prompt
+        .map(json_escape_string)
+        .unwrap_or_else(|| "null".to_string());
     SCREENSHOT_INJECT_TEMPLATE
         .replace("__TP_SHOT_B64__", png_base64)
+        .replace("__TP_SHOT_PROMPT__", &prompt_json)
         .replace("__TP_SHOT_DELAY__", &delay_ms.to_string())
 }
 
@@ -333,6 +415,7 @@ struct PendingScreenshot {
     site_idx: usize,
     png_bytes: Vec<u8>,
     dib_bytes: Vec<u8>,
+    prompt: Option<String>,
     created_at: Instant,
 }
 
@@ -426,7 +509,11 @@ impl HostCore {
             return Some(NavScreenshotAction::Fallback(pending.dib_bytes));
         };
         self.pending_fallback_dib = Some(pending.dib_bytes.clone());
-        let script = screenshot_inject_script(&encode_base64(&pending.png_bytes), 450);
+        let script = screenshot_inject_script(
+            &encode_base64(&pending.png_bytes),
+            pending.prompt.as_deref(),
+            450,
+        );
         Some(NavScreenshotAction::Inject { webview, script })
     }
 
@@ -1129,6 +1216,7 @@ impl PanelHost {
         site_idx: usize,
         png_bytes: Vec<u8>,
         dib_bytes: Vec<u8>,
+        prompt: Option<String>,
     ) {
         let (webview, ctrl_hwnd) = {
             let mut core = self.core.borrow_mut();
@@ -1144,7 +1232,8 @@ impl PanelHost {
             (ready, core.controller_hwnd)
         };
         if let Some(webview) = webview {
-            let script = screenshot_inject_script(&encode_base64(&png_bytes), 0);
+            let script =
+                screenshot_inject_script(&encode_base64(&png_bytes), prompt.as_deref(), 0);
             let dib_for_handler = dib_bytes.clone();
             let handler = ExecuteScriptCompletedHandler::create(Box::new(
                 move |hr: windows::core::Result<()>,
@@ -1187,6 +1276,7 @@ impl PanelHost {
             site_idx,
             png_bytes,
             dib_bytes,
+            prompt,
             created_at: Instant::now(),
         });
         core.pending_fallback_dib = None;
