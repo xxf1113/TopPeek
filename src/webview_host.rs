@@ -1161,13 +1161,8 @@ impl PanelHost {
     }
 
     pub fn set_visible(&mut self, visible: bool) {
-        let target_alpha = {
-            let mut core = self.core.borrow_mut();
-            core.visible = visible;
-            core.target_alpha()
-        };
+        self.core.borrow_mut().visible = visible;
         unsafe {
-            SetLayeredWindowAttributes(self.hwnd, 0, target_alpha, LWA_ALPHA);
             ShowWindow(self.hwnd, if visible { SW_SHOWNOACTIVATE } else { SW_HIDE });
         }
     }
