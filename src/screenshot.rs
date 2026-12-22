@@ -15,8 +15,8 @@ use windows_sys::Win32::Graphics::GdiPlus::{
     FillModeAlternate, GdipAddPathArc, GdipClosePathFigure, GdipCreateBitmapFromHBITMAP,
     GdipCreateFromHDC, GdipCreatePath, GdipCreatePen1, GdipCreateSolidFill, GdipDeleteBrush,
     GdipDeleteGraphics, GdipDeletePath, GdipDeletePen, GdipDisposeImage, GdipDrawRectangleI,
-    GdipFillPath, GdipFillRectangleI, GdipSaveImageToFile, GdipSetSmoothingMode, GpBitmap, GpBrush,
-    GpGraphics, GpImage, GpPath, GpPen, GpSolidFill, SmoothingModeAntiAlias, UnitPixel,
+    GdipFillPath, GdipSaveImageToFile, GdipSetSmoothingMode, GpBitmap, GpBrush, GpGraphics, GpImage,
+    GpPath, GpPen, GpSolidFill, SmoothingModeAntiAlias, UnitPixel,
 };
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
@@ -33,7 +33,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GWLP_USERDATA, IDC_CROSS, MSG, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
     SM_YVIRTUALSCREEN, SW_SHOW, WM_CLOSE, WM_CREATE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WNDCLASSEXW,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const OVERLAY_CLASS: &str = "TopPeekScreenshotOverlay";
@@ -55,6 +55,9 @@ pub struct CapturedScreenshot {
 
 struct OverlayState {
     desk_dc: HDC,
+    dim_dc: HDC,
+    buf_dc: HDC,
+    font: *mut c_void,
     vw: i32,
     vh: i32,
     drag_start: Option<POINT>,
@@ -91,6 +94,34 @@ impl Drop for SectionSurface {
             SelectObject(self.dc, self.old);
             DeleteObject(self.bmp);
             DeleteDC(self.dc);
+        }
+    }
+}
+
+struct OwnedSurface {
+    dc: HDC,
+    bmp: *mut c_void,
+    old: HGDIOBJ,
+}
+
+impl Drop for OwnedSurface {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.old);
+            DeleteObject(self.bmp);
+            DeleteDC(self.dc);
+        }
+    }
+}
+
+struct OverlayFont(*mut c_void);
+
+impl Drop for OverlayFont {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                DeleteObject(self.0);
+            }
         }
     }
 }
@@ -182,40 +213,39 @@ unsafe fn paint_overlay(hwnd: HWND, state: &OverlayState) {
     let w = (rc.right - rc.left).max(1);
     let h = (rc.bottom - rc.top).max(1);
 
-    let mem_dc = CreateCompatibleDC(hdc);
-    if mem_dc.is_null() {
-        EndPaint(hwnd, &ps);
-        return;
-    }
-    let mem_bmp = CreateCompatibleBitmap(hdc, w, h);
-    if mem_bmp.is_null() {
-        DeleteDC(mem_dc);
-        EndPaint(hwnd, &ps);
-        return;
-    }
-    let old_bmp = SelectObject(mem_dc, mem_bmp);
-    BitBlt(mem_dc, 0, 0, w, h, state.desk_dc, 0, 0, SRCCOPY);
+    BitBlt(state.buf_dc, 0, 0, w, h, state.dim_dc, 0, 0, SRCCOPY);
 
-    let selection = state
+    let selected = state
         .drag_start
-        .map(|start| selection_rect(state.vw, state.vh, start, state.drag_current));
-    let selected = selection.filter(|r| r.right > r.left && r.bottom > r.top);
-
-    let mut dim_font: *mut c_void = null_mut();
-    let mut old_font: HGDIOBJ = null_mut();
-    let mut text_wide: Vec<u16> = Vec::new();
-    let mut cap_rect = RECT {
-        left: 0,
-        top: 0,
-        right: 0,
-        bottom: 0,
-    };
+        .map(|start| selection_rect(state.vw, state.vh, start, state.drag_current))
+        .filter(|r| r.right > r.left && r.bottom > r.top);
 
     if let Some(sel) = selected {
-        dim_font = create_overlay_font();
-        if !dim_font.is_null() {
-            old_font = SelectObject(mem_dc, dim_font);
-            SetBkMode(mem_dc, TRANSPARENT as i32);
+        BitBlt(
+            state.buf_dc,
+            sel.left,
+            sel.top,
+            sel.right - sel.left,
+            sel.bottom - sel.top,
+            state.desk_dc,
+            sel.left,
+            sel.top,
+            SRCCOPY,
+        );
+
+        let mut used_font = false;
+        let mut old_font: HGDIOBJ = null_mut();
+        let mut text_wide: Vec<u16> = Vec::new();
+        let mut cap_rect = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        if !state.font.is_null() {
+            old_font = SelectObject(state.buf_dc, state.font);
+            used_font = true;
+            SetBkMode(state.buf_dc, TRANSPARENT as i32);
             text_wide = wide(&format!("{} × {}", sel.right - sel.left, sel.bottom - sel.top));
             let mut measure = RECT {
                 left: 0,
@@ -224,7 +254,7 @@ unsafe fn paint_overlay(hwnd: HWND, state: &OverlayState) {
                 bottom: 0,
             };
             DrawTextW(
-                mem_dc,
+                state.buf_dc,
                 text_wide.as_ptr(),
                 -1,
                 &mut measure,
@@ -249,41 +279,10 @@ unsafe fn paint_overlay(hwnd: HWND, state: &OverlayState) {
                 bottom: cap_top + cap_h,
             };
         }
-    }
 
-    let mut g: *mut GpGraphics = null_mut();
-    if GdipCreateFromHDC(mem_dc, &mut g) == 0 && !g.is_null() {
-        GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
-        let mut mask_brush: *mut GpSolidFill = null_mut();
-        if GdipCreateSolidFill(argb(128, 0, 0, 0), &mut mask_brush) == 0 && !mask_brush.is_null() {
-            let brush = mask_brush as *mut GpBrush;
-            if let Some(sel) = selected {
-                if sel.top > 0 {
-                    GdipFillRectangleI(g, brush, 0, 0, w, sel.top);
-                }
-                if sel.bottom < h {
-                    GdipFillRectangleI(g, brush, 0, sel.bottom, w, h - sel.bottom);
-                }
-                if sel.left > 0 {
-                    GdipFillRectangleI(g, brush, 0, sel.top, sel.left, sel.bottom - sel.top);
-                }
-                if sel.right < w {
-                    GdipFillRectangleI(
-                        g,
-                        brush,
-                        sel.right,
-                        sel.top,
-                        w - sel.right,
-                        sel.bottom - sel.top,
-                    );
-                }
-            } else {
-                GdipFillRectangleI(g, brush, 0, 0, w, h);
-            }
-            GdipDeleteBrush(mask_brush as *mut GpBrush);
-        }
-
-        if let Some(sel) = selected {
+        let mut g: *mut GpGraphics = null_mut();
+        if GdipCreateFromHDC(state.buf_dc, &mut g) == 0 && !g.is_null() {
+            GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
             let mut pen: *mut GpPen = null_mut();
             if GdipCreatePen1(argb(255, 0, 120, 212), 2.0, UnitPixel, &mut pen) == 0
                 && !pen.is_null()
@@ -302,29 +301,25 @@ unsafe fn paint_overlay(hwnd: HWND, state: &OverlayState) {
                 let radius = (cap_rect.bottom - cap_rect.top) as f32 / 2.0;
                 fill_round_rect(g, &cap_rect, radius, argb(204, 24, 26, 31));
             }
+            GdipDeleteGraphics(g);
         }
-        GdipDeleteGraphics(g);
+
+        if used_font {
+            SetBkMode(state.buf_dc, TRANSPARENT as i32);
+            SetTextColor(state.buf_dc, 0x00FF_FFFF);
+            let mut text_rect = cap_rect;
+            DrawTextW(
+                state.buf_dc,
+                text_wide.as_ptr(),
+                -1,
+                &mut text_rect,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            SelectObject(state.buf_dc, old_font);
+        }
     }
 
-    if !dim_font.is_null() {
-        SetBkMode(mem_dc, TRANSPARENT as i32);
-        SetTextColor(mem_dc, 0x00FF_FFFF);
-        let mut text_rect = cap_rect;
-        DrawTextW(
-            mem_dc,
-            text_wide.as_ptr(),
-            -1,
-            &mut text_rect,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-        );
-        SelectObject(mem_dc, old_font);
-        DeleteObject(dim_font);
-    }
-
-    BitBlt(hdc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY);
-    SelectObject(mem_dc, old_bmp);
-    DeleteObject(mem_bmp);
-    DeleteDC(mem_dc);
+    BitBlt(hdc, 0, 0, w, h, state.buf_dc, 0, 0, SRCCOPY);
     EndPaint(hwnd, &ps);
 }
 
@@ -360,7 +355,11 @@ unsafe extern "system" fn overlay_wnd_proc(
         }
         WM_MOUSEMOVE => {
             if state.drag_start.is_some() {
-                state.drag_current = clamp_point(state.vw, state.vh, point_from_lparam(lparam));
+                let next = clamp_point(state.vw, state.vh, point_from_lparam(lparam));
+                if next.x == state.drag_current.x && next.y == state.drag_current.y {
+                    return 0;
+                }
+                state.drag_current = next;
                 InvalidateRect(hwnd, null_mut(), 0);
             }
             0
@@ -498,8 +497,73 @@ pub fn capture_region_interactive() -> Option<CapturedScreenshot> {
             old: old_desk,
         };
 
+        let mut dim_bmi: BITMAPINFO = std::mem::zeroed();
+        dim_bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        dim_bmi.bmiHeader.biWidth = vw;
+        dim_bmi.bmiHeader.biHeight = -vh;
+        dim_bmi.bmiHeader.biPlanes = 1;
+        dim_bmi.bmiHeader.biBitCount = 32;
+        dim_bmi.bmiHeader.biCompression = BI_RGB;
+        let mut dim_bits: *mut c_void = null_mut();
+        let dim_dc = CreateCompatibleDC(desk.dc);
+        if dim_dc.is_null() {
+            return None;
+        }
+        let dim_bmp = CreateDIBSection(
+            desk.dc,
+            &dim_bmi,
+            DIB_RGB_COLORS,
+            &mut dim_bits,
+            null_mut(),
+            0,
+        );
+        if dim_bmp.is_null() || dim_bits.is_null() {
+            if !dim_bmp.is_null() {
+                DeleteObject(dim_bmp);
+            }
+            DeleteDC(dim_dc);
+            return None;
+        }
+        let old_dim = SelectObject(dim_dc, dim_bmp);
+        let dim = OwnedSurface {
+            dc: dim_dc,
+            bmp: dim_bmp,
+            old: old_dim,
+        };
+        if BitBlt(dim.dc, 0, 0, vw, vh, desk.dc, 0, 0, SRCCOPY) == 0 {
+            return None;
+        }
+        let dim_len = (vw as usize)
+            .saturating_mul(vh as usize)
+            .saturating_mul(4);
+        let dim_pixels = std::slice::from_raw_parts_mut(dim_bits as *mut u8, dim_len);
+        for byte in dim_pixels {
+            *byte >>= 1;
+        }
+
+        let buf_dc = CreateCompatibleDC(desk.dc);
+        if buf_dc.is_null() {
+            return None;
+        }
+        let buf_bmp = CreateCompatibleBitmap(desk.dc, vw, vh);
+        if buf_bmp.is_null() {
+            DeleteDC(buf_dc);
+            return None;
+        }
+        let old_buf = SelectObject(buf_dc, buf_bmp);
+        let buf = OwnedSurface {
+            dc: buf_dc,
+            bmp: buf_bmp,
+            old: old_buf,
+        };
+
+        let font = OverlayFont(create_overlay_font());
+
         let state_ptr = Box::into_raw(Box::new(OverlayState {
             desk_dc: desk.dc,
+            dim_dc: dim.dc,
+            buf_dc: buf.dc,
+            font: font.0,
             vw,
             vh,
             drag_start: None,
@@ -513,7 +577,7 @@ pub fn capture_region_interactive() -> Option<CapturedScreenshot> {
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             class_name.as_ptr(),
             wide("TopPeek Screenshot").as_ptr(),
-            WS_POPUP | WS_VISIBLE,
+            WS_POPUP,
             vx,
             vy,
             vw,
@@ -527,9 +591,9 @@ pub fn capture_region_interactive() -> Option<CapturedScreenshot> {
             drop(Box::from_raw(state_ptr));
             return None;
         }
+        ShowWindow(hwnd, SW_SHOW);
         SetForegroundWindow(hwnd);
         SetFocus(hwnd);
-        ShowWindow(hwnd, SW_SHOW);
         UpdateWindow(hwnd);
 
         let mut msg: MSG = std::mem::zeroed();
