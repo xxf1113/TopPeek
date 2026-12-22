@@ -636,7 +636,7 @@ impl AppState {
 
         let dpi = self.mon.dpi;
         let win_w = ((620.0 * dpi as f64) / 96.0).round() as i32;
-        let win_h = ((440.0 * dpi as f64) / 96.0).round() as i32;
+        let win_h = ((508.0 * dpi as f64) / 96.0).round() as i32;
         let (anchor_x, anchor_y) = if matches!(self.panel_state, PanelState::Shown) {
             (
                 self.geom.vis_x + self.geom.vis_w / 2 - win_w / 2,
@@ -669,6 +669,7 @@ impl AppState {
         let old_host_type = self.cfg.host_type;
         let old_portable = self.cfg.portable;
         let old_user_data_dir = self.cfg.user_data_dir.clone();
+        let old_download_dir = self.cfg.download_dir.clone();
 
         let result = settings_dialog::show_settings_dialog(
             &self.cfg,
@@ -815,6 +816,12 @@ impl AppState {
                 "UserDataDir",
                 res.user_data_dir.trim(),
             );
+            update_ini_key(
+                &self.cfg_path,
+                "Behavior",
+                "DownloadDir",
+                res.download_dir.trim(),
+            );
 
             // ---- 更新运行态配置 ----
             self.cfg.theme = res.theme;
@@ -836,6 +843,7 @@ impl AppState {
             self.cfg.max_preload_sites = res.max_preload_sites;
             self.cfg.portable = res.portable;
             self.cfg.user_data_dir = res.user_data_dir.trim().to_string();
+            self.cfg.download_dir = res.download_dir;
             // host_type 仅在重启后生效：运行态不中途切换引擎，避免面板状态错乱。
 
             // ---- 热键：重新注册，失败回退旧热键并提示 ----
@@ -875,6 +883,12 @@ impl AppState {
             // ---- 预加载上限：WebView2 下按新上限重新规划 ----
             if res.max_preload_sites != old_max_preload && self.webview_mode() {
                 self.sync_web_sites();
+            }
+
+            if self.cfg.download_dir != old_download_dir && self.webview_mode() {
+                if let Some(host) = &self.host {
+                    host.set_download_dir(&self.cfg.download_dir);
+                }
             }
 
             // ---- 宿主 / 数据目录：重启后生效，这里只提示 ----
@@ -3024,6 +3038,7 @@ impl AppState {
         self.register_configured_hotkey();
         self.sync_web_sites();
         if let Some(host) = &mut self.host {
+            host.set_download_dir(&self.cfg.download_dir);
             host.set_theme(self.cfg.theme);
         }
         let shown = matches!(self.panel_state, PanelState::Shown);

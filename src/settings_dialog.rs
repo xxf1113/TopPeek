@@ -82,6 +82,7 @@ pub struct SettingsDialogResult {
     pub host_type: HostType,
     pub portable: bool,
     pub user_data_dir: String,
+    pub download_dir: String,
 }
 
 const fn rgb(r: u8, g: u8, b: u8) -> u32 {
@@ -129,6 +130,7 @@ const ID_DAV_TEST: i32 = 307;
 const ID_DAV_SYNC: i32 = 308;
 const ID_DAV_REVIEW: i32 = 309;
 const ID_DAV_MANAGE: i32 = 310;
+const ID_BROWSE_DOWNLOAD_DIR: i32 = 311;
 
 const BOX_CLASS: &str = "TopHoverPanelHotkeyBox";
 const NAV_CLASS: &str = "TopHoverPanelNavItem";
@@ -236,6 +238,7 @@ struct SettingsState {
     host_combo: HWND,
     portable_cb: HWND,
     user_data_dir_edit: HWND,
+    download_dir_edit: HWND,
     // 分页 5：脚本同步
     dav_url: HWND,
     dav_username: HWND,
@@ -778,6 +781,7 @@ pub fn show_settings_dialog(
             host_combo: null_mut(),
             portable_cb: null_mut(),
             user_data_dir_edit: null_mut(),
+            download_dir_edit: null_mut(),
             dav_url: null_mut(),
             dav_username: null_mut(),
             dav_password: null_mut(),
@@ -796,9 +800,9 @@ pub fn show_settings_dialog(
         });
         let state_ptr = Box::into_raw(state);
 
-        // 先建隐藏窗口，再按客户区精确 640×468 DIP 调整外框并居中锚定。
+        // 先建隐藏窗口，再按客户区精确 640×508 DIP 调整外框并居中锚定。
         let want_cw = scale(640, dpi);
-        let want_ch = scale(468, dpi);
+        let want_ch = scale(508, dpi);
         let dlg = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_DLGMODALFRAME,
             class_name.as_ptr(),
@@ -1426,7 +1430,41 @@ pub fn show_settings_dialog(
         );
         register_control(st, udd_hint, p4, true, true);
 
-        let script_y = y0 + row_h * 4 + scale(24, dpi);
+        let download_y = y0 + row_h * 4 + scale(12, dpi);
+        let download_label = mk_static(
+            dlg,
+            "下载目录",
+            content_x,
+            download_y + scale(3, dpi),
+            label_w,
+            label_h,
+        );
+        register_control(st, download_label, p4, false, false);
+        let browse_w = scale(76, dpi);
+        let edit_pos = (field_x, download_y, field_w - browse_w - unit_gap, ctrl_h);
+        let download_edit = mk_edit(dlg, &cfg.download_dir, edit_pos, false, dpi);
+        register_control(st, download_edit, p4, false, false);
+        register_edit(st, download_edit, edit_pos, p4);
+        st.download_dir_edit = download_edit;
+        let browse = mk_button(
+            dlg,
+            "浏览…",
+            (field_x + field_w - browse_w, download_y, browse_w, btn_h),
+            ID_BROWSE_DOWNLOAD_DIR,
+        );
+        register_control(st, browse, p4, false, false);
+        register_button(st, browse, ButtonKind::Secondary);
+        let download_hint = mk_static(
+            dlg,
+            "留空 = 系统下载目录（仅 WebView2，即时生效）",
+            field_x,
+            download_y + scale(30, dpi),
+            field_w,
+            label_h,
+        );
+        register_control(st, download_hint, p4, true, true);
+
+        let script_y = download_y + row_h + scale(12, dpi);
         let script_label = mk_static(
             dlg,
             "油猴脚本",
@@ -2025,6 +2063,7 @@ unsafe fn collect_result(state: &SettingsState, cfg: &Config) -> SettingsDialogR
         host_type,
         portable: checkbox_checked(state.portable_cb),
         user_data_dir,
+        download_dir: get_text(state.download_dir_edit).trim().to_owned(),
     }
 }
 
@@ -2213,6 +2252,39 @@ unsafe fn install_script_dialog(hwnd: HWND, dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+unsafe fn pick_download_dir(
+    hwnd: HWND,
+    initial_dir: Option<&Path>,
+) -> windows::core::Result<Option<String>> {
+    use windows::core::{w, HRESULT, PCWSTR};
+    use windows::Win32::Foundation::{ERROR_CANCELLED, HWND as ComHwnd};
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Shell::{
+        FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName,
+        FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+    };
+
+    let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+    dialog.SetOptions(
+        dialog.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST,
+    )?;
+    dialog.SetTitle(w!("选择下载目录"))?;
+    if let Some(path) = initial_dir.filter(|path| path.is_dir()) {
+        let path = to_wide(&path.to_string_lossy());
+        if let Ok(item) =
+            SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(path.as_ptr()), None)
+        {
+            let _ = dialog.SetFolder(&item);
+        }
+    }
+    match dialog.Show(ComHwnd(hwnd)) {
+        Err(err) if err.code() == HRESULT::from_win32(ERROR_CANCELLED.0) => return Ok(None),
+        result => result?,
+    }
+    let path = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+    Ok(Some(crate::webview_host::take_pwstr(path)).filter(|path| !path.is_empty()))
+}
+
 unsafe extern "system" fn settings_dialog_proc(
     hwnd: HWND,
     msg: u32,
@@ -2234,6 +2306,29 @@ unsafe extern "system" fn settings_dialog_proc(
         let id = (wparam & 0xFFFF) as i32;
         if id == ID_EDIT_HOTZONE {
             handle_edit_hotzone(hwnd, state_ptr);
+            return 0;
+        }
+        if id == ID_BROWSE_DOWNLOAD_DIR {
+            let edit = (*state_ptr).download_dir_edit;
+            let current = get_text(edit);
+            let initial =
+                crate::webview_host::resolve_download_dir((*state_ptr).cfg_path.parent(), &current);
+            match pick_download_dir(hwnd, initial.as_deref()) {
+                Ok(Some(path)) => {
+                    SetWindowTextW(edit, to_wide(&path).as_ptr());
+                    InvalidateRect(hwnd, null_mut(), 0);
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    let message = to_wide(&format!("无法打开文件夹选择窗口：{err}"));
+                    MessageBoxW(
+                        hwnd,
+                        message.as_ptr(),
+                        to_wide("选择下载目录").as_ptr(),
+                        MB_ICONERROR,
+                    );
+                }
+            }
             return 0;
         }
         if matches!(id, ID_DAV_REVIEW | ID_DAV_MANAGE) {

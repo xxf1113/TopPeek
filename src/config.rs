@@ -87,6 +87,7 @@ pub struct Config {
     pub portable: bool,
     /// [Behavior] UserDataDir：自定义 WebView2 用户数据目录（留空=默认；相对路径基于 EXE 目录）
     pub user_data_dir: String,
+    pub download_dir: String,
 }
 
 const DEFAULT_HIDE_DELAY_MS: u32 = 120;
@@ -159,6 +160,8 @@ MaxPreloadSites=0
 Portable=0
 ; WebView2 用户数据目录（留空=默认；支持绝对路径，或相对 EXE 目录的相对路径）
 UserDataDir=
+; 自定义下载目录（留空=系统默认下载目录；支持绝对路径或相对 EXE 目录，仅 WebView2，即时生效）
+DownloadDir=
 "#;
 
 impl Default for Config {
@@ -204,6 +207,7 @@ impl Default for Config {
             max_preload_sites: 0,
             portable: false,
             user_data_dir: String::new(),
+            download_dir: String::new(),
         }
     }
 }
@@ -403,6 +407,7 @@ pub fn parse_ini(content: &str) -> Config {
                 }
                 "portable" => cfg.portable = parse_bool(val, cfg.portable),
                 "userdatadir" => cfg.user_data_dir = val.to_string(),
+                "downloaddir" => cfg.download_dir = val.to_string(),
                 _ => {}
             },
             "appearance" if key.eq_ignore_ascii_case("theme") => {

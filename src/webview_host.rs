@@ -16,6 +16,7 @@ use crate::monitor::{MonitorInfo, PanelGeometry};
 use crate::userscript::{load_with_synced_scripts, UserScript};
 use std::cell::RefCell;
 use std::ffi::c_void;
+use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -142,6 +143,9 @@ struct HostCore {
     popups: Vec<PopupEntry>,
     user_scripts: Vec<UserScript>,
     script_job: Option<std::thread::JoinHandle<Vec<UserScript>>>,
+    exe_dir: Option<PathBuf>,
+    download_dir: String,
+    download_dir_applied: bool,
 }
 
 impl HostCore {
@@ -331,7 +335,7 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-unsafe fn take_pwstr(p: PWSTR) -> String {
+pub(crate) unsafe fn take_pwstr(p: PWSTR) -> String {
     if p.is_null() {
         return String::new();
     }
@@ -362,6 +366,63 @@ pub fn user_data_dir(portable: bool, exe_dir: Option<&Path>, override_dir: &str)
         .or_else(|| exe_dir.map(Path::to_path_buf))
         .unwrap_or_else(|| PathBuf::from("."));
     base.join("TopPeek").join("WebView2Data")
+}
+
+pub fn resolve_download_dir(exe_dir: Option<&Path>, override_dir: &str) -> Option<PathBuf> {
+    use windows::Win32::UI::Shell::{FOLDERID_Downloads, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+
+    let override_dir = override_dir.trim();
+    if !override_dir.is_empty() {
+        let path = PathBuf::from(override_dir);
+        return Some(if path.is_absolute() {
+            path
+        } else {
+            exe_dir.map(|dir| dir.join(&path)).unwrap_or(path)
+        });
+    }
+    // Profile 会保留上次写入的目录。清空设置时写回系统路径，而不是跳过或传空串。
+    let downloads = unsafe {
+        SHGetKnownFolderPath(&FOLDERID_Downloads, KF_FLAG_DEFAULT, None)
+            .ok()
+            .map(|path| take_pwstr(path))
+    };
+    downloads
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("USERPROFILE")
+                .filter(|path| !path.is_empty())
+                .map(|path| PathBuf::from(path).join("Downloads"))
+        })
+}
+
+fn apply_download_dir(webview: &ICoreWebView2, dir: Option<&Path>) {
+    let Some(dir) = dir.filter(|path| !path.as_os_str().is_empty()) else {
+        crate::trace("WebView2: 无法解析系统下载目录");
+        return;
+    };
+    if let Err(err) = std::fs::create_dir_all(dir) {
+        crate::trace(&format!(
+            "WebView2: 创建下载目录失败 {}: {err}",
+            dir.display()
+        ));
+    }
+    let wide_path: Vec<u16> = dir
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let result = webview.cast::<ICoreWebView2_13>().and_then(|view| unsafe {
+        view.Profile()?
+            .SetDefaultDownloadFolderPath(PCWSTR(wide_path.as_ptr()))
+    });
+    match result {
+        Ok(()) => crate::trace(&format!("WebView2: 下载目录已设为 {}", dir.display())),
+        Err(err) => crate::trace(&format!(
+            "WebView2: 设置下载目录失败 {}: {err}",
+            dir.display()
+        )),
+    }
 }
 
 /// 标准桌面 Edge UA（用运行时主版本号拼装，避免 WebView2 默认 UA 暴露 WebView 标记）。
@@ -490,6 +551,9 @@ impl PanelHost {
                 popups: Vec::new(),
                 user_scripts: Vec::new(),
                 script_job: None,
+                exe_dir: exe_dir.map(Path::to_path_buf),
+                download_dir: cfg.download_dir.clone(),
+                download_dir_applied: false,
             }));
 
             let hwnd = CreateWindowExW(
@@ -747,6 +811,23 @@ impl PanelHost {
         }
     }
 
+    pub fn set_download_dir(&self, download_dir: &str) {
+        let (webview, exe_dir) = {
+            let mut core = self.core.borrow_mut();
+            core.download_dir = download_dir.to_owned();
+            let webview = core
+                .sessions
+                .iter()
+                .find_map(|session| session.webview.clone());
+            core.download_dir_applied = webview.is_some();
+            (webview, core.exe_dir.clone())
+        };
+        if let Some(webview) = webview {
+            let path = resolve_download_dir(exe_dir.as_deref(), download_dir);
+            apply_download_dir(&webview, path.as_deref());
+        }
+    }
+
     pub fn set_theme(&mut self, theme: Theme) {
         {
             let mut core = self.core.borrow_mut();
@@ -989,10 +1070,23 @@ fn configure_page(
     rc: &Rc<RefCell<HostCore>>,
     site_url: &str,
 ) {
-    let (theme, ua, bounds) = {
-        let core = rc.borrow();
-        (core.theme, core.ua.clone(), core.web_bounds)
+    let (theme, ua, bounds, download_setting) = {
+        let mut core = rc.borrow_mut();
+        // 所有站点共用同一个默认 Profile，只在首个页面创建时应用一次。
+        let download_setting =
+            (!core.download_dir_applied).then(|| (core.exe_dir.clone(), core.download_dir.clone()));
+        core.download_dir_applied = true;
+        (
+            core.theme,
+            core.ua.clone(),
+            core.web_bounds,
+            download_setting,
+        )
     };
+    if let Some((exe_dir, download_dir)) = download_setting {
+        let path = resolve_download_dir(exe_dir.as_deref(), &download_dir);
+        apply_download_dir(webview, path.as_deref());
+    }
 
     unsafe {
         let _ = controller.SetBounds(WinRect {
