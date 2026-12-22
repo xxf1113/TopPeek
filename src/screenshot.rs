@@ -9,17 +9,18 @@ use windows_sys::Win32::Graphics::Gdi::{
     DeleteDC, DeleteObject, DrawTextW, EndPaint, GetDC, InvalidateRect, ReleaseDC, ScreenToClient,
     SelectObject, SetBkMode, SetTextColor, UpdateWindow, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT,
     CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS,
-    DT_CALCRECT, DT_CENTER, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, FF_SWISS, FW_SEMIBOLD, HDC,
-    HGDIOBJ, OUT_DEFAULT_PRECIS, SRCCOPY, TRANSPARENT,
+    DT_CALCRECT, DT_CENTER, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, FF_SWISS, FW_MEDIUM, FW_NORMAL,
+    HDC, HGDIOBJ, OUT_DEFAULT_PRECIS, SRCCOPY, TRANSPARENT,
 };
 use windows_sys::Win32::Graphics::GdiPlus::{
     CombineModeReplace, FillModeAlternate, FillModeWinding, GdipAddPathArc, GdipClosePathFigure,
     GdipCreateBitmapFromHBITMAP, GdipCreateFromHDC, GdipCreatePath, GdipCreatePen1,
     GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics, GdipDeletePath, GdipDeletePen,
-    GdipDisposeImage, GdipDrawLine, GdipDrawPath, GdipDrawRectangleI, GdipFillPath,
-    GdipFillPolygonI, GdipFillRectangleI, GdipResetClip, GdipSaveImageToFile, GdipSetClipRectI,
-    GdipSetSmoothingMode, GpBitmap, GpBrush, GpGraphics, GpImage, GpPath, GpPen, GpSolidFill,
-    Point as GpPoint, SmoothingModeAntiAlias, UnitPixel,
+    GdipDisposeImage, GdipDrawArc, GdipDrawLine, GdipDrawLines, GdipDrawPath, GdipDrawRectangleI,
+    GdipFillPath, GdipFillPolygonI, GdipFillRectangleI, GdipResetClip, GdipSaveImageToFile,
+    GdipSetClipRectI, GdipSetPenEndCap, GdipSetPenLineJoin, GdipSetPenStartCap, GdipSetSmoothingMode,
+    GpBitmap, GpBrush, GpGraphics, GpImage, GpPath, GpPen, GpSolidFill, LineCapRound, LineJoinRound,
+    Point as GpPoint, PointF as GpPointF, SmoothingModeAntiAlias, UnitPixel,
 };
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
@@ -51,15 +52,15 @@ const PNG_ENCODER_CLSID: GUID = GUID {
 static OVERLAY_CLASS_ONCE: Once = Once::new();
 
 const ANNOTATION_RED: u32 = 0xFFEB5757;
-const TOOLBAR_H: i32 = 38;
-const TOOLBAR_PAD: i32 = 6;
-const TOOLBAR_RADIUS: f32 = 8.0;
-const TOOLBAR_ITEM_H: i32 = 28;
-const TOOLBAR_ICON_W: i32 = 28;
-const TOOLBAR_CONFIRM_W: i32 = 30;
-const TOOLBAR_GAP: i32 = 2;
-const TOOLBAR_PROMPT_GAP: i32 = 4;
-const TOOLBAR_DIVIDER_MARGIN: i32 = 5;
+const TOOLBAR_H_DIP: i32 = 42;
+const TOOLBAR_PAD_DIP: i32 = 8;
+const TOOLBAR_RADIUS_DIP: f32 = 10.0;
+const TOOLBAR_ITEM_H_DIP: i32 = 28;
+const TOOLBAR_ITEM_W_DIP: i32 = 30;
+const TOOLBAR_CONFIRM_W_DIP: i32 = 32;
+const TOOLBAR_GAP_DIP: i32 = 4;
+const TOOLBAR_PROMPT_GAP_DIP: i32 = 6;
+const TOOLBAR_DIVIDER_MARGIN_DIP: i32 = 6;
 const TOOLBAR_MAX_PROMPTS: usize = 6;
 
 pub struct CapturedScreenshot {
@@ -125,7 +126,9 @@ struct OverlayState {
     desk_dc: HDC,
     dim_dc: HDC,
     buf_dc: HDC,
-    font: *mut c_void,
+    dpi: u32,
+    bar_font: *mut c_void,
+    dim_font: *mut c_void,
     vw: i32,
     vh: i32,
     theme: Theme,
@@ -210,10 +213,12 @@ impl Drop for OverlayFont {
 struct ToolbarPalette {
     bg: u32,
     border: u32,
-    shadow: u32,
+    shadow_layers: [u32; 3],
     fg: u32,
     disabled: u32,
     hover: u32,
+    prompt_bg: u32,
+    prompt_hover: u32,
     active_bg: u32,
     active_border: u32,
     divider: u32,
@@ -226,10 +231,12 @@ fn toolbar_palette(theme: Theme) -> ToolbarPalette {
         Theme::Light => ToolbarPalette {
             bg: argb(252, 255, 255, 255),
             border: argb(255, 227, 226, 223),
-            shadow: argb(38, 15, 15, 15),
+            shadow_layers: [argb(8, 0, 0, 0), argb(12, 0, 0, 0), argb(16, 0, 0, 0)],
             fg: bgr(0x37, 0x35, 0x2F),
             disabled: bgr(0xA9, 0xA8, 0xA5),
             hover: argb(255, 243, 242, 239),
+            prompt_bg: argb(255, 247, 246, 243),
+            prompt_hover: argb(255, 235, 234, 230),
             active_bg: argb(255, 239, 239, 237),
             active_border: argb(255, 224, 62, 62),
             divider: argb(255, 233, 233, 231),
@@ -239,10 +246,12 @@ fn toolbar_palette(theme: Theme) -> ToolbarPalette {
         Theme::Dark => ToolbarPalette {
             bg: argb(250, 37, 37, 37),
             border: argb(255, 55, 55, 55),
-            shadow: argb(90, 0, 0, 0),
+            shadow_layers: [argb(18, 0, 0, 0), argb(24, 0, 0, 0), argb(30, 0, 0, 0)],
             fg: bgr(0xE6, 0xE5, 0xE3),
             disabled: bgr(0x6D, 0x6D, 0x6C),
             hover: argb(255, 47, 47, 47),
+            prompt_bg: argb(255, 47, 47, 47),
+            prompt_hover: argb(255, 62, 62, 62),
             active_bg: argb(255, 58, 58, 58),
             active_border: argb(255, 255, 107, 107),
             divider: argb(255, 55, 55, 55),
@@ -250,6 +259,14 @@ fn toolbar_palette(theme: Theme) -> ToolbarPalette {
             confirm_fg: bgr(32, 32, 32),
         },
     }
+}
+
+fn scale(dip: i32, dpi: u32) -> i32 {
+    ((dip as f64 * dpi as f64) / 96.0).round() as i32
+}
+
+fn scalef(dip: f32, dpi: u32) -> f32 {
+    dip * dpi as f32 / 96.0
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -319,28 +336,31 @@ fn point_in_rect(pt: POINT, rect: RECT) -> bool {
     pt.x >= rect.left && pt.x < rect.right && pt.y >= rect.top && pt.y < rect.bottom
 }
 
-fn handle_rect(sel: RECT, idx: usize) -> RECT {
+fn handle_rect(sel: RECT, idx: usize, dpi: u32) -> RECT {
     let (x, y) = match idx {
         0 => (sel.left, sel.top),
         1 => (sel.right, sel.top),
         2 => (sel.right, sel.bottom),
         _ => (sel.left, sel.bottom),
     };
+    let size = scale(8, dpi);
+    let half = size / 2;
     RECT {
-        left: x - 3,
-        top: y - 3,
-        right: x + 4,
-        bottom: y + 4,
+        left: x - half,
+        top: y - half,
+        right: x - half + size,
+        bottom: y - half + size,
     }
 }
 
-fn handle_hit_rect(sel: RECT, idx: usize) -> RECT {
-    let r = handle_rect(sel, idx);
+fn handle_hit_rect(sel: RECT, idx: usize, dpi: u32) -> RECT {
+    let r = handle_rect(sel, idx, dpi);
+    let pad = scale(4, dpi);
     RECT {
-        left: r.left - 2,
-        top: r.top - 2,
-        right: r.right + 2,
-        bottom: r.bottom + 2,
+        left: r.left - pad,
+        top: r.top - pad,
+        right: r.right + pad,
+        bottom: r.bottom + pad,
     }
 }
 
@@ -450,7 +470,7 @@ fn hit_test(state: &OverlayState, pt: POINT) -> HitTarget {
         }
         if state.tool == Tool::None {
             for idx in 0..4 {
-                if point_in_rect(pt, handle_hit_rect(state.sel_rect, idx)) {
+                if point_in_rect(pt, handle_hit_rect(state.sel_rect, idx, state.dpi)) {
                     return HitTarget::Corner(idx);
                 }
             }
@@ -462,12 +482,19 @@ fn hit_test(state: &OverlayState, pt: POINT) -> HitTarget {
     HitTarget::Outside
 }
 
-unsafe fn measure_text_width(state: &OverlayState, text: &str) -> i32 {
-    if state.font.is_null() || state.buf_dc.is_null() {
-        return (text.chars().count() as i32 * 12).max(1);
+unsafe fn measure_text_size_with_font(
+    state: &OverlayState,
+    font: *mut c_void,
+    text: &str,
+) -> (i32, i32) {
+    if font.is_null() || state.buf_dc.is_null() {
+        return (
+            (text.chars().count() as i32 * scale(8, state.dpi)).max(1),
+            scale(16, state.dpi),
+        );
     }
     let wide_text = wide(text);
-    let old = SelectObject(state.buf_dc, state.font);
+    let old = SelectObject(state.buf_dc, font);
     SetBkMode(state.buf_dc, TRANSPARENT as i32);
     let mut measure = RECT {
         left: 0,
@@ -483,7 +510,14 @@ unsafe fn measure_text_width(state: &OverlayState, text: &str) -> i32 {
         DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX,
     );
     SelectObject(state.buf_dc, old);
-    (measure.right - measure.left).max(1)
+    (
+        (measure.right - measure.left).max(1),
+        (measure.bottom - measure.top).max(1),
+    )
+}
+
+unsafe fn measure_text_width(state: &OverlayState, text: &str) -> i32 {
+    measure_text_size_with_font(state, state.bar_font, text).0
 }
 
 unsafe fn relayout_toolbar(state: &mut OverlayState) {
@@ -493,17 +527,27 @@ unsafe fn relayout_toolbar(state: &mut OverlayState) {
         state.bar_rect = std::mem::zeroed();
         return;
     }
+    let dpi = state.dpi;
+    let pad = scale(TOOLBAR_PAD_DIP, dpi);
+    let item_w = scale(TOOLBAR_ITEM_W_DIP, dpi);
+    let item_h = scale(TOOLBAR_ITEM_H_DIP, dpi);
+    let item_gap = scale(TOOLBAR_GAP_DIP, dpi);
+    let prompt_gap = scale(TOOLBAR_PROMPT_GAP_DIP, dpi);
+    let divider_margin = scale(TOOLBAR_DIVIDER_MARGIN_DIP, dpi);
+    let divider_w = scale(1, dpi).max(1);
+    let confirm_w = scale(TOOLBAR_CONFIRM_W_DIP, dpi);
+    let edge_margin = scale(8, dpi);
     let mut items: Vec<(BarAction, i32, i32)> = Vec::new();
-    let mut rel = TOOLBAR_PAD;
+    let mut rel = pad;
 
-    items.push((BarAction::ToolRect, TOOLBAR_ICON_W, rel));
-    rel += TOOLBAR_ICON_W + TOOLBAR_GAP;
-    items.push((BarAction::ToolArrow, TOOLBAR_ICON_W, rel));
-    rel += TOOLBAR_ICON_W + TOOLBAR_GAP;
-    items.push((BarAction::Undo, TOOLBAR_ICON_W, rel));
-    rel += TOOLBAR_ICON_W + TOOLBAR_DIVIDER_MARGIN;
+    items.push((BarAction::ToolRect, item_w, rel));
+    rel += item_w + item_gap;
+    items.push((BarAction::ToolArrow, item_w, rel));
+    rel += item_w + item_gap;
+    items.push((BarAction::Undo, item_w, rel));
+    rel += item_w + divider_margin;
     let mut dividers = vec![rel];
-    rel += 1 + TOOLBAR_DIVIDER_MARGIN;
+    rel += divider_w + divider_margin;
 
     let prompt_entries: Vec<(usize, String, i32)> = state
         .prompts
@@ -512,49 +556,49 @@ unsafe fn relayout_toolbar(state: &mut OverlayState) {
         .take(TOOLBAR_MAX_PROMPTS)
         .map(|(idx, prompt)| {
             let label = prompt_display_label(prompt);
-            let width = measure_text_width(state, &label) + 16;
+            let width = measure_text_width(state, &label) + scale(20, dpi);
             (idx, label, width)
         })
         .collect();
     for (i, (idx, _label, width)) in prompt_entries.iter().enumerate() {
         if i > 0 {
-            rel += TOOLBAR_PROMPT_GAP;
+            rel += prompt_gap;
         }
         items.push((BarAction::Prompt(*idx), *width, rel));
         rel += *width;
     }
     if !prompt_entries.is_empty() {
-        rel += TOOLBAR_DIVIDER_MARGIN;
+        rel += divider_margin;
         dividers.push(rel);
-        rel += 1 + TOOLBAR_DIVIDER_MARGIN;
+        rel += divider_w + divider_margin;
     }
 
-    items.push((BarAction::Cancel, TOOLBAR_ICON_W, rel));
-    rel += TOOLBAR_ICON_W + TOOLBAR_GAP;
-    items.push((BarAction::Confirm, TOOLBAR_CONFIRM_W, rel));
-    rel += TOOLBAR_CONFIRM_W;
+    items.push((BarAction::Cancel, item_w, rel));
+    rel += item_w + item_gap;
+    items.push((BarAction::Confirm, confirm_w, rel));
+    rel += confirm_w;
 
-    let bar_w = rel + TOOLBAR_PAD;
-    let bar_h = TOOLBAR_H;
+    let bar_w = rel + pad;
+    let bar_h = scale(TOOLBAR_H_DIP, dpi);
     let sel = state.sel_rect;
-    let mut top = sel.bottom + 8;
-    if top + bar_h > state.vh - 8 {
-        let above = sel.top - bar_h - 8;
-        if above >= 8 {
+    let mut top = sel.bottom + edge_margin;
+    if top + bar_h > state.vh - edge_margin {
+        let above = sel.top - bar_h - edge_margin;
+        if above >= edge_margin {
             top = above;
         } else {
-            top = sel.bottom - bar_h - 10;
+            top = sel.bottom - bar_h - scale(10, dpi);
         }
     }
     top = top.clamp(0, (state.vh - bar_h).max(0));
-    let left = (sel.right - bar_w).clamp(8, (state.vw - bar_w - 8).max(8));
+    let left = (sel.right - bar_w).clamp(edge_margin, (state.vw - bar_w - edge_margin).max(edge_margin));
     state.bar_rect = RECT {
         left,
         top,
         right: left + bar_w,
         bottom: top + bar_h,
     };
-    let item_top = top + (bar_h - TOOLBAR_ITEM_H) / 2;
+    let item_top = top + (bar_h - item_h) / 2;
     state.bar_buttons = items
         .into_iter()
         .map(|(action, width, rel_x)| BarButton {
@@ -562,7 +606,7 @@ unsafe fn relayout_toolbar(state: &mut OverlayState) {
                 left: left + rel_x,
                 top: item_top,
                 right: left + rel_x + width,
-                bottom: item_top + TOOLBAR_ITEM_H,
+                bottom: item_top + item_h,
             },
             action,
         })
@@ -570,14 +614,14 @@ unsafe fn relayout_toolbar(state: &mut OverlayState) {
     state.bar_dividers = dividers.into_iter().map(|x| left + x).collect();
 }
 
-unsafe fn create_overlay_font() -> *mut c_void {
-    let face = wide("Segoe UI");
+unsafe fn create_overlay_font(face_name: &str, height_dip: i32, weight: i32, dpi: u32) -> *mut c_void {
+    let face = wide(face_name);
     CreateFontW(
-        -16,
+        -scale(height_dip, dpi),
         0,
         0,
         0,
-        FW_SEMIBOLD as i32,
+        weight,
         0,
         0,
         0,
@@ -764,36 +808,63 @@ unsafe fn draw_annotations(
     GdipDeletePen(pen);
 }
 
+unsafe fn create_icon_pen(color: u32, width: f32) -> *mut GpPen {
+    let mut pen: *mut GpPen = null_mut();
+    if GdipCreatePen1(color, width, UnitPixel, &mut pen) != 0 || pen.is_null() {
+        return null_mut();
+    }
+    GdipSetPenStartCap(pen, LineCapRound);
+    GdipSetPenEndCap(pen, LineCapRound);
+    GdipSetPenLineJoin(pen, LineJoinRound);
+    pen
+}
+
 unsafe fn draw_toolbar_background(g: *mut GpGraphics, state: &OverlayState) {
     if state.bar_rect.right <= state.bar_rect.left || state.bar_rect.bottom <= state.bar_rect.top {
         return;
     }
+    let dpi = state.dpi;
     let pal = toolbar_palette(state.theme);
     let bar = state.bar_rect;
-    let shadow_rc = RECT {
-        left: bar.left,
-        top: bar.top + 2,
-        right: bar.right,
-        bottom: bar.bottom + 2,
-    };
-    draw_round_rect(g, &shadow_rc, TOOLBAR_RADIUS + 2.0, Some(pal.shadow), None, 0.0);
+    for (idx, (dy, expand)) in [(6, 2), (3, 1), (1, 0)].iter().enumerate() {
+        let e = scale(*expand, dpi);
+        let shadow_rc = RECT {
+            left: bar.left - e,
+            top: bar.top + scale(*dy, dpi) - e,
+            right: bar.right + e,
+            bottom: bar.bottom + scale(*dy, dpi) + e,
+        };
+        draw_round_rect(
+            g,
+            &shadow_rc,
+            scalef(TOOLBAR_RADIUS_DIP, dpi) + e as f32,
+            Some(pal.shadow_layers[idx]),
+            None,
+            0.0,
+        );
+    }
     draw_round_rect(
         g,
         &bar,
-        TOOLBAR_RADIUS,
+        scalef(TOOLBAR_RADIUS_DIP, dpi),
         Some(pal.bg),
         Some(pal.border),
-        1.0,
+        scalef(1.0, dpi).max(1.0),
     );
+    let divider_inset = scale(10, dpi);
+    let divider_w = scale(1, dpi).max(1);
     for &x in &state.bar_dividers {
         let line = RECT {
             left: x,
-            top: bar.top + 9,
-            right: x + 1,
-            bottom: bar.bottom - 9,
+            top: bar.top + divider_inset,
+            right: x + divider_w,
+            bottom: bar.bottom - divider_inset,
         };
         fill_rect_gp(g, &line, pal.divider);
     }
+    let button_radius = scalef(6.0, dpi);
+    let confirm_radius = scalef(7.0, dpi);
+    let stroke_w = scalef(1.0, dpi).max(1.0);
     for button in &state.bar_buttons {
         let active = matches!(
             (button.action, state.tool),
@@ -801,58 +872,143 @@ unsafe fn draw_toolbar_background(g: *mut GpGraphics, state: &OverlayState) {
         );
         let disabled = button.action == BarAction::Undo && state.annotations.is_empty();
         let hovered = !disabled && state.hover_action == Some(button.action);
-        let radius = if matches!(button.action, BarAction::Prompt(_)) {
-            14.0
-        } else {
-            6.0
-        };
-        if button.action == BarAction::Confirm {
-            draw_round_rect(g, &button.rect, 6.0, Some(pal.confirm_bg), None, 0.0);
+        if matches!(button.action, BarAction::Prompt(_)) {
+            let bg = if hovered { pal.prompt_hover } else { pal.prompt_bg };
+            draw_round_rect(g, &button.rect, button_radius, Some(bg), None, 0.0);
+        } else if button.action == BarAction::Confirm {
+            draw_round_rect(g, &button.rect, confirm_radius, Some(pal.confirm_bg), None, 0.0);
         } else if active {
             draw_round_rect(
                 g,
                 &button.rect,
-                6.0,
+                button_radius,
                 Some(pal.active_bg),
                 Some(pal.active_border),
-                1.0,
+                stroke_w,
             );
-        } else if hovered && !disabled {
-            draw_round_rect(g, &button.rect, radius, Some(pal.hover), None, 0.0);
+        } else if hovered {
+            draw_round_rect(g, &button.rect, button_radius, Some(pal.hover), None, 0.0);
+        }
+    }
+}
+
+unsafe fn draw_toolbar_icons(g: *mut GpGraphics, state: &OverlayState) {
+    if state.bar_buttons.is_empty() {
+        return;
+    }
+    let dpi = state.dpi;
+    let pal = toolbar_palette(state.theme);
+    let factor = dpi as f32 / 96.0;
+    let base_w = scalef(1.55, dpi).max(1.3);
+    GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+    for button in &state.bar_buttons {
+        let cx = (button.rect.left + button.rect.right) as f32 / 2.0;
+        let cy = (button.rect.top + button.rect.bottom) as f32 / 2.0;
+        let pt = |x: f32, y: f32| GpPointF {
+            X: cx + x * factor,
+            Y: cy + y * factor,
+        };
+        match button.action {
+            BarAction::ToolRect => {
+                let active = state.tool == Tool::Rect;
+                let color = if active { pal.active_border } else { pal.fg };
+                let w = scalef(13.0, dpi);
+                let h = scalef(10.0, dpi);
+                let rc = RECT {
+                    left: (cx - w / 2.0).round() as i32,
+                    top: (cy - h / 2.0).round() as i32,
+                    right: (cx + w / 2.0).round() as i32,
+                    bottom: (cy + h / 2.0).round() as i32,
+                };
+                draw_round_rect(g, &rc, scalef(2.0, dpi), None, Some(color), base_w);
+            }
+            BarAction::ToolArrow => {
+                let active = state.tool == Tool::Arrow;
+                let color = if active { pal.active_border } else { pal.fg };
+                let pen = create_icon_pen(color, base_w);
+                if pen.is_null() {
+                    continue;
+                }
+                let start = pt(-5.0, 5.0);
+                let tip = pt(5.0, -5.0);
+                GdipDrawLine(g, pen, start.X, start.Y, tip.X, tip.Y);
+                let wings = [pt(0.5, -5.0), pt(5.0, -5.0), pt(5.0, -0.5)];
+                GdipDrawLines(g, pen, wings.as_ptr(), wings.len() as i32);
+                GdipDeletePen(pen);
+            }
+            BarAction::Undo => {
+                let disabled = state.annotations.is_empty();
+                let color = if disabled { pal.disabled } else { pal.fg };
+                let pen = create_icon_pen(color, base_w);
+                if pen.is_null() {
+                    continue;
+                }
+                let line_start = pt(-6.0, -2.0);
+                let line_end = pt(2.0, -2.0);
+                GdipDrawLine(g, pen, line_start.X, line_start.Y, line_end.X, line_end.Y);
+                GdipDrawArc(
+                    g,
+                    pen,
+                    cx - 2.0 * factor,
+                    cy - 2.0 * factor,
+                    8.0 * factor,
+                    8.0 * factor,
+                    -90.0,
+                    180.0,
+                );
+                let lower_start = pt(2.0, 6.0);
+                let lower_end = pt(-1.5, 6.0);
+                GdipDrawLine(g, pen, lower_start.X, lower_start.Y, lower_end.X, lower_end.Y);
+                let wings = [pt(-3.4, -4.6), pt(-6.0, -2.0), pt(-3.4, 0.6)];
+                GdipDrawLines(g, pen, wings.as_ptr(), wings.len() as i32);
+                GdipDeletePen(pen);
+            }
+            BarAction::Cancel => {
+                let pen = create_icon_pen(pal.fg, base_w);
+                if pen.is_null() {
+                    continue;
+                }
+                let half = 4.5 * factor;
+                GdipDrawLine(g, pen, cx - half, cy - half, cx + half, cy + half);
+                GdipDrawLine(g, pen, cx + half, cy - half, cx - half, cy + half);
+                GdipDeletePen(pen);
+            }
+            BarAction::Confirm => {
+                let width = scalef(1.9, dpi).max(1.6);
+                let pen = create_icon_pen(pal.confirm_fg, width);
+                if pen.is_null() {
+                    continue;
+                }
+                let check = [pt(-4.8, 0.6), pt(-1.2, 4.0), pt(5.2, -3.4)];
+                GdipDrawLines(g, pen, check.as_ptr(), check.len() as i32);
+                GdipDeletePen(pen);
+            }
+            BarAction::Prompt(_) => {}
         }
     }
 }
 
 unsafe fn draw_toolbar_text(state: &OverlayState) {
-    if state.font.is_null() || state.buf_dc.is_null() || state.bar_buttons.is_empty() {
+    if state.bar_font.is_null() || state.buf_dc.is_null() || state.bar_buttons.is_empty() {
         return;
     }
     let pal = toolbar_palette(state.theme);
-    let old_font = SelectObject(state.buf_dc, state.font);
+    let old_font = SelectObject(state.buf_dc, state.bar_font);
     SetBkMode(state.buf_dc, TRANSPARENT as i32);
+    SetTextColor(state.buf_dc, pal.fg);
     for button in &state.bar_buttons {
-        let (text, color) = match button.action {
-            BarAction::ToolRect => ("□".to_string(), pal.fg),
-            BarAction::ToolArrow => ("↗".to_string(), pal.fg),
-            BarAction::Undo => {
-                let disabled = state.annotations.is_empty();
-                (
-                    "↩".to_string(),
-                    if disabled { pal.disabled } else { pal.fg },
-                )
-            }
-            BarAction::Prompt(idx) => (
-                state
-                    .prompts
-                    .get(idx)
-                    .map(prompt_display_label)
-                    .unwrap_or_default(),
-                pal.fg,
-            ),
-            BarAction::Cancel => ("×".to_string(), pal.fg),
-            BarAction::Confirm => ("✓".to_string(), pal.confirm_fg),
+        let idx = match button.action {
+            BarAction::Prompt(idx) => idx,
+            _ => continue,
         };
-        SetTextColor(state.buf_dc, color);
+        let text = state
+            .prompts
+            .get(idx)
+            .map(prompt_display_label)
+            .unwrap_or_default();
+        if text.is_empty() {
+            continue;
+        }
         let text_wide = wide(&text);
         let mut text_rect = button.rect;
         DrawTextW(
@@ -863,6 +1019,57 @@ unsafe fn draw_toolbar_text(state: &OverlayState) {
             DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
         );
     }
+    SelectObject(state.buf_dc, old_font);
+}
+
+unsafe fn size_capsule_layout(state: &OverlayState, sel: RECT) -> (RECT, String) {
+    let text = format!("{} × {}", sel.right - sel.left, sel.bottom - sel.top);
+    let dpi = state.dpi;
+    let (text_w, text_h) = measure_text_size_with_font(state, state.dim_font, &text);
+    let cap_w = text_w + scale(16, dpi);
+    let cap_h = text_h.max(scale(16, dpi)) + scale(8, dpi);
+    let mut left = sel.left;
+    let mut top = sel.top - cap_h - scale(6, dpi);
+    if top < 0 {
+        left = sel.left + scale(6, dpi);
+        top = sel.top + scale(6, dpi);
+    }
+    left = left.clamp(0, (state.vw - cap_w).max(0));
+    top = top.clamp(0, (state.vh - cap_h).max(0));
+    (
+        RECT {
+            left,
+            top,
+            right: left + cap_w,
+            bottom: top + cap_h,
+        },
+        text,
+    )
+}
+
+unsafe fn draw_size_capsule_background(g: *mut GpGraphics, state: &OverlayState, sel: RECT) {
+    let (rc, _) = size_capsule_layout(state, sel);
+    let radius = (rc.bottom - rc.top) as f32 / 2.0;
+    draw_round_rect(g, &rc, radius, Some(argb(215, 30, 30, 30)), None, 0.0);
+}
+
+unsafe fn draw_size_capsule_text(state: &OverlayState, sel: RECT) {
+    if state.dim_font.is_null() || state.buf_dc.is_null() {
+        return;
+    }
+    let (rc, text) = size_capsule_layout(state, sel);
+    let old_font = SelectObject(state.buf_dc, state.dim_font);
+    SetBkMode(state.buf_dc, TRANSPARENT as i32);
+    SetTextColor(state.buf_dc, bgr(255, 255, 255));
+    let text_wide = wide(&text);
+    let mut text_rect = rc;
+    DrawTextW(
+        state.buf_dc,
+        text_wide.as_ptr(),
+        -1,
+        &mut text_rect,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+    );
     SelectObject(state.buf_dc, old_font);
 }
 
@@ -895,13 +1102,23 @@ unsafe fn paint_overlay(hwnd: HWND, state: &OverlayState) {
             draw_annotations(g, &state.annotations, preview.as_ref(), 0, 0, sel);
             GdipResetClip(g);
 
-            let frame_width = if state.phase == Phase::Editing {
-                1.5
-            } else {
-                2.0
-            };
+            let frame_width = scalef(1.5, state.dpi);
+            let mut outer_pen: *mut GpPen = null_mut();
+            if GdipCreatePen1(argb(95, 0, 0, 0), 1.0, UnitPixel, &mut outer_pen) == 0
+                && !outer_pen.is_null()
+            {
+                GdipDrawRectangleI(
+                    g,
+                    outer_pen,
+                    sel.left - 1,
+                    sel.top - 1,
+                    sel.right - sel.left + 2,
+                    sel.bottom - sel.top + 2,
+                );
+                GdipDeletePen(outer_pen);
+            }
             let mut pen: *mut GpPen = null_mut();
-            if GdipCreatePen1(argb(255, 0, 120, 212), frame_width, UnitPixel, &mut pen) == 0
+            if GdipCreatePen1(argb(245, 255, 255, 255), frame_width, UnitPixel, &mut pen) == 0
                 && !pen.is_null()
             {
                 GdipDrawRectangleI(
@@ -916,11 +1133,11 @@ unsafe fn paint_overlay(hwnd: HWND, state: &OverlayState) {
             }
             if state.phase == Phase::Editing && state.tool == Tool::None {
                 let mut handle_pen: *mut GpPen = null_mut();
-                if GdipCreatePen1(argb(255, 120, 120, 120), 1.0, UnitPixel, &mut handle_pen) == 0
+                if GdipCreatePen1(argb(255, 55, 53, 47), 1.2, UnitPixel, &mut handle_pen) == 0
                     && !handle_pen.is_null()
                 {
                     for idx in 0..4 {
-                        let hr = handle_rect(sel, idx);
+                        let hr = handle_rect(sel, idx, state.dpi);
                         fill_rect_gp(g, &hr, argb(255, 255, 255, 255));
                         GdipDrawRectangleI(g, handle_pen, hr.left, hr.top, hr.right - hr.left, hr.bottom - hr.top);
                     }
@@ -929,13 +1146,18 @@ unsafe fn paint_overlay(hwnd: HWND, state: &OverlayState) {
             }
             if state.phase == Phase::Editing {
                 draw_toolbar_background(g, state);
+                draw_toolbar_icons(g, state);
             }
+            draw_size_capsule_background(g, state, sel);
             GdipDeleteGraphics(g);
         }
     }
 
     if state.phase == Phase::Editing {
         draw_toolbar_text(state);
+    }
+    if let Some(sel) = current_selection(state) {
+        draw_size_capsule_text(state, sel);
     }
 
     BitBlt(hdc, 0, 0, w, h, state.buf_dc, 0, 0, SRCCOPY);
@@ -1293,7 +1515,9 @@ fn register_overlay_class() {
 pub fn capture_region_interactive(
     theme: Theme,
     prompts: &[ScreenshotPrompt],
+    dpi: u32,
 ) -> Option<CapturedScreenshot> {
+    let dpi = dpi.max(96);
     register_overlay_class();
     unsafe {
         let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
@@ -1404,13 +1628,26 @@ pub fn capture_region_interactive(
             old: old_buf,
         };
 
-        let font = OverlayFont(create_overlay_font());
+        let bar_font = OverlayFont(create_overlay_font(
+            "Microsoft YaHei UI",
+            13,
+            FW_NORMAL as i32,
+            dpi,
+        ));
+        let dim_font = OverlayFont(create_overlay_font(
+            "Microsoft YaHei UI",
+            12,
+            FW_MEDIUM as i32,
+            dpi,
+        ));
 
         let state_ptr = Box::into_raw(Box::new(OverlayState {
             desk_dc: desk.dc,
             dim_dc: dim.dc,
             buf_dc: buf.dc,
-            font: font.0,
+            dpi,
+            bar_font: bar_font.0,
+            dim_font: dim_font.0,
             vw,
             vh,
             theme,

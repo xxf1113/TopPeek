@@ -1942,7 +1942,11 @@ impl AppState {
                 Sleep(60);
             }
         }
-        let shot = screenshot::capture_region_interactive(self.cfg.theme, &self.cfg.screenshot_prompts);
+        let shot = screenshot::capture_region_interactive(
+            self.cfg.theme,
+            &self.cfg.screenshot_prompts,
+            self.mon.dpi,
+        );
         self.screenshot_active = false;
         let Some(shot) = shot else {
             return;
