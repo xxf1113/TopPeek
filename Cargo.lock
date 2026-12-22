@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "TopPeek"
-version = "1.4.8"
+version = "1.5.0"
 dependencies = [
  "roxmltree",
  "webview2-com",
