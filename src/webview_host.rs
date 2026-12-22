@@ -25,8 +25,8 @@ use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
     CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
     ExecuteScriptCompletedHandler, FaviconChangedEventHandler, GetFaviconCompletedHandler,
-    NavigationStartingEventHandler, NewWindowRequestedEventHandler, WebMessageReceivedEventHandler,
-    WindowCloseRequestedEventHandler,
+    NavigationCompletedEventHandler, NavigationStartingEventHandler, NewWindowRequestedEventHandler,
+    WebMessageReceivedEventHandler, WindowCloseRequestedEventHandler,
 };
 use windows::core::{Interface, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{BOOL as WinBool, HWND as WinHWND, RECT as WinRect};
@@ -40,6 +40,14 @@ use windows_sys::Win32::Graphics::Dwm::{
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, InvalidateRect, UpdateWindow,
     HBRUSH, PAINTSTRUCT,
+};
+use windows_sys::Win32::Networking::WinHttp::{
+    WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders,
+    WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption,
+    WinHttpSetTimeouts, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_ESCAPE_DISABLE,
+    WINHTTP_FLAG_SECURE, WINHTTP_OPTION_REDIRECT_POLICY,
+    WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP, WINHTTP_QUERY_FLAG_NUMBER,
+    WINHTTP_QUERY_STATUS_CODE,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -79,6 +87,9 @@ const LIGHT_BG: COLORREF = 0x00FF_FFFF; // #FFFFFF
 const DARK_BG: COLORREF = 0x001F_1A18; // #181A1F (COLORREF = 0x00BBGGRR)
 const LIGHT_BORDER: COLORREF = 0x00D9_D9D9;
 const DARK_BORDER: COLORREF = 0x0034_2D2A; // #2A2D34
+const MAX_FAVICON_BYTES: usize = 256 * 1024;
+static FAVICON_SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static FAVICON_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// 聚焦网页输入区域：过滤不可见/只读/搜索框，按“页面靠下 + 宽度大 + 提示词命中”打分后聚焦。
 /// 返回 `focused:<TAG>:<score>`（失败返回空串），便于在日志里核对命中结果。
@@ -123,6 +134,87 @@ const FOCUS_INPUT_SCRIPT: &str = r#"(() => {
   }
 })();
 "#;
+
+const FETCH_HIRES_FAVICON_JS: &str = r#"(() => {
+  (async () => {
+    if (window.__tp_hires_fav_href === location.href) return;
+    window.__tp_hires_fav_href = location.href;
+    const byUrl = new Map();
+    const add = (url, score) => {
+      if (!url || (!url.startsWith('http://') && !url.startsWith('https://'))) return;
+      const prev = byUrl.get(url);
+      if (prev === undefined || score > prev) byUrl.set(url, score);
+    };
+    const links = document.querySelectorAll('link[rel~="icon"], link[rel="apple-touch-icon"], link[rel="apple-touch-icon-precomposed"]');
+    for (const el of links) {
+      let url;
+      try {
+        url = new URL(el.getAttribute('href') || el.href || '', location.href);
+      } catch (_) {
+        continue;
+      }
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') continue;
+      const rel = (el.getAttribute('rel') || '').toLowerCase();
+      const type = (el.getAttribute('type') || '').trim().toLowerCase();
+      let score = 0;
+      if (type === 'image/svg+xml' || url.pathname.toLowerCase().includes('.svg')) {
+        score = 512;
+      } else {
+        const sizes = (el.getAttribute('sizes') || '').toLowerCase();
+        for (const m of sizes.matchAll(/(\d+)x(\d+)/g)) {
+          score = Math.max(score, parseInt(m[1], 10) || 0, parseInt(m[2], 10) || 0);
+        }
+        if (score <= 0) score = rel.includes('apple-touch-icon') ? 180 : 32;
+      }
+      add(url.href, score);
+    }
+    try {
+      add(new URL('/apple-touch-icon.png', location.origin).href, 120);
+    } catch (_) {}
+    const candidates = Array.from(byUrl, ([url, score]) => ({ url, score }))
+      .sort((a, b) => b.score - a.score || a.url.localeCompare(b.url));
+    const fallbackUrls = [];
+    for (let i = 0; i < candidates.length; i++) {
+      const url = candidates[i].url;
+      try {
+        const res = await fetch(url, { credentials: 'include' });
+        if (!res.ok) continue;
+        const blob = await res.blob();
+        const objectUrl = URL.createObjectURL(blob);
+        const img = new Image();
+        const loaded = await new Promise((resolve) => {
+          img.onload = () => resolve(true);
+          img.onerror = () => resolve(false);
+          img.src = objectUrl;
+        });
+        URL.revokeObjectURL(objectUrl);
+        if (!loaded || img.naturalWidth < 1 || img.naturalHeight < 1) continue;
+        if (img.naturalWidth < 32 && i < candidates.length - 1) continue;
+        const canvas = document.createElement('canvas');
+        canvas.width = 128;
+        canvas.height = 128;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) continue;
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        const scale = Math.min(128 / img.naturalWidth, 128 / img.naturalHeight);
+        const drawW = img.naturalWidth * scale;
+        const drawH = img.naturalHeight * scale;
+        ctx.drawImage(img, (128 - drawW) / 2, (128 - drawH) / 2, drawW, drawH);
+        const dataUrl = canvas.toDataURL('image/png');
+        const prefix = 'data:image/png;base64,';
+        if (!dataUrl.startsWith(prefix)) continue;
+        window.chrome?.webview?.postMessage('TP_FAVICON_PNG\t' + dataUrl.slice(prefix.length));
+        return;
+      } catch (_) {
+        if (url.startsWith('https://') && fallbackUrls.length < 3) fallbackUrls.push(url);
+      }
+    }
+    if (fallbackUrls.length > 0) {
+      window.chrome?.webview?.postMessage('TP_FAVICON_URLS\t' + fallbackUrls.join('\t'));
+    }
+  })().catch(() => {});
+})();"#;
 
 struct SiteSession {
     url: String,
@@ -1129,8 +1221,112 @@ fn apply_page_appearance(
     set_webview_theme(webview, scheme);
 }
 
+fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() < 24 || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return None;
+    }
+    let width = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+    let height = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+    (width > 0 && height > 0).then_some((width, height))
+}
+
+fn existing_favicon_width(path: &Path) -> u32 {
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return 0;
+    };
+    let mut header = [0u8; 24];
+    if std::io::Read::read_exact(&mut file, &mut header).is_err() {
+        return 0;
+    }
+    png_dimensions(&header).map_or(0, |(width, _)| width)
+}
+
+fn save_favicon_bytes(bytes: &[u8], dest: &Path, skip_if_not_larger: bool) -> bool {
+    if bytes.len() > MAX_FAVICON_BYTES {
+        return false;
+    }
+    let Some((width, _)) = png_dimensions(bytes) else {
+        return false;
+    };
+    let _guard = FAVICON_SAVE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let existing = existing_favicon_width(dest);
+    if skip_if_not_larger && existing >= width {
+        return false;
+    }
+    if !skip_if_not_larger && existing > width {
+        return false;
+    }
+    let Some(parent) = dest.parent() else {
+        return false;
+    };
+    if std::fs::create_dir_all(parent).is_err() {
+        return false;
+    }
+    let seq = FAVICON_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = parent.join(format!(".favicon-{seq}.tmp"));
+    if std::fs::write(&tmp, bytes).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return false;
+    }
+    if std::fs::rename(&tmp, dest).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return false;
+    }
+    true
+}
+
+fn decode_base64(input: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(input.len() / 4 * 3);
+    let mut buf = 0u32;
+    let mut bits = 0u32;
+    let mut chars = 0usize;
+    let mut padding = 0usize;
+    for byte in input.bytes() {
+        if byte.is_ascii_whitespace() {
+            continue;
+        }
+        if byte == b'=' {
+            padding += 1;
+            if padding > 2 {
+                return None;
+            }
+            continue;
+        }
+        if padding > 0 {
+            return None;
+        }
+        let value = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        } as u32;
+        buf = (buf << 6) | value;
+        bits += 6;
+        chars += 1;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+            buf &= (1u32 << bits) - 1;
+        }
+    }
+    if chars % 4 == 1 {
+        return None;
+    }
+    if padding > 0 {
+        let rem = chars % 4;
+        if !((padding == 1 && rem == 3) || (padding == 2 && rem == 2)) {
+            return None;
+        }
+    }
+    Some(out)
+}
+
 fn save_favicon_png(stream: IStream, dest: &Path) -> bool {
-    const MAX_FAVICON_BYTES: usize = 256 * 1024;
     let mut bytes = Vec::new();
     let mut buf = [0u8; 16 * 1024];
     loop {
@@ -1153,25 +1349,165 @@ fn save_favicon_png(stream: IStream, dest: &Path) -> bool {
         }
         bytes.extend_from_slice(&buf[..read as usize]);
     }
-    if bytes.len() < 8 || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return false;
+    save_favicon_bytes(&bytes, dest, true)
+}
+
+struct FaviconHttpHandle(*mut c_void);
+
+impl Drop for FaviconHttpHandle {
+    fn drop(&mut self) {
+        unsafe {
+            WinHttpCloseHandle(self.0);
+        }
     }
-    let Some(parent) = dest.parent() else {
-        return false;
+}
+
+fn open_favicon_http(ptr: *mut c_void) -> Option<FaviconHttpHandle> {
+    (!ptr.is_null()).then_some(FaviconHttpHandle(ptr))
+}
+
+fn https_favicon_target(url: &str) -> Option<(String, u16, String)> {
+    let rest = url.strip_prefix("https://")?;
+    if rest.is_empty() || rest.len() > 8192 || rest.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+        return None;
+    }
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    let (host, port) = if let Some(bracketed) = authority.strip_prefix('[') {
+        let end = bracketed.find(']')?;
+        let host = &bracketed[..end];
+        let after = &bracketed[end + 1..];
+        let port = if after.is_empty() {
+            443
+        } else {
+            let port = after.strip_prefix(':')?;
+            if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            port.parse::<u16>().ok()?
+        };
+        (host, port)
+    } else if let Some((host, port)) = authority.rsplit_once(':') {
+        if host.is_empty() || port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        (host, port.parse::<u16>().ok()?)
+    } else {
+        (authority, 443)
     };
-    if std::fs::create_dir_all(parent).is_err() {
-        return false;
+    if host.is_empty() || port == 0 {
+        return None;
     }
-    let tmp = dest.with_extension("tmp");
-    if std::fs::write(&tmp, &bytes).is_err() {
-        let _ = std::fs::remove_file(&tmp);
-        return false;
+    let mut target = rest[authority_end..].to_string();
+    if let Some(hash) = target.find('#') {
+        target.truncate(hash);
     }
-    if std::fs::rename(&tmp, dest).is_err() {
-        let _ = std::fs::remove_file(&tmp);
-        return false;
+    if target.is_empty() {
+        target.push('/');
+    } else if target.starts_with('?') {
+        target.insert(0, '/');
     }
-    true
+    Some((host.to_string(), port, target))
+}
+
+fn fetch_https_favicon(url: &str) -> Option<Vec<u8>> {
+    let (host, port, target) = https_favicon_target(url)?;
+    let agent = wide("TopPeek");
+    let host_w = wide(&host);
+    let verb = wide("GET");
+    let target_w = wide(&target);
+    let headers = wide(&format!(
+        "User-Agent: TopPeek/{}\r\nAccept: image/png,image/*;q=0.8,*/*;q=0.5\r\n",
+        env!("CARGO_PKG_VERSION")
+    ));
+    unsafe {
+        let session = open_favicon_http(WinHttpOpen(
+            agent.as_ptr(),
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        ))?;
+        if WinHttpSetTimeouts(session.0, 10_000, 10_000, 10_000, 10_000) == 0 {
+            return None;
+        }
+        let connection = open_favicon_http(WinHttpConnect(session.0, host_w.as_ptr(), port, 0))?;
+        let request = open_favicon_http(WinHttpOpenRequest(
+            connection.0,
+            verb.as_ptr(),
+            target_w.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            WINHTTP_FLAG_SECURE | WINHTTP_FLAG_ESCAPE_DISABLE,
+        ))?;
+        let policy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
+        if WinHttpSetOption(
+            request.0,
+            WINHTTP_OPTION_REDIRECT_POLICY,
+            (&policy as *const u32).cast(),
+            4,
+        ) == 0
+        {
+            return None;
+        }
+        if WinHttpSendRequest(
+            request.0,
+            headers.as_ptr(),
+            (headers.len() - 1) as u32,
+            std::ptr::null(),
+            0,
+            0,
+            0,
+        ) == 0
+        {
+            return None;
+        }
+        if WinHttpReceiveResponse(request.0, std::ptr::null_mut()) == 0 {
+            return None;
+        }
+        let mut status = 0u32;
+        let mut status_len = 4u32;
+        if WinHttpQueryHeaders(
+            request.0,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            std::ptr::null(),
+            (&mut status as *mut u32).cast(),
+            &mut status_len,
+            std::ptr::null_mut(),
+        ) == 0
+        {
+            return None;
+        }
+        if !(200..300).contains(&status) {
+            return None;
+        }
+        let mut data = Vec::new();
+        let mut buf = [0u8; 16 * 1024];
+        loop {
+            let mut read = 0u32;
+            if WinHttpReadData(
+                request.0,
+                buf.as_mut_ptr().cast(),
+                buf.len() as u32,
+                &mut read,
+            ) == 0
+            {
+                return None;
+            }
+            if read == 0 {
+                break;
+            }
+            if data.len() + read as usize > MAX_FAVICON_BYTES {
+                return None;
+            }
+            data.extend_from_slice(&buf[..read as usize]);
+        }
+        Some(data)
+    }
 }
 
 fn configure_page(
@@ -1330,8 +1666,19 @@ fn configure_page(
         crate::trace("WebView2: add_NavigationStarting 注册失败");
     }
 
+    let custom_favicon_dest = if crate::tab_switcher::site_icon(&SiteEntry {
+        name: String::new(),
+        url: site_url.to_string(),
+    }) == crate::tab_switcher::SiteIcon::Initial
+    {
+        crate::tab_switcher::favicon_cache_path(site_url)
+    } else {
+        None
+    };
+
     let rc_msg = rc.clone();
     let msg_url = site_url.to_string();
+    let msg_favicon_dest = custom_favicon_dest.clone();
     let mut msg_token = EventRegistrationToken::default();
     let msg_handler = WebMessageReceivedEventHandler::create(Box::new(
         move |_sender, args: Option<ICoreWebView2WebMessageReceivedEventArgs>| {
@@ -1374,6 +1721,53 @@ fn configure_page(
                     }
                 }
             }
+            if let Some(dest_path) = &msg_favicon_dest {
+                if let Some(b64) = text.strip_prefix("TP_FAVICON_PNG\t") {
+                    if let Some(bytes) = decode_base64(b64) {
+                        if save_favicon_bytes(&bytes, dest_path, false) {
+                            unsafe {
+                                PostMessageW(ctrl_hwnd, WM_APP_HOST_FAVICON, 0, 0);
+                            }
+                        }
+                    }
+                } else if let Some(payload) = text.strip_prefix("TP_FAVICON_URLS\t") {
+                    if existing_favicon_width(dest_path) < 64 {
+                        let urls: Vec<String> = payload
+                            .split('\t')
+                            .filter(|url| url.starts_with("https://"))
+                            .take(3)
+                            .map(str::to_string)
+                            .collect();
+                        if !urls.is_empty() {
+                            let dest = dest_path.clone();
+                            let notify_hwnd = ctrl_hwnd as isize;
+                            let _ = std::thread::spawn(move || {
+                                for url in urls {
+                                    let Some(body) = fetch_https_favicon(&url) else {
+                                        continue;
+                                    };
+                                    let Some((width, _)) = png_dimensions(&body) else {
+                                        continue;
+                                    };
+                                    if width >= 32
+                                        && save_favicon_bytes(&body, &dest, false)
+                                    {
+                                        unsafe {
+                                            PostMessageW(
+                                                notify_hwnd as HWND,
+                                                WM_APP_HOST_FAVICON,
+                                                0,
+                                                0,
+                                            );
+                                        }
+                                        break;
+                                    }
+                                }
+                            });
+                        }
+                    }
+                }
+            }
             Ok(())
         },
     ));
@@ -1381,58 +1775,77 @@ fn configure_page(
         crate::trace("WebView2: add_WebMessageReceived 注册失败");
     }
 
-    // 自定义站点：监听 WebView2 的真实 Favicon 并缓存为 PNG，随后通知主程序刷新顶栏。
-    if crate::tab_switcher::site_icon(&SiteEntry {
-        name: String::new(),
-        url: site_url.to_string(),
-    }) == crate::tab_switcher::SiteIcon::Initial
-    {
-        if let Some(dest_path) = crate::tab_switcher::favicon_cache_path(site_url) {
-            if let Ok(core15) = webview.cast::<ICoreWebView2_15>() {
-                let dest_for_event = dest_path.clone();
-                let fav_handler = FaviconChangedEventHandler::create(Box::new(
-                    move |sender: Option<ICoreWebView2>,
-                          _args: Option<windows::core::IUnknown>|
-                          -> windows::core::Result<()> {
-                        if let Some(sender) = sender {
-                            if let Ok(core15) = sender.cast::<ICoreWebView2_15>() {
-                                let dest = dest_for_event.clone();
-                                let done_handler = GetFaviconCompletedHandler::create(Box::new(
-                                    move |hr: windows::core::Result<()>,
-                                          stream: Option<IStream>|
-                                          -> windows::core::Result<()> {
-                                        if hr.is_ok() {
-                                            if let Some(stream) = stream {
-                                                if save_favicon_png(stream, &dest) {
-                                                    unsafe {
-                                                        PostMessageW(
-                                                            ctrl_hwnd,
-                                                            WM_APP_HOST_FAVICON,
-                                                            0,
-                                                            0,
-                                                        );
-                                                    }
+    // 自定义站点：优先抓高清 Favicon，并保留 WebView2 原生 Favicon 作为兜底与防降级缓存。
+    if let Some(dest_path) = custom_favicon_dest {
+        let mut nav_done_token = EventRegistrationToken::default();
+        let nav_done_handler = NavigationCompletedEventHandler::create(Box::new(
+            move |sender: Option<ICoreWebView2>,
+                  args: Option<ICoreWebView2NavigationCompletedEventArgs>|
+                  -> windows::core::Result<()> {
+                let (Some(sender), Some(args)) = (sender, args) else {
+                    return Ok(());
+                };
+                let mut success = WinBool(0);
+                if unsafe { args.IsSuccess(&mut success) }.is_ok() && success.0 != 0 {
+                    let js = wide(FETCH_HIRES_FAVICON_JS);
+                    unsafe {
+                        let _ = sender.ExecuteScript(
+                            PCWSTR(js.as_ptr()),
+                            None::<&ICoreWebView2ExecuteScriptCompletedHandler>,
+                        );
+                    }
+                }
+                Ok(())
+            },
+        ));
+        if unsafe { webview.add_NavigationCompleted(&nav_done_handler, &mut nav_done_token) }.is_err() {
+            crate::trace("WebView2: add_NavigationCompleted 注册失败");
+        }
+
+        if let Ok(core15) = webview.cast::<ICoreWebView2_15>() {
+            let dest_for_event = dest_path.clone();
+            let fav_handler = FaviconChangedEventHandler::create(Box::new(
+                move |sender: Option<ICoreWebView2>,
+                      _args: Option<windows::core::IUnknown>|
+                      -> windows::core::Result<()> {
+                    if let Some(sender) = sender {
+                        if let Ok(core15) = sender.cast::<ICoreWebView2_15>() {
+                            let dest = dest_for_event.clone();
+                            let done_handler = GetFaviconCompletedHandler::create(Box::new(
+                                move |hr: windows::core::Result<()>,
+                                      stream: Option<IStream>|
+                                      -> windows::core::Result<()> {
+                                    if hr.is_ok() {
+                                        if let Some(stream) = stream {
+                                            if save_favicon_png(stream, &dest) {
+                                                unsafe {
+                                                    PostMessageW(
+                                                        ctrl_hwnd,
+                                                        WM_APP_HOST_FAVICON,
+                                                        0,
+                                                        0,
+                                                    );
                                                 }
                                             }
                                         }
-                                        Ok(())
-                                    },
-                                ));
-                                unsafe {
-                                    let _ = core15.GetFavicon(
-                                        COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
-                                        &done_handler,
-                                    );
-                                }
+                                    }
+                                    Ok(())
+                                },
+                            ));
+                            unsafe {
+                                let _ = core15.GetFavicon(
+                                    COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
+                                    &done_handler,
+                                );
                             }
                         }
-                        Ok(())
-                    },
-                ));
-                let mut fav_token = EventRegistrationToken::default();
-                if unsafe { core15.add_FaviconChanged(&fav_handler, &mut fav_token) }.is_err() {
-                    crate::trace("WebView2: add_FaviconChanged 注册失败");
-                }
+                    }
+                    Ok(())
+                },
+            ));
+            let mut fav_token = EventRegistrationToken::default();
+            if unsafe { core15.add_FaviconChanged(&fav_handler, &mut fav_token) }.is_err() {
+                crate::trace("WebView2: add_FaviconChanged 注册失败");
             }
         }
     }

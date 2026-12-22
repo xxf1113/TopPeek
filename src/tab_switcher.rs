@@ -20,9 +20,9 @@ use windows_sys::Win32::Graphics::GdiPlus::{
     GdipCreateBitmapFromScan0, GdipCreateFromHDC, GdipCreatePath, GdipCreatePen1,
     GdipCreateSolidFill, GdipDeleteBrush,
     GdipDeleteGraphics, GdipDeletePath, GdipDeletePen, GdipDisposeImage, GdipDrawImageRectI,
-    GdipDrawPath, GdipFillPath, GdipSetInterpolationMode, GdipSetSmoothingMode, GpBitmap, GpBrush,
-    GpGraphics, GpImage, GpPath, GpPen, GpSolidFill, InterpolationModeHighQualityBicubic,
-    SmoothingModeAntiAlias, UnitPixel,
+    GdipDrawPath, GdipFillPath, GdipSetInterpolationMode, GdipSetPixelOffsetMode,
+    GdipSetSmoothingMode, GpBitmap, GpBrush, GpGraphics, GpImage, GpPath, GpPen, GpSolidFill,
+    InterpolationModeHighQualityBicubic, PixelOffsetModeHalf, SmoothingModeAntiAlias, UnitPixel,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
@@ -273,6 +273,7 @@ pub(crate) unsafe fn draw_custom_favicon(
         return false;
     }
     GdipSetInterpolationMode(graphics, InterpolationModeHighQualityBicubic);
+    GdipSetPixelOffsetMode(graphics, PixelOffsetModeHalf);
     GdipDrawImageRectI(
         graphics,
         bitmap as *mut GpImage,
@@ -683,7 +684,14 @@ unsafe fn paint_switcher_into_dc(dc: HDC, width: i32, height: i32, state: &Switc
                     None,
                     1.0,
                 );
-                if draw_custom_favicon(graphics, &badge, &path) {
+                let inset = scale(2, state.layout.dpi);
+                let icon_rect = RECT {
+                    left: badge.left + inset,
+                    top: badge.top + inset,
+                    right: badge.right - inset,
+                    bottom: badge.bottom - inset,
+                };
+                if draw_custom_favicon(graphics, &icon_rect, &path) {
                     custom_icon_drawn[index] = true;
                 } else {
                     draw_round_rect(
