@@ -242,7 +242,12 @@ fn parse_semver(tag: &str) -> Option<(u32, u32, u32)> {
 fn show_update_message(text: &[u16], flags: u32) {
     let title = wide("TopPeek · 检查更新");
     unsafe {
-        MessageBoxW(null_mut(), text.as_ptr(), title.as_ptr(), flags);
+        MessageBoxW(
+            null_mut(),
+            text.as_ptr(),
+            title.as_ptr(),
+            flags | MB_SETFOREGROUND | MB_TOPMOST,
+        );
     }
 }
 

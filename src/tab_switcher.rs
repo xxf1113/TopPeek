@@ -667,21 +667,45 @@ unsafe fn paint_switcher_into_dc(dc: HDC, width: i32, height: i32, state: &Switc
                 right: badge_left + badge_size,
                 bottom: badge_top + badge_size,
             };
-            draw_round_rect(
-                graphics,
-                &badge,
-                (8.0 * state.layout.dpi as f32 / 96.0).max(4.0),
-                Some(badge_fill_color(site)),
-                None,
-                1.0,
-            );
             let icon = site_icon(site);
-            if icon == SiteIcon::Initial {
-                if let Some(path) = favicon_cache_path(&site.url).filter(|p| p.is_file()) {
-                    custom_icon_drawn[index] = draw_custom_favicon(graphics, &badge, &path);
+            let badge_radius = (8.0 * state.layout.dpi as f32 / 96.0).max(4.0);
+            let custom_path = if icon == SiteIcon::Initial {
+                favicon_cache_path(&site.url).filter(|p| p.is_file())
+            } else {
+                None
+            };
+            if let Some(path) = custom_path {
+                draw_round_rect(
+                    graphics,
+                    &badge,
+                    badge_radius,
+                    Some(argb(0xFF, 0xFF, 0xFF, 0xFF)),
+                    None,
+                    1.0,
+                );
+                if draw_custom_favicon(graphics, &badge, &path) {
+                    custom_icon_drawn[index] = true;
+                } else {
+                    draw_round_rect(
+                        graphics,
+                        &badge,
+                        badge_radius,
+                        Some(badge_color(site)),
+                        None,
+                        1.0,
+                    );
                 }
+            } else {
+                draw_round_rect(
+                    graphics,
+                    &badge,
+                    badge_radius,
+                    Some(badge_fill_color(site)),
+                    None,
+                    1.0,
+                );
+                draw_site_icon(graphics, &badge, icon);
             }
-            draw_site_icon(graphics, &badge, icon);
         }
         GdipDeleteGraphics(graphics);
     }
