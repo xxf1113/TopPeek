@@ -13,11 +13,13 @@ mod settings_dialog;
 mod tab_switcher;
 mod tabbar;
 mod tray;
+mod updater;
 mod userscript;
 mod webview_host;
 
 use crate::webview_host::{
-    PanelHost, WM_APP_HOST_DPI, WM_APP_HOST_ENV_FAILED, WM_APP_HOST_ESC, WM_APP_HOST_TAB,
+    PanelHost, WM_APP_HOST_DPI, WM_APP_HOST_ENV_FAILED, WM_APP_HOST_ESC, WM_APP_HOST_FAVICON,
+    WM_APP_HOST_TAB,
 };
 use animator::{
     animation_frame, animation_progress, capture_screen_rect, slide_distance, wake_threshold,
@@ -45,9 +47,9 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::time::Instant;
 use tab_switcher::{TabSwitcher, WM_SWITCHER_PICK};
 use tabbar::{
-    to_wide, TabBar, WM_TAB_BEGIN_DRAG, WM_TAB_BEGIN_REORDER, WM_TAB_CONTEXT_MENU, WM_TAB_HIDE_NOW,
-    WM_TAB_NARROW, WM_TAB_OPEN_SETTINGS, WM_TAB_REFRESH, WM_TAB_SWITCH_SITE, WM_TAB_TOGGLE_PIN,
-    WM_TAB_WIDEN,
+    to_wide, TabBar, WM_TAB_ADJUST_OPACITY, WM_TAB_BEGIN_DRAG, WM_TAB_BEGIN_REORDER,
+    WM_TAB_CONTEXT_MENU, WM_TAB_HIDE_NOW, WM_TAB_NARROW, WM_TAB_OPEN_SETTINGS, WM_TAB_REFRESH,
+    WM_TAB_SWITCH_SITE, WM_TAB_TOGGLE_PIN, WM_TAB_WIDEN,
 };
 use tray::{
     append_width_pos_submenu, TrayIcon, ID_EDIT_HOTZONE, ID_EXIT, ID_OPEN_CONFIG, ID_PAUSE, ID_PIN,
@@ -81,7 +83,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetWindowLongPtrW, KillTimer, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW,
     SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowsHookExW, TrackPopupMenu,
     TranslateMessage, UnhookWindowsHookEx, WindowFromPoint, CREATESTRUCTW, EVENT_SYSTEM_FOREGROUND,
-    GWLP_USERDATA, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG,
+    GWLP_USERDATA, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MF_GRAYED, MF_POPUP, MF_SEPARATOR,
+    MF_STRING, MSG,
     PM_REMOVE, SW_SHOWNORMAL, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TPM_TOPALIGN,
     WH_KEYBOARD_LL, WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY,
     WM_DISPLAYCHANGE, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONUP, WM_NULL, WM_QUIT,
@@ -97,7 +100,7 @@ const POLL_INTERVAL_MS: u32 = 50;
 const TAB_HOLD_DELAY_MS: u32 = 180;
 const FOCUS_STABLE_MS: u128 = 300;
 const HOTKEY_ID: i32 = 1;
-const WM_APP_FOREGROUND_CHANGED: u32 = WM_APP + 30;
+const WM_APP_FOREGROUND_CHANGED: u32 = WM_APP + 35;
 const WM_APP_TAB_HOLD_DOWN: u32 = WM_APP + 31;
 const WM_APP_TAB_HOLD_UP: u32 = WM_APP + 32;
 const WM_APP_SWITCHER_NAV: u32 = WM_APP + 33;
@@ -670,6 +673,7 @@ impl AppState {
         let old_portable = self.cfg.portable;
         let old_user_data_dir = self.cfg.user_data_dir.clone();
         let old_download_dir = self.cfg.download_dir.clone();
+        let old_autostart = config::is_autostart_enabled();
 
         let result = settings_dialog::show_settings_dialog(
             &self.cfg,
@@ -888,6 +892,14 @@ impl AppState {
             if self.cfg.download_dir != old_download_dir && self.webview_mode() {
                 if let Some(host) = &self.host {
                     host.set_download_dir(&self.cfg.download_dir);
+                }
+            }
+
+            if res.autostart != old_autostart {
+                if let Err(e) = config::set_autostart(res.autostart) {
+                    if let Some(tray) = &self.tray {
+                        tray.show_balloon("TopPeek", &format!("设置开机自启动失败：{e}"));
+                    }
                 }
             }
 
@@ -2248,6 +2260,15 @@ impl AppState {
         } else {
             self.controller_hwnd
         };
+        const SCRIPT_MENU_BASE: usize = 4000;
+        let script_menus = self
+            .host
+            .as_ref()
+            .map(|h| h.active_script_menus())
+            .unwrap_or_default()
+            .into_iter()
+            .take(64)
+            .collect::<Vec<_>>();
 
         let cmd = unsafe {
             let menu = CreatePopupMenu();
@@ -2282,6 +2303,30 @@ impl AppState {
             AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
             AppendMenuW(menu, MF_STRING, 4, to_wide("调节触发区域...").as_ptr());
             append_width_pos_submenu(menu, &self.cfg, self.geom.width_pct);
+            if !script_menus.is_empty() {
+                let sub = CreatePopupMenu();
+                if !sub.is_null() {
+                    for (i, item) in script_menus.iter().enumerate() {
+                        let label = format!("{} · {}", item.script, item.caption)
+                            .chars()
+                            .take(80)
+                            .collect::<String>()
+                            .replace('&', "&&");
+                        AppendMenuW(
+                            sub,
+                            MF_STRING,
+                            SCRIPT_MENU_BASE + i,
+                            to_wide(&label).as_ptr(),
+                        );
+                    }
+                    AppendMenuW(
+                        menu,
+                        MF_POPUP,
+                        sub as usize,
+                        to_wide("油猴脚本菜单").as_ptr(),
+                    );
+                }
+            }
 
             SetForegroundWindow(menu_owner);
             let selected = TrackPopupMenu(
@@ -2459,6 +2504,13 @@ impl AppState {
             ID_POS_RIGHT => self.set_pos_x(HorizontalPos::Right),
             ID_POS_CENTER => self.set_pos_x(HorizontalPos::Center),
             ID_POS_LEFT => self.set_pos_x(HorizontalPos::Left),
+            id if id >= SCRIPT_MENU_BASE && id < SCRIPT_MENU_BASE + script_menus.len() => {
+                let menu_id = script_menus[id - SCRIPT_MENU_BASE].id;
+                if let Some(host) = &self.host {
+                    host.invoke_script_menu(menu_id);
+                }
+                self.activate_web_panel(true);
+            }
             _ => {}
         }
 
@@ -2962,6 +3014,9 @@ impl AppState {
 
         self.refresh_monitor_geometry();
         self.register_configured_hotkey();
+        if let Some(host) = &self.host {
+            host.set_opacity(self.cfg.opacity_pct);
+        }
 
         for hwnd in self.site_hwnds.iter().flatten().copied() {
             apply_edge_window_theme(hwnd, self.cfg.theme);
@@ -3039,6 +3094,7 @@ impl AppState {
         self.sync_web_sites();
         if let Some(host) = &mut self.host {
             host.set_download_dir(&self.cfg.download_dir);
+            host.set_opacity(self.cfg.opacity_pct);
             host.set_theme(self.cfg.theme);
         }
         let shown = matches!(self.panel_state, PanelState::Shown);
@@ -3425,6 +3481,7 @@ unsafe extern "system" fn controller_wnd_proc(
                     state.hot_since = None;
                 }
                 ID_SETTINGS => state.open_settings_dialog(),
+                tray::ID_CHECK_UPDATE => updater::check_for_updates_async(),
                 ID_EDIT_HOTZONE => state.open_hotzone_editor(),
                 ID_TOGGLE_THEME => state.toggle_theme(),
                 ID_OPEN_CONFIG => state.open_config_in_editor(),
@@ -3499,6 +3556,26 @@ unsafe extern "system" fn controller_wnd_proc(
             state.show_tabbar_context_menu(site_idx);
             0
         }
+        WM_TAB_ADJUST_OPACITY => {
+            let step = wparam as isize as i32;
+            let next = (state.cfg.opacity_pct as i32 + step).clamp(30, 100) as u8;
+            if next != state.cfg.opacity_pct {
+                state.cfg.opacity_pct = next;
+                update_ini_key(
+                    &state.cfg_path,
+                    "Appearance",
+                    "OpacityPct",
+                    &next.to_string(),
+                );
+                if let Some(host) = &state.host {
+                    host.set_opacity(next);
+                }
+            }
+            if let Some(tb) = &mut state.tab_bar {
+                tb.show_opacity_hint(next);
+            }
+            0
+        }
         WM_APP_HOST_ENV_FAILED => {
             let detail = state
                 .host
@@ -3540,6 +3617,24 @@ unsafe extern "system" fn controller_wnd_proc(
                 state.refresh_monitor_geometry();
             } else {
                 state.apply_layout_live();
+            }
+            0
+        }
+        WM_APP_HOST_FAVICON => {
+            if let Some(tb) = &mut state.tab_bar {
+                tb.update_data(
+                    &state.cfg.sites,
+                    state.active_site,
+                    state.pinned,
+                    state.mon.dpi,
+                    state.cfg.theme,
+                );
+                tb.paint_now();
+            }
+            if let Some(switcher) = &state.tab_switcher {
+                if switcher.is_visible() {
+                    switcher.refresh();
+                }
             }
             0
         }

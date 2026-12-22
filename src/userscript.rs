@@ -221,9 +221,25 @@ const GM_SHIM: &str = r##"  const GM_getValue = (key, fallback) => {
     if (parent) parent.appendChild(style);
     return style;
   };
-  let __tp_gm_menu_id = 0;
-  const GM_registerMenuCommand = (caption, fn) => ++__tp_gm_menu_id;
-  const GM_unregisterMenuCommand = (id) => {};
+  const reg = window.__tp_gm_registry || (window.__tp_gm_registry = { nextId: 1, items: [] });
+  const __tp_sync_menus = () => { try { const lines = ['TP_GM_MENUS']; for (const it of reg.items) { const clean = (s) => String(s || '').replace(/[\t\r\n]+/g, ' ').trim(); lines.push(`${it.id}\t${clean(it.script)}\t${clean(it.caption)}`); } window.chrome?.webview?.postMessage(lines.join('\n')); } catch (_) {} };
+  const GM_registerMenuCommand = (caption, fn) => {
+    if (typeof fn !== 'function') return 0;
+    const id = reg.nextId++;
+    reg.items.push({ id, script: GM_info.script.name, caption: String(caption || ''), fn });
+    __tp_sync_menus();
+    return id;
+  };
+  const GM_unregisterMenuCommand = (id) => {
+    reg.items = reg.items.filter((x) => x.id !== id);
+    __tp_sync_menus();
+  };
+  window.__tp_gm_invoke = (id) => {
+    const item = reg.items.find((x) => x.id === id);
+    if (item) {
+      try { item.fn(); } catch (e) { console.error('[TopPeek GM_menu]', e); }
+    }
+  };
   const GM_notification = (details) => {};
   const GM_openInTab = (url) => window.open(url, '_blank', 'noopener');
   const GM_setClipboard = (text) => {

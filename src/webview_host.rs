@@ -24,11 +24,13 @@ use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
     CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
-    ExecuteScriptCompletedHandler, NewWindowRequestedEventHandler,
+    ExecuteScriptCompletedHandler, FaviconChangedEventHandler, GetFaviconCompletedHandler,
+    NavigationStartingEventHandler, NewWindowRequestedEventHandler, WebMessageReceivedEventHandler,
     WindowCloseRequestedEventHandler,
 };
 use windows::core::{Interface, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{BOOL as WinBool, HWND as WinHWND, RECT as WinRect};
+use windows::Win32::System::Com::IStream;
 use windows::Win32::System::WinRT::EventRegistrationToken;
 use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
@@ -59,6 +61,14 @@ pub const WM_APP_HOST_ENV_FAILED: u32 = WM_APP + 40;
 pub const WM_APP_HOST_TAB: u32 = WM_APP + 41;
 pub const WM_APP_HOST_ESC: u32 = WM_APP + 42;
 pub const WM_APP_HOST_DPI: u32 = WM_APP + 43;
+pub const WM_APP_HOST_FAVICON: u32 = WM_APP + 45;
+
+#[derive(Clone)]
+pub struct ScriptMenuItem {
+    pub id: u32,
+    pub script: String,
+    pub caption: String,
+}
 
 /// 网页区相对面板四边的内缩（像素），防止网页子 HWND 顶出 DWM 圆角。
 const WEB_INSET_PX: i32 = 2;
@@ -120,6 +130,7 @@ struct SiteSession {
     webview: Option<ICoreWebView2>,
     /// 已发起 CreateCoreWebView2Controller、等待完成回调
     pending: bool,
+    script_menus: Vec<ScriptMenuItem>,
 }
 
 struct PopupEntry {
@@ -139,6 +150,7 @@ struct HostCore {
     visible: bool,
     web_bounds: RECT,
     theme: Theme,
+    opacity_pct: u8,
     ua: String,
     popups: Vec<PopupEntry>,
     user_scripts: Vec<UserScript>,
@@ -167,6 +179,10 @@ impl HostCore {
             Theme::Light => LIGHT_BG,
             Theme::Dark => DARK_BG,
         }
+    }
+
+    fn target_alpha(&self) -> u8 {
+        ((self.opacity_pct as u32 * 255 + 50) / 100).clamp(76, 255) as u8
     }
 
     /// 仅当前站点可见（且铺满网页区），其余站点保持隐藏但存活。
@@ -233,6 +249,7 @@ impl HostCore {
                     controller: None,
                     webview: None,
                     pending: false,
+                    script_menus: Vec::new(),
                 },
             })
             .collect();
@@ -547,6 +564,7 @@ impl PanelHost {
                     bottom: 400,
                 },
                 theme: cfg.theme,
+                opacity_pct: cfg.opacity_pct.clamp(30, 100),
                 ua: desktop_edge_ua(""),
                 popups: Vec::new(),
                 user_scripts: Vec::new(),
@@ -573,8 +591,9 @@ impl PanelHost {
             if hwnd.is_null() {
                 return None;
             }
-            // 分层窗口默认全不透明；动画时由 `set_anim_frame` 逐帧写 alpha。
-            SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+            // 按配置不透明度初始化；动画时由 `set_anim_frame` 逐帧写 alpha。
+            let alpha = core.borrow().target_alpha();
+            SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
             core.borrow_mut().panel_hwnd = hwnd;
             apply_dwm_attrs(hwnd, cfg.theme);
 
@@ -714,8 +733,9 @@ impl PanelHost {
             if !visible {
                 flags |= SWP_NOZORDER;
             }
-            // 静止显示时恢复为全不透明（动画过程中可能停在中间 alpha）。
-            SetLayeredWindowAttributes(self.hwnd, 0, 255, LWA_ALPHA);
+            // 静止显示时恢复为配置不透明度（动画过程中可能停在中间 alpha）。
+            let alpha = self.core.borrow().target_alpha();
+            SetLayeredWindowAttributes(self.hwnd, 0, alpha, LWA_ALPHA);
             SetWindowPos(
                 self.hwnd,
                 if visible {
@@ -763,7 +783,7 @@ impl PanelHost {
             right: (geom.vis_w - WEB_INSET_PX).max(WEB_INSET_PX + 1),
             bottom: (geom.vis_h - WEB_INSET_PX).max(geom.tab_bar_h + 1),
         };
-        let (visible, active_controller) = {
+        let (visible, active_controller, target_alpha) = {
             let mut core = self.core.borrow_mut();
             if core.web_bounds.left != bounds.left
                 || core.web_bounds.top != bounds.top
@@ -777,10 +797,11 @@ impl PanelHost {
                 .sessions
                 .get(core.active)
                 .and_then(|s| s.controller.clone());
-            (core.visible, ctrl)
+            (core.visible, ctrl, core.target_alpha())
         };
+        let alpha = ((frame.alpha as u32 * target_alpha as u32) / 255) as u8;
         unsafe {
-            SetLayeredWindowAttributes(self.hwnd, 0, frame.alpha, LWA_ALPHA);
+            SetLayeredWindowAttributes(self.hwnd, 0, alpha, LWA_ALPHA);
             let mut flags = SWP_NOACTIVATE;
             if !visible {
                 flags |= SWP_NOZORDER;
@@ -805,9 +826,53 @@ impl PanelHost {
     }
 
     pub fn set_visible(&mut self, visible: bool) {
-        self.core.borrow_mut().visible = visible;
+        let target_alpha = {
+            let mut core = self.core.borrow_mut();
+            core.visible = visible;
+            core.target_alpha()
+        };
         unsafe {
+            SetLayeredWindowAttributes(self.hwnd, 0, target_alpha, LWA_ALPHA);
             ShowWindow(self.hwnd, if visible { SW_SHOWNOACTIVATE } else { SW_HIDE });
+        }
+    }
+
+    pub fn set_opacity(&self, pct: u8) {
+        let alpha = {
+            let mut core = self.core.borrow_mut();
+            core.opacity_pct = pct.clamp(30, 100);
+            core.target_alpha()
+        };
+        unsafe {
+            SetLayeredWindowAttributes(self.hwnd, 0, alpha, LWA_ALPHA);
+        }
+    }
+
+    pub fn active_script_menus(&self) -> Vec<ScriptMenuItem> {
+        let core = self.core.borrow();
+        core.sessions
+            .get(core.active)
+            .map(|session| session.script_menus.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn invoke_script_menu(&self, id: u32) {
+        let webview = {
+            let core = self.core.borrow();
+            core.sessions
+                .get(core.active)
+                .and_then(|session| session.webview.clone())
+        };
+        if let Some(webview) = webview {
+            let script = wide(&format!(
+                "window.__tp_gm_invoke && window.__tp_gm_invoke({id});"
+            ));
+            unsafe {
+                let _ = webview.ExecuteScript(
+                    PCWSTR(script.as_ptr()),
+                    None::<&ICoreWebView2ExecuteScriptCompletedHandler>,
+                );
+            }
         }
     }
 
@@ -1064,6 +1129,51 @@ fn apply_page_appearance(
     set_webview_theme(webview, scheme);
 }
 
+fn save_favicon_png(stream: IStream, dest: &Path) -> bool {
+    const MAX_FAVICON_BYTES: usize = 256 * 1024;
+    let mut bytes = Vec::new();
+    let mut buf = [0u8; 16 * 1024];
+    loop {
+        let mut read = 0u32;
+        let hr = unsafe {
+            stream.Read(
+                buf.as_mut_ptr().cast(),
+                buf.len() as u32,
+                Some(&mut read),
+            )
+        };
+        if hr.0 < 0 {
+            return false;
+        }
+        if read == 0 {
+            break;
+        }
+        if bytes.len() + read as usize > MAX_FAVICON_BYTES {
+            return false;
+        }
+        bytes.extend_from_slice(&buf[..read as usize]);
+    }
+    if bytes.len() < 8 || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return false;
+    }
+    let Some(parent) = dest.parent() else {
+        return false;
+    };
+    if std::fs::create_dir_all(parent).is_err() {
+        return false;
+    }
+    let tmp = dest.with_extension("tmp");
+    if std::fs::write(&tmp, &bytes).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return false;
+    }
+    if std::fs::rename(&tmp, dest).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return false;
+    }
+    true
+}
+
 fn configure_page(
     controller: &ICoreWebView2Controller,
     webview: &ICoreWebView2,
@@ -1199,6 +1309,131 @@ fn configure_page(
                 "UserScript: AddScriptToExecuteOnDocumentCreated 调用失败 {}: {err:?}",
                 script.file_name
             ));
+        }
+    }
+
+    // 油猴脚本菜单：页面导航时清空旧页面的菜单，脚本通过 WebMessage 上报注册表。
+    let rc_nav = rc.clone();
+    let nav_url = site_url.to_string();
+    let mut nav_token = EventRegistrationToken::default();
+    let nav_handler = NavigationStartingEventHandler::create(Box::new(
+        move |_sender, _args: Option<ICoreWebView2NavigationStartingEventArgs>| {
+            if let Ok(mut core) = rc_nav.try_borrow_mut() {
+                if let Some(session) = core.sessions.iter_mut().find(|s| s.url == nav_url) {
+                    session.script_menus.clear();
+                }
+            }
+            Ok(())
+        },
+    ));
+    if unsafe { webview.add_NavigationStarting(&nav_handler, &mut nav_token) }.is_err() {
+        crate::trace("WebView2: add_NavigationStarting 注册失败");
+    }
+
+    let rc_msg = rc.clone();
+    let msg_url = site_url.to_string();
+    let mut msg_token = EventRegistrationToken::default();
+    let msg_handler = WebMessageReceivedEventHandler::create(Box::new(
+        move |_sender, args: Option<ICoreWebView2WebMessageReceivedEventArgs>| {
+            let Some(args) = args else {
+                return Ok(());
+            };
+            let mut raw = PWSTR::null();
+            if unsafe { args.TryGetWebMessageAsString(&mut raw) }.is_err() {
+                return Ok(());
+            }
+            let text = unsafe { take_pwstr(raw) };
+            if let Some(payload) = text.strip_prefix("TP_GM_MENUS") {
+                let mut items = Vec::new();
+                for line in payload.lines() {
+                    let mut parts = line.splitn(3, '\t');
+                    let (Some(id), Some(script), Some(caption)) =
+                        (parts.next(), parts.next(), parts.next())
+                    else {
+                        continue;
+                    };
+                    let Ok(id) = id.parse::<u32>() else {
+                        continue;
+                    };
+                    let caption = caption.trim();
+                    if caption.is_empty() {
+                        continue;
+                    }
+                    items.push(ScriptMenuItem {
+                        id,
+                        script: script.trim().to_string(),
+                        caption: caption.to_string(),
+                    });
+                    if items.len() >= 64 {
+                        break;
+                    }
+                }
+                if let Ok(mut core) = rc_msg.try_borrow_mut() {
+                    if let Some(session) = core.sessions.iter_mut().find(|s| s.url == msg_url) {
+                        session.script_menus = items;
+                    }
+                }
+            }
+            Ok(())
+        },
+    ));
+    if unsafe { webview.add_WebMessageReceived(&msg_handler, &mut msg_token) }.is_err() {
+        crate::trace("WebView2: add_WebMessageReceived 注册失败");
+    }
+
+    // 自定义站点：监听 WebView2 的真实 Favicon 并缓存为 PNG，随后通知主程序刷新顶栏。
+    if crate::tab_switcher::site_icon(&SiteEntry {
+        name: String::new(),
+        url: site_url.to_string(),
+    }) == crate::tab_switcher::SiteIcon::Initial
+    {
+        if let Some(dest_path) = crate::tab_switcher::favicon_cache_path(site_url) {
+            if let Ok(core15) = webview.cast::<ICoreWebView2_15>() {
+                let dest_for_event = dest_path.clone();
+                let fav_handler = FaviconChangedEventHandler::create(Box::new(
+                    move |sender: Option<ICoreWebView2>,
+                          _args: Option<windows::core::IUnknown>|
+                          -> windows::core::Result<()> {
+                        if let Some(sender) = sender {
+                            if let Ok(core15) = sender.cast::<ICoreWebView2_15>() {
+                                let dest = dest_for_event.clone();
+                                let done_handler = GetFaviconCompletedHandler::create(Box::new(
+                                    move |hr: windows::core::Result<()>,
+                                          stream: Option<IStream>|
+                                          -> windows::core::Result<()> {
+                                        if hr.is_ok() {
+                                            if let Some(stream) = stream {
+                                                if save_favicon_png(stream, &dest) {
+                                                    unsafe {
+                                                        PostMessageW(
+                                                            ctrl_hwnd,
+                                                            WM_APP_HOST_FAVICON,
+                                                            0,
+                                                            0,
+                                                        );
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Ok(())
+                                    },
+                                ));
+                                unsafe {
+                                    let _ = core15.GetFavicon(
+                                        COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
+                                        &done_handler,
+                                    );
+                                }
+                            }
+                        }
+                        Ok(())
+                    },
+                ));
+                let mut fav_token = EventRegistrationToken::default();
+                if unsafe { core15.add_FaviconChanged(&fav_handler, &mut fav_token) }.is_err() {
+                    crate::trace("WebView2: add_FaviconChanged 注册失败");
+                }
+            }
         }
     }
 }

@@ -1,5 +1,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+use windows_sys::Win32::System::Registry::{
+    RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
+    HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_SZ,
+};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, VK_CONTROL, VK_DELETE, VK_ESCAPE,
     VK_F1, VK_F4, VK_LWIN, VK_MENU, VK_OEM_3, VK_RETURN, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB,
@@ -63,6 +68,8 @@ pub struct Config {
     pub titlebar_crop_dip: i32,
     pub tab_bar_height_dip: i32,
     pub theme: Theme,
+    /// [Appearance] OpacityPct：面板不透明度百分比（30-100）
+    pub opacity_pct: u8,
     pub sites: Vec<SiteEntry>,
     pub hot_zone_px: i32,
     pub hot_zone_start_pct: f32,
@@ -112,6 +119,8 @@ TabBarHeightDip=40
 [Appearance]
 ; 界面主题：light（Win11 浅色原生卡片风，默认）/ dark（深色风）
 Theme=light
+; 面板不透明度百分比（30-100，在顶栏滚动滚轮也可实时调节）
+OpacityPct=100
 
 [Sites]
 ; 站点列表，格式：序号=显示名称|网址（切换时保持各自页面状态，复用 Edge 登录态）
@@ -174,6 +183,7 @@ impl Default for Config {
             titlebar_crop_dip: 36,
             tab_bar_height_dip: 40,
             theme: Theme::Light,
+            opacity_pct: 100,
             sites: vec![
                 SiteEntry {
                     name: "Muse".to_string(),
@@ -219,6 +229,102 @@ pub fn config_path() -> PathBuf {
         }
     }
     PathBuf::from("config.ini")
+}
+
+const AUTOSTART_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const AUTOSTART_VALUE: &str = "TopPeek";
+
+fn registry_wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// 检查当前用户的 Run 注册表项中是否存在非空的 TopPeek 启动命令。
+pub fn is_autostart_enabled() -> bool {
+    let subkey = registry_wide(AUTOSTART_SUBKEY);
+    let value_name = registry_wide(AUTOSTART_VALUE);
+    let mut hkey: HKEY = std::ptr::null_mut();
+    let opened = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            0,
+            KEY_READ,
+            &mut hkey,
+        )
+    };
+    if opened != 0 || hkey.is_null() {
+        return false;
+    }
+    let mut value_type = 0u32;
+    let mut bytes = 0u32;
+    let queried = unsafe {
+        RegQueryValueExW(
+            hkey,
+            value_name.as_ptr(),
+            std::ptr::null(),
+            &mut value_type,
+            std::ptr::null_mut(),
+            &mut bytes,
+        )
+    };
+    unsafe {
+        RegCloseKey(hkey);
+    }
+    queried == 0 && value_type == REG_SZ && bytes > 2
+}
+
+/// 写入或删除当前用户的开机自启动项。
+pub fn set_autostart(enabled: bool) -> Result<(), String> {
+    let subkey = registry_wide(AUTOSTART_SUBKEY);
+    let value_name = registry_wide(AUTOSTART_VALUE);
+    let mut hkey: HKEY = std::ptr::null_mut();
+    let opened = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            0,
+            KEY_SET_VALUE,
+            &mut hkey,
+        )
+    };
+    if opened != 0 || hkey.is_null() {
+        return Err(format!("无法打开开机自启动注册表项（Win32 错误 {opened}）"));
+    }
+    let result = if enabled {
+        match std::env::current_exe() {
+            Ok(exe) => {
+                let command = format!("\"{}\"", exe.display());
+                let wide: Vec<u16> = command.encode_utf16().chain(std::iter::once(0)).collect();
+                let status = unsafe {
+                    RegSetValueExW(
+                        hkey,
+                        value_name.as_ptr(),
+                        0,
+                        REG_SZ,
+                        wide.as_ptr().cast(),
+                        (wide.len() * 2) as u32,
+                    )
+                };
+                if status == 0 {
+                    Ok(())
+                } else {
+                    Err(format!("写入开机自启动失败（Win32 错误 {status}）"))
+                }
+            }
+            Err(err) => Err(format!("无法获取当前程序路径：{err}")),
+        }
+    } else {
+        let status = unsafe { RegDeleteValueW(hkey, value_name.as_ptr()) };
+        if status == 0 || status == ERROR_FILE_NOT_FOUND {
+            Ok(())
+        } else {
+            Err(format!("删除开机自启动失败（Win32 错误 {status}）"))
+        }
+    };
+    unsafe {
+        RegCloseKey(hkey);
+    }
+    result
 }
 
 pub fn load_or_create_config(path: &Path) -> Config {
@@ -415,6 +521,11 @@ pub fn parse_ini(content: &str) -> Config {
                     cfg.theme = Theme::Light;
                 } else if val.trim().eq_ignore_ascii_case("dark") {
                     cfg.theme = Theme::Dark;
+                }
+            }
+            "appearance" if key.eq_ignore_ascii_case("opacitypct") => {
+                if let Ok(pct) = val.trim().parse::<u8>() {
+                    cfg.opacity_pct = pct.clamp(30, 100);
                 }
             }
             _ => {}

@@ -1,7 +1,10 @@
 use crate::animator::SiteSnapshot;
 use crate::config::{SiteEntry, Theme};
 use crate::monitor::PanelGeometry;
-use crate::tab_switcher::{draw_site_icon, site_icon, SiteIcon};
+use crate::tab_switcher::{
+    draw_custom_favicon, draw_site_icon, favicon_cache_path, site_icon, SiteIcon,
+};
+use std::path::PathBuf;
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
@@ -33,13 +36,14 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW, LoadCursorW,
-    PostMessageW, RegisterClassExW, SendMessageW, SetCursor, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, CREATESTRUCTW, GWLP_USERDATA, HTCLIENT, HWND_TOPMOST, IDC_ARROW, IDC_HAND,
-    IDC_SIZEWE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SW_HIDE, WM_APP, WM_CREATE, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSEXW, WS_CHILD,
-    WS_CLIPSIBLINGS, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW, KillTimer,
+    LoadCursorW, PostMessageW, RegisterClassExW, SendMessageW, SetCursor, SetTimer,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, CREATESTRUCTW, GWLP_USERDATA, HTCLIENT,
+    HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_SIZEWE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
+    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, WM_APP, WM_CREATE, WM_ERASEBKGND,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT,
+    WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 pub const WM_TAB_SWITCH_SITE: u32 = WM_APP + 20;
@@ -52,6 +56,8 @@ pub const WM_TAB_OPEN_SETTINGS: u32 = WM_APP + 26;
 pub const WM_TAB_BEGIN_DRAG: u32 = WM_APP + 27;
 pub const WM_TAB_BEGIN_REORDER: u32 = WM_APP + 28;
 pub const WM_TAB_CONTEXT_MENU: u32 = WM_APP + 29;
+pub const WM_TAB_ADJUST_OPACITY: u32 = WM_APP + 30;
+const TIMER_OPACITY_HINT: usize = 1;
 
 const fn bgr(r: u8, g: u8, b: u8) -> u32 {
     (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
@@ -154,9 +160,15 @@ enum HitTarget {
 }
 
 #[derive(Clone)]
+enum TabIcon {
+    Builtin(SiteIcon),
+    Custom(PathBuf),
+}
+
+#[derive(Clone)]
 struct ButtonRect {
     rect: RECT,
-    icon: Option<SiteIcon>,
+    icon: Option<TabIcon>,
     target: HitTarget,
 }
 
@@ -177,6 +189,7 @@ struct TabBarState {
     buttons: Vec<ButtonRect>,
     width: i32,
     height: i32,
+    opacity_hint: Option<u8>,
 }
 
 pub struct TabBar {
@@ -244,6 +257,7 @@ impl TabBar {
                 buttons: Vec::new(),
                 width: 600,
                 height: 40,
+                opacity_hint: None,
             });
             let state_ptr = Box::into_raw(state);
 
@@ -542,6 +556,16 @@ impl TabBar {
         }
     }
 
+    pub fn show_opacity_hint(&mut self, pct: u8) {
+        unsafe {
+            let state = &mut *self.state_ptr;
+            state.opacity_hint = Some(pct);
+            SetTimer(self.hwnd, TIMER_OPACITY_HINT, 1000, None);
+            InvalidateRect(self.hwnd, null_mut(), 0);
+            self.paint_now();
+        }
+    }
+
     pub fn render_snapshot(&self) -> Option<SiteSnapshot> {
         unsafe {
             let state = &*self.state_ptr;
@@ -744,10 +768,18 @@ fn recompute_layout(state: &mut TabBarState) {
             .iter()
             .map(|site| {
                 let width = estimate_tab_ideal_width(&site.name, dpi);
-                match site_icon(site) {
-                    SiteIcon::Initial => (width, None),
-                    icon => (width + scale(TAB_ICON_DIP, dpi), Some(icon)),
-                }
+                let icon = match site_icon(site) {
+                    SiteIcon::Initial => favicon_cache_path(&site.url)
+                        .filter(|p| p.is_file())
+                        .map(TabIcon::Custom),
+                    icon => Some(TabIcon::Builtin(icon)),
+                };
+                let width = if icon.is_some() {
+                    width + scale(TAB_ICON_DIP, dpi)
+                } else {
+                    width
+                };
+                (width, icon)
             })
             .collect();
         let total_gaps = tab_gap * ((site_count as i32) - 1).max(0);
@@ -980,6 +1012,31 @@ unsafe extern "system" fn tabbar_wnd_proc(
                 _ => 0,
             };
             PostMessageW(state.controller_hwnd, WM_TAB_CONTEXT_MENU, param, 0);
+            0
+        }
+        WM_MOUSEWHEEL => {
+            let delta = ((wparam >> 16) as i16) as i32;
+            let step: isize = if delta > 0 {
+                5
+            } else if delta < 0 {
+                -5
+            } else {
+                0
+            };
+            if step != 0 {
+                PostMessageW(
+                    state.controller_hwnd,
+                    WM_TAB_ADJUST_OPACITY,
+                    step as WPARAM,
+                    0,
+                );
+            }
+            0
+        }
+        WM_TIMER if wparam == TIMER_OPACITY_HINT => {
+            KillTimer(hwnd, TIMER_OPACITY_HINT);
+            state.opacity_hint = None;
+            InvalidateRect(hwnd, null_mut(), 0);
             0
         }
         WM_PAINT => {
@@ -1420,7 +1477,7 @@ unsafe fn paint_tabbar_into_dc(mem_dc: HDC, w: i32, h: i32, state: &TabBarState)
             };
             let mut wide = to_wide(&state.sites[idx].name);
             let flags = DT_SINGLELINE | DT_NOPREFIX;
-            if let Some(icon) = btn.icon {
+            if let Some(icon) = &btn.icon {
                 let size = scale(TAB_ICON_DIP, state.dpi).min(btn.rect.bottom - btn.rect.top - 2);
                 let gap = scale(TAB_ICON_GAP_DIP, state.dpi);
                 let available = text_rect.right - text_rect.left - size - gap;
@@ -1442,7 +1499,7 @@ unsafe fn paint_tabbar_into_dc(mem_dc: HDC, w: i32, h: i32, state: &TabBarState)
                 let left = (btn.rect.left + btn.rect.right - size - label_w) / 2;
                 let top = (btn.rect.top + btn.rect.bottom - size) / 2;
                 badges.push((
-                    icon,
+                    TabIcon::clone(icon),
                     RECT {
                         left,
                         top,
@@ -1473,18 +1530,83 @@ unsafe fn paint_tabbar_into_dc(mem_dc: HDC, w: i32, h: i32, state: &TabBarState)
     if !badges.is_empty() && GdipCreateFromHDC(mem_dc, &mut g) == 0 && !g.is_null() {
         GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
         for (icon, rect) in badges {
-            if matches!(state.theme, Theme::Dark) && icon == SiteIcon::ChatGpt {
-                gdip_round_rect(
-                    g,
-                    &rect,
-                    scale(4, state.dpi) as f32,
-                    Some(0xFFFF_FFFF),
-                    None,
-                );
+            match icon {
+                TabIcon::Builtin(icon) => {
+                    if matches!(state.theme, Theme::Dark) && icon == SiteIcon::ChatGpt {
+                        gdip_round_rect(
+                            g,
+                            &rect,
+                            scale(4, state.dpi) as f32,
+                            Some(0xFFFF_FFFF),
+                            None,
+                        );
+                    }
+                    draw_site_icon(g, &rect, icon);
+                }
+                TabIcon::Custom(path) => {
+                    draw_custom_favicon(g, &rect, &path);
+                }
             }
-            draw_site_icon(g, &rect, icon);
         }
         GdipDeleteGraphics(g);
+    }
+
+    if let Some(pct) = state.opacity_hint {
+        let right_group_left = state
+            .buttons
+            .iter()
+            .filter(|b| {
+                matches!(
+                    b.target,
+                    HitTarget::Narrow
+                        | HitTarget::Widen
+                        | HitTarget::Refresh
+                        | HitTarget::Pin
+                        | HitTarget::Hide
+                        | HitTarget::Settings
+                )
+            })
+            .map(|b| b.rect.left)
+            .min()
+            .unwrap_or(w - scale(10, state.dpi));
+        let pill_w = scale(44, state.dpi)
+            .min((right_group_left - scale(10, state.dpi)).max(0));
+        if pill_w >= scale(24, state.dpi) {
+            let pill_h = scale(20, state.dpi)
+                .min((h - scale(4, state.dpi)).max(scale(14, state.dpi)));
+            let pill_top = (h - pill_h) / 2;
+            let pill = RECT {
+                left: right_group_left - scale(6, state.dpi) - pill_w,
+                top: pill_top,
+                right: right_group_left - scale(6, state.dpi),
+                bottom: pill_top + pill_h,
+            };
+            let (bg, fg) = match state.theme {
+                Theme::Light => (argb(0xE6, 0x1F, 0x23, 0x28), bgr(0xFF, 0xFF, 0xFF)),
+                Theme::Dark => (argb(0xE6, 0xF8, 0xFA, 0xFC), bgr(0x1F, 0x23, 0x28)),
+            };
+            let mut g: *mut GpGraphics = null_mut();
+            if GdipCreateFromHDC(mem_dc, &mut g) == 0 && !g.is_null() {
+                GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+                gdip_round_rect(g, &pill, pill_h as f32 / 2.0, Some(bg), None);
+                GdipDeleteGraphics(g);
+            }
+            let pill_font = create_tab_font(state.dpi, true);
+            let old_font = SelectObject(mem_dc, pill_font);
+            SetBkMode(mem_dc, TRANSPARENT as i32);
+            SetTextColor(mem_dc, fg);
+            let mut text = to_wide(&format!("{pct}%"));
+            let mut text_rect = pill;
+            DrawTextW(
+                mem_dc,
+                text.as_mut_ptr(),
+                -1,
+                &mut text_rect,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            SelectObject(mem_dc, old_font);
+            DeleteObject(pill_font);
+        }
     }
 }
 

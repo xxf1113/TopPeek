@@ -78,6 +78,7 @@ pub struct SettingsDialogResult {
     pub keep_open_when_focused: bool,
     pub auto_focus_on_show: bool,
     pub preload_default_site: bool,
+    pub autostart: bool,
     pub max_preload_sites: usize,
     pub host_type: HostType,
     pub portable: bool,
@@ -131,6 +132,7 @@ const ID_DAV_SYNC: i32 = 308;
 const ID_DAV_REVIEW: i32 = 309;
 const ID_DAV_MANAGE: i32 = 310;
 const ID_BROWSE_DOWNLOAD_DIR: i32 = 311;
+const ID_CHECK_UPDATE: i32 = 312;
 
 const BOX_CLASS: &str = "TopHoverPanelHotkeyBox";
 const NAV_CLASS: &str = "TopHoverPanelNavItem";
@@ -233,6 +235,7 @@ struct SettingsState {
     keep_open_cb: HWND,
     auto_focus_cb: HWND,
     preload_cb: HWND,
+    autostart_cb: HWND,
     // 分页 4：高级
     max_preload_edit: HWND,
     host_combo: HWND,
@@ -777,6 +780,7 @@ pub fn show_settings_dialog(
             keep_open_cb: null_mut(),
             auto_focus_cb: null_mut(),
             preload_cb: null_mut(),
+            autostart_cb: null_mut(),
             max_preload_edit: null_mut(),
             host_combo: null_mut(),
             portable_cb: null_mut(),
@@ -1311,8 +1315,9 @@ pub fn show_settings_dialog(
             ("面板获得焦点时阻止自动收起", cfg.keep_open_when_focused),
             ("弹出或切站时自动聚焦网页输入框", cfg.auto_focus_on_show),
             ("启动时自动预加载默认站点", cfg.preload_default_site),
+            ("开机时自动启动 TopPeek", crate::config::is_autostart_enabled()),
         ];
-        let mut cb_hwnds: [HWND; 4] = [null_mut(); 4];
+        let mut cb_hwnds: [HWND; 5] = [null_mut(); 5];
         for (i, (text, checked)) in checkboxes.iter().enumerate() {
             let cb = mk_check(
                 dlg,
@@ -1331,6 +1336,7 @@ pub fn show_settings_dialog(
         st.keep_open_cb = cb_hwnds[1];
         st.auto_focus_cb = cb_hwnds[2];
         st.preload_cb = cb_hwnds[3];
+        st.autostart_cb = cb_hwnds[4];
 
         // ---------- 分页 4：高级 ----------
         let p4 = 3usize;
@@ -1666,6 +1672,19 @@ pub fn show_settings_dialog(
         );
         apply_font(open_cfg_btn, st.font);
         register_button(st, open_cfg_btn, ButtonKind::Secondary);
+        let check_update_btn = mk_button(
+            dlg,
+            "检查更新",
+            (
+                nav_w + scale(16 + 128 + 8, dpi),
+                btn_y,
+                scale(92, dpi),
+                bar_btn_h,
+            ),
+            ID_CHECK_UPDATE,
+        );
+        apply_font(check_update_btn, st.font);
+        register_button(st, check_update_btn, ButtonKind::Secondary);
         // 底部按钮始终可见（不随分页隐藏），不放进 controls。
 
         switch_page(st, 0);
@@ -2059,6 +2078,7 @@ unsafe fn collect_result(state: &SettingsState, cfg: &Config) -> SettingsDialogR
         keep_open_when_focused: checkbox_checked(state.keep_open_cb),
         auto_focus_on_show: checkbox_checked(state.auto_focus_cb),
         preload_default_site: checkbox_checked(state.preload_cb),
+        autostart: checkbox_checked(state.autostart_cb),
         max_preload_sites,
         host_type,
         portable: checkbox_checked(state.portable_cb),
@@ -2497,6 +2517,7 @@ unsafe extern "system" fn settings_dialog_proc(
                 || ctrl == state.keep_open_cb
                 || ctrl == state.auto_focus_cb
                 || ctrl == state.preload_cb
+                || ctrl == state.autostart_cb
                 || ctrl == state.portable_cb;
             SetBkColor(
                 hdc,
@@ -2586,6 +2607,10 @@ unsafe extern "system" fn settings_dialog_proc(
                     null_mut(),
                     SW_SHOWNORMAL,
                 );
+                return 0;
+            }
+            if id == ID_CHECK_UPDATE {
+                crate::updater::check_for_updates_async();
                 return 0;
             }
             if id == ID_RESTORE_DEFAULT {

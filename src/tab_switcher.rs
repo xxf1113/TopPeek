@@ -1,5 +1,7 @@
 use crate::config::{SiteEntry, Theme};
 use crate::monitor::PanelGeometry;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
@@ -14,8 +16,9 @@ use windows_sys::Win32::Graphics::Gdi::{
     TRANSPARENT,
 };
 use windows_sys::Win32::Graphics::GdiPlus::{
-    FillModeAlternate, GdipAddPathArc, GdipClosePathFigure, GdipCreateBitmapFromScan0,
-    GdipCreateFromHDC, GdipCreatePath, GdipCreatePen1, GdipCreateSolidFill, GdipDeleteBrush,
+    FillModeAlternate, GdipAddPathArc, GdipClosePathFigure, GdipCreateBitmapFromFile,
+    GdipCreateBitmapFromScan0, GdipCreateFromHDC, GdipCreatePath, GdipCreatePen1,
+    GdipCreateSolidFill, GdipDeleteBrush,
     GdipDeleteGraphics, GdipDeletePath, GdipDeletePen, GdipDisposeImage, GdipDrawImageRectI,
     GdipDrawPath, GdipFillPath, GdipSetInterpolationMode, GdipSetSmoothingMode, GpBitmap, GpBrush,
     GpGraphics, GpImage, GpPath, GpPen, GpSolidFill, InterpolationModeHighQualityBicubic,
@@ -244,6 +247,44 @@ fn site_host(url: &str) -> String {
     host.split(':').next().unwrap_or_default().to_string()
 }
 
+pub(crate) fn favicon_cache_path(url: &str) -> Option<PathBuf> {
+    let host = site_host(url);
+    if host.is_empty() {
+        return None;
+    }
+    let mut hasher = DefaultHasher::new();
+    host.hash(&mut hasher);
+    let hash = hasher.finish();
+    Some(
+        crate::config::config_path()
+            .with_file_name("favicons")
+            .join(format!("{hash:016x}.png")),
+    )
+}
+
+pub(crate) unsafe fn draw_custom_favicon(
+    graphics: *mut GpGraphics,
+    rect: &RECT,
+    path: &Path,
+) -> bool {
+    let mut bitmap: *mut GpBitmap = null_mut();
+    let path_wide = to_wide(&path.to_string_lossy());
+    if GdipCreateBitmapFromFile(path_wide.as_ptr(), &mut bitmap) != 0 || bitmap.is_null() {
+        return false;
+    }
+    GdipSetInterpolationMode(graphics, InterpolationModeHighQualityBicubic);
+    GdipDrawImageRectI(
+        graphics,
+        bitmap as *mut GpImage,
+        rect.left,
+        rect.top,
+        rect.right - rect.left,
+        rect.bottom - rect.top,
+    );
+    GdipDisposeImage(bitmap as *mut GpImage);
+    true
+}
+
 fn host_has_label(host: &str, label: &str) -> bool {
     host.split('.').any(|part| part == label)
 }
@@ -437,6 +478,15 @@ impl TabSwitcher {
         unsafe { !self.hwnd.is_null() && IsWindowVisible(self.hwnd) != 0 }
     }
 
+    pub fn refresh(&self) {
+        unsafe {
+            if !self.hwnd.is_null() && IsWindowVisible(self.hwnd) != 0 {
+                InvalidateRect(self.hwnd, null_mut(), 0);
+                UpdateWindow(self.hwnd);
+            }
+        }
+    }
+
     /// 主题切换后同步配色（下一次 show 也会带上新主题，这里保证已存在的窗口立即更新）。
     pub fn set_theme(&mut self, theme: Theme) {
         unsafe {
@@ -582,6 +632,7 @@ unsafe fn paint_switcher_into_dc(dc: HDC, width: i32, height: i32, state: &Switc
     DeleteObject(brush);
 
     let mut graphics: *mut GpGraphics = null_mut();
+    let mut custom_icon_drawn = vec![false; state.sites.len()];
     if GdipCreateFromHDC(dc, &mut graphics) == 0 && !graphics.is_null() {
         GdipSetSmoothingMode(graphics, SmoothingModeAntiAlias);
         let radius = (10.0 * state.layout.dpi as f32 / 96.0).max(5.0);
@@ -624,7 +675,13 @@ unsafe fn paint_switcher_into_dc(dc: HDC, width: i32, height: i32, state: &Switc
                 None,
                 1.0,
             );
-            draw_site_icon(graphics, &badge, site_icon(site));
+            let icon = site_icon(site);
+            if icon == SiteIcon::Initial {
+                if let Some(path) = favicon_cache_path(&site.url).filter(|p| p.is_file()) {
+                    custom_icon_drawn[index] = draw_custom_favicon(graphics, &badge, &path);
+                }
+            }
+            draw_site_icon(graphics, &badge, icon);
         }
         GdipDeleteGraphics(graphics);
     }
@@ -645,7 +702,9 @@ unsafe fn paint_switcher_into_dc(dc: HDC, width: i32, height: i32, state: &Switc
             right: badge_left + badge_size,
             bottom: badge_top + badge_size,
         };
-        if site_icon(site) == SiteIcon::Initial {
+        if site_icon(site) == SiteIcon::Initial
+            && !custom_icon_drawn.get(index).copied().unwrap_or(false)
+        {
             let old_font = SelectObject(dc, badge_font);
             SetTextColor(dc, 0x00FF_FFFF);
             let mut initial = to_wide(&site_initial(site).to_string());
