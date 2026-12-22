@@ -1,5 +1,12 @@
 # 更新日志 (Changelog)
 
+## v1.4.6
+- **补充油猴脚本兼容层**：为脚本作用域新增 `GM_*`、`GM.*` 和 `unsafeWindow` 轻量兼容接口，支持本地存储、样式注入、菜单命令、通知、下载、剪贴板和基于 `fetch` 的 `GM_xmlhttpRequest`。
+- **修复脚本执行时机与顶层 `this`**：用户脚本统一以 `window` 作为顶层 `this` 执行，修复 FileSaver 等依赖库初始化问题；`@run-at` 不区分大小写，页面已加载完成时 `document-end` / `document-idle` 脚本会直接执行，不再错过 `DOMContentLoaded`。
+- **修复外部依赖下载网络问题**：WebDAV 与 `@require` 下载改用系统自动代理（Clash / Mihomo / 企业代理等），匿名依赖下载跟随安全 HTTPS 重定向，修复 GreasyFork / CDN 跳转导致的依赖加载失败。
+
+> 以上用户脚本兼容功能仅适用于 WebView2；部分篡改猴专用 API 尚未支持。
+
 ## v1.4.5
 - **自定义下载目录**：在「设置 → 高级」中选择文件夹，或输入绝对路径、相对 EXE 目录的路径。WebView2 模式下保存或重载配置即生效，清空后恢复 Windows 系统下载目录。
 - **本地安装油猴脚本**：在「设置 → 高级」中安装或更新 `.user.js`，确认前可查看脚本名称、版本和匹配网址。
