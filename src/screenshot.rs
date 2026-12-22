@@ -214,8 +214,9 @@ struct ToolbarPalette {
     bg: u32,
     border: u32,
     shadow_layers: [u32; 3],
-    fg: u32,
-    disabled: u32,
+    text_fg: u32,
+    icon_fg: u32,
+    icon_disabled: u32,
     hover: u32,
     prompt_bg: u32,
     prompt_hover: u32,
@@ -232,8 +233,9 @@ fn toolbar_palette(theme: Theme) -> ToolbarPalette {
             bg: argb(252, 255, 255, 255),
             border: argb(255, 227, 226, 223),
             shadow_layers: [argb(8, 0, 0, 0), argb(12, 0, 0, 0), argb(16, 0, 0, 0)],
-            fg: bgr(0x37, 0x35, 0x2F),
-            disabled: bgr(0xA9, 0xA8, 0xA5),
+            text_fg: bgr(0x37, 0x35, 0x2F),
+            icon_fg: argb(255, 0x37, 0x35, 0x2F),
+            icon_disabled: argb(255, 0xA9, 0xA8, 0xA5),
             hover: argb(255, 243, 242, 239),
             prompt_bg: argb(255, 247, 246, 243),
             prompt_hover: argb(255, 235, 234, 230),
@@ -241,14 +243,15 @@ fn toolbar_palette(theme: Theme) -> ToolbarPalette {
             active_border: argb(255, 224, 62, 62),
             divider: argb(255, 233, 233, 231),
             confirm_bg: argb(255, 47, 46, 42),
-            confirm_fg: bgr(255, 255, 255),
+            confirm_fg: argb(255, 255, 255, 255),
         },
         Theme::Dark => ToolbarPalette {
             bg: argb(250, 37, 37, 37),
             border: argb(255, 55, 55, 55),
             shadow_layers: [argb(18, 0, 0, 0), argb(24, 0, 0, 0), argb(30, 0, 0, 0)],
-            fg: bgr(0xE6, 0xE5, 0xE3),
-            disabled: bgr(0x6D, 0x6D, 0x6C),
+            text_fg: bgr(0xE6, 0xE5, 0xE3),
+            icon_fg: argb(255, 0xE6, 0xE5, 0xE3),
+            icon_disabled: argb(255, 0x6D, 0x6D, 0x6C),
             hover: argb(255, 47, 47, 47),
             prompt_bg: argb(255, 47, 47, 47),
             prompt_hover: argb(255, 62, 62, 62),
@@ -256,7 +259,7 @@ fn toolbar_palette(theme: Theme) -> ToolbarPalette {
             active_border: argb(255, 255, 107, 107),
             divider: argb(255, 55, 55, 55),
             confirm_bg: argb(255, 230, 229, 227),
-            confirm_fg: bgr(32, 32, 32),
+            confirm_fg: argb(255, 32, 32, 32),
         },
     }
 }
@@ -911,7 +914,7 @@ unsafe fn draw_toolbar_icons(g: *mut GpGraphics, state: &OverlayState) {
         match button.action {
             BarAction::ToolRect => {
                 let active = state.tool == Tool::Rect;
-                let color = if active { pal.active_border } else { pal.fg };
+                let color = if active { pal.active_border } else { pal.icon_fg };
                 let w = scalef(13.0, dpi);
                 let h = scalef(10.0, dpi);
                 let rc = RECT {
@@ -924,7 +927,7 @@ unsafe fn draw_toolbar_icons(g: *mut GpGraphics, state: &OverlayState) {
             }
             BarAction::ToolArrow => {
                 let active = state.tool == Tool::Arrow;
-                let color = if active { pal.active_border } else { pal.fg };
+                let color = if active { pal.active_border } else { pal.icon_fg };
                 let pen = create_icon_pen(color, base_w);
                 if pen.is_null() {
                     continue;
@@ -938,7 +941,7 @@ unsafe fn draw_toolbar_icons(g: *mut GpGraphics, state: &OverlayState) {
             }
             BarAction::Undo => {
                 let disabled = state.annotations.is_empty();
-                let color = if disabled { pal.disabled } else { pal.fg };
+                let color = if disabled { pal.icon_disabled } else { pal.icon_fg };
                 let pen = create_icon_pen(color, base_w);
                 if pen.is_null() {
                     continue;
@@ -964,7 +967,7 @@ unsafe fn draw_toolbar_icons(g: *mut GpGraphics, state: &OverlayState) {
                 GdipDeletePen(pen);
             }
             BarAction::Cancel => {
-                let pen = create_icon_pen(pal.fg, base_w);
+                let pen = create_icon_pen(pal.icon_fg, base_w);
                 if pen.is_null() {
                     continue;
                 }
@@ -995,7 +998,7 @@ unsafe fn draw_toolbar_text(state: &OverlayState) {
     let pal = toolbar_palette(state.theme);
     let old_font = SelectObject(state.buf_dc, state.bar_font);
     SetBkMode(state.buf_dc, TRANSPARENT as i32);
-    SetTextColor(state.buf_dc, pal.fg);
+    SetTextColor(state.buf_dc, pal.text_fg);
     for button in &state.bar_buttons {
         let idx = match button.action {
             BarAction::Prompt(idx) => idx,
