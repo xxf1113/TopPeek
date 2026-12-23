@@ -1238,19 +1238,25 @@ unsafe fn draw_toolbar_icons(g: *mut GpGraphics, state: &OverlayState) {
                 if pen.is_null() {
                     continue;
                 }
-                let back = [pt(5.0, -5.5), pt(-3.0, -5.5), pt(-3.0, -3.0)];
+                let back = [
+                    pt(-3.2, 2.5),
+                    pt(-5.5, 2.5),
+                    pt(-5.5, -5.5),
+                    pt(2.0, -5.5),
+                    pt(2.0, -3.2),
+                ];
                 GdipDrawLines(g, pen, back.as_ptr(), back.len() as i32);
                 GdipDeletePen(pen);
                 let front = RECT {
-                    left: (cx - 4.5 * factor).round() as i32,
-                    top: (cy - 2.5 * factor).round() as i32,
-                    right: (cx + 4.5 * factor).round() as i32,
-                    bottom: (cy + 5.0 * factor).round() as i32,
+                    left: (cx - 2.0 * factor).round() as i32,
+                    top: (cy - 2.0 * factor).round() as i32,
+                    right: (cx + 5.5 * factor).round() as i32,
+                    bottom: (cy + 6.0 * factor).round() as i32,
                 };
                 draw_round_rect(
                     g,
                     &front,
-                    scalef(1.5, dpi),
+                    scalef(1.6, dpi),
                     None,
                     Some(pal.icon_fg),
                     base_w,
@@ -1540,19 +1546,50 @@ unsafe fn paint_overlay(hwnd: HWND, state: &OverlayState) {
             GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
             draw_annotations(g, &state.annotations, preview.as_ref(), 0, 0, sel);
             if let Some(Annotation::Mosaic { rect }) = preview.as_ref() {
-                let mut preview_pen: *mut GpPen = null_mut();
-                if GdipCreatePen1(argb(200, 255, 255, 255), 1.0, UnitPixel, &mut preview_pen) == 0
-                    && !preview_pen.is_null()
-                {
-                    GdipDrawRectangleI(
-                        g,
-                        preview_pen,
-                        rect.left,
-                        rect.top,
-                        rect.right - rect.left,
-                        rect.bottom - rect.top,
-                    );
-                    GdipDeletePen(preview_pen);
+                let w = rect.right - rect.left;
+                let h = rect.bottom - rect.top;
+                if w > 0 && h > 0 {
+                    fill_rect_gp(g, rect, argb(18, 47, 46, 42));
+                    let mut outer_pen: *mut GpPen = null_mut();
+                    if GdipCreatePen1(
+                        argb(200, 47, 46, 42),
+                        scalef(1.2, state.dpi).max(1.0),
+                        UnitPixel,
+                        &mut outer_pen,
+                    ) == 0
+                        && !outer_pen.is_null()
+                    {
+                        GdipDrawRectangleI(
+                            g,
+                            outer_pen,
+                            rect.left,
+                            rect.top,
+                            (w - 1).max(1),
+                            (h - 1).max(1),
+                        );
+                        GdipDeletePen(outer_pen);
+                    }
+                    if w > 3 && h > 3 {
+                        let mut inner_pen: *mut GpPen = null_mut();
+                        if GdipCreatePen1(
+                            argb(235, 255, 255, 255),
+                            1.0,
+                            UnitPixel,
+                            &mut inner_pen,
+                        ) == 0
+                            && !inner_pen.is_null()
+                        {
+                            GdipDrawRectangleI(
+                                g,
+                                inner_pen,
+                                rect.left + 1,
+                                rect.top + 1,
+                                w - 3,
+                                h - 3,
+                            );
+                            GdipDeletePen(inner_pen);
+                        }
+                    }
                 }
             }
             GdipResetClip(g);
