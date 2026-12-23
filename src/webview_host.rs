@@ -609,6 +609,45 @@ impl HostCore {
         }
     }
 
+    /// 面板显示后仅唤醒被挂起的活动站点，不对正常显示的站点重设 bounds / 可见性。
+    fn wake_active_if_suspended(&mut self) {
+        let active = self.active;
+        let Some(session) = self.sessions.get_mut(active) else {
+            return;
+        };
+        session.last_active_at = Instant::now();
+        if !(session.suspended || session.suspending) {
+            return;
+        }
+        if let Some(controller) = &session.controller {
+            unsafe {
+                let _ = controller.SetIsVisible(WinBool(1));
+            }
+        }
+        if let Some(webview) = &session.webview {
+            let resumed = match webview.cast::<ICoreWebView2_3>() {
+                Ok(core3) => unsafe { core3.Resume() },
+                Err(err) => Err(err),
+            };
+            if let Err(err) = resumed {
+                crate::trace(&format!(
+                    "WebView2: Resume 失败 {}: {err:?}，尝试 Reload",
+                    url_domain(&session.url)
+                ));
+                unsafe {
+                    let _ = webview.Reload();
+                }
+            }
+            set_memory_target_level(webview, false);
+        }
+        session.suspended = false;
+        session.suspending = false;
+        crate::trace(&format!(
+            "WebView2: 已唤醒站点 {}",
+            url_domain(&session.url)
+        ));
+    }
+
     /// 定时扫描闲置后台标签：超过 BG_SUSPEND_IDLE_SECS 且未在播放音频时调用 TrySuspend 挂起。
     fn sweep_idle_sessions(&mut self, weak: &Weak<RefCell<HostCore>>) {
         let pending_idx = self.pending_screenshot.as_ref().map(|p| p.site_idx);
@@ -635,6 +674,9 @@ impl HostCore {
                     continue;
                 };
                 if is_session_playing_audio(webview) {
+                    continue;
+                }
+                if i == active && visible {
                     continue;
                 }
                 unsafe {
@@ -1351,9 +1393,7 @@ impl PanelHost {
         {
             let mut core = self.core.borrow_mut();
             core.visible = visible;
-            if visible {
-                core.apply_active();
-            } else {
+            if !visible {
                 let active = core.active;
                 if let Some(session) = core.sessions.get_mut(active) {
                     session.last_active_at = Instant::now();
@@ -1362,6 +1402,10 @@ impl PanelHost {
         }
         unsafe {
             ShowWindow(self.hwnd, if visible { SW_SHOWNOACTIVATE } else { SW_HIDE });
+        }
+        if visible {
+            let mut core = self.core.borrow_mut();
+            core.wake_active_if_suspended();
         }
     }
 
