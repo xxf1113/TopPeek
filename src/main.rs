@@ -348,6 +348,7 @@ struct AppState {
     hot_rearm_required: bool,
     shown_at: Option<Instant>,
     cursor_entered_panel: bool,
+    hold_until_cursor_enter: bool,
     mon: MonitorInfo,
     geom: PanelGeometry,
     tab_bar: Option<TabBar>,
@@ -400,6 +401,7 @@ impl AppState {
             hot_rearm_required: false,
             shown_at: None,
             cursor_entered_panel: false,
+            hold_until_cursor_enter: false,
             mon,
             geom,
             tab_bar: None,
@@ -1162,7 +1164,8 @@ impl AppState {
         }
     }
 
-    fn start_slide_in_webview(&mut self, activate_on_finish: bool) {
+    fn start_slide_in_webview(&mut self, activate_on_finish: bool, explicit_open: bool) {
+        self.hold_until_cursor_enter = explicit_open;
         if matches!(self.panel_state, PanelState::Hidden) {
             self.focus_acquired_since_show = false;
             self.edge_focused_since = None;
@@ -1231,6 +1234,7 @@ impl AppState {
     }
 
     fn start_slide_out_webview(&mut self) {
+        self.hold_until_cursor_enter = false;
         self.reset_tab_hold();
         if matches!(
             self.panel_state,
@@ -1335,12 +1339,13 @@ impl AppState {
         }
     }
 
-    fn start_slide_in(&mut self, activate_on_finish: bool) {
+    fn start_slide_in(&mut self, activate_on_finish: bool, explicit_open: bool) {
+        self.hold_until_cursor_enter = explicit_open;
         if self.cfg.sites.is_empty() {
             return;
         }
         if self.cfg.host_type == HostType::WebView2 && self.ensure_web_host() {
-            self.start_slide_in_webview(activate_on_finish);
+            self.start_slide_in_webview(activate_on_finish, explicit_open);
             return;
         }
         if matches!(self.panel_state, PanelState::Hidden) {
@@ -1517,6 +1522,7 @@ impl AppState {
     }
 
     fn start_slide_out(&mut self) {
+        self.hold_until_cursor_enter = false;
         if self.webview_mode() {
             self.start_slide_out_webview();
             return;
@@ -1654,7 +1660,7 @@ impl AppState {
 
     fn toggle_panel(&mut self) {
         match self.panel_state {
-            PanelState::Hidden | PanelState::Hiding { .. } => self.start_slide_in(true),
+            PanelState::Hidden | PanelState::Hiding { .. } => self.start_slide_in(true, true),
             PanelState::Shown | PanelState::Showing { .. } | PanelState::Switching { .. } => {
                 self.start_slide_out()
             }
@@ -1885,6 +1891,9 @@ impl AppState {
         let mut pt: POINT = unsafe { std::mem::zeroed() };
         self.cursor_entered_panel = unsafe { GetCursorPos(&mut pt) != 0 }
             && is_in_panel_area(pt, &self.geom, self.cfg.bottom_tolerance_px);
+        if self.cursor_entered_panel {
+            self.hold_until_cursor_enter = false;
+        }
     }
 
     fn activate_and_focus(&self, hwnd: HWND) {
@@ -2264,6 +2273,7 @@ impl AppState {
         self.focus_acquired_since_show = false;
         self.shown_at = None;
         self.cursor_entered_panel = false;
+        self.hold_until_cursor_enter = false;
         self.active_drag = None;
         self.tab_reorder = None;
         if let Some(tb) = &mut self.tab_bar {
@@ -2840,7 +2850,7 @@ impl AppState {
                     PanelState::Hidden | PanelState::Hiding { .. }
                 )
             {
-                self.start_slide_in(true);
+                self.start_slide_in(true, true);
             }
             return;
         }
@@ -2987,7 +2997,7 @@ impl AppState {
                 );
             }
             if show_if_hidden {
-                self.start_slide_in(true);
+                self.start_slide_in(true, true);
             }
         }
     }
@@ -3027,7 +3037,7 @@ impl AppState {
         } else {
             self.sync_web_sites();
             if show_if_hidden {
-                self.start_slide_in(true);
+                self.start_slide_in(true, true);
             }
         }
     }
@@ -3315,7 +3325,7 @@ impl AppState {
                     let now = Instant::now();
                     let since = *self.hot_since.get_or_insert(now);
                     if now.duration_since(since).as_millis() >= self.cfg.show_delay_ms as u128 {
-                        self.start_slide_in(self.cfg.auto_focus_on_show);
+                        self.start_slide_in(self.cfg.auto_focus_on_show, false);
                     }
                 } else {
                     self.hot_since = None;
@@ -3455,6 +3465,12 @@ impl AppState {
 
                 if is_in_panel_area(pt, &self.geom, self.cfg.bottom_tolerance_px) {
                     self.cursor_entered_panel = true;
+                    self.hold_until_cursor_enter = false;
+                    self.away_since = None;
+                    return;
+                }
+
+                if self.hold_until_cursor_enter && !self.cursor_entered_panel {
                     self.away_since = None;
                     return;
                 }
