@@ -99,7 +99,7 @@ const TIMER_TAB_HOLD: usize = 4;
 const TIMER_DAV: usize = 5;
 
 const POLL_INTERVAL_MS: u32 = 50;
-const TAB_HOLD_DELAY_MS: u32 = 180;
+const TAB_HOLD_DELAY_MS: u32 = 120;
 const FOCUS_STABLE_MS: u128 = 300;
 const WEBVIEW_SWITCH_HOLD_MS: u64 = 32;
 const WEBVIEW_SWITCH_FADE_MS: u64 = 95;
@@ -2801,12 +2801,23 @@ impl AppState {
 
     fn open_tab_switcher(&mut self, forward: bool) {
         if !TAB_IS_HELD.load(Ordering::Relaxed)
-            || !matches!(self.panel_state, PanelState::Shown)
+            || !matches!(
+                self.panel_state,
+                PanelState::Shown | PanelState::Switching { .. }
+            )
             || self.modal_open
             || self.cfg.sites.len() <= 1
         {
             self.reset_tab_hold();
             return;
+        }
+        if matches!(self.panel_state, PanelState::Switching { .. }) {
+            if let Some(proxy) = &mut self.anim_proxy {
+                if proxy.is_active() {
+                    proxy.stop();
+                }
+            }
+            self.panel_state = PanelState::Shown;
         }
 
         let len = self.cfg.sites.len();

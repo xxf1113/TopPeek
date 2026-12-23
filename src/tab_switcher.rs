@@ -1,11 +1,14 @@
 use crate::config::{SiteEntry, Theme};
 use crate::monitor::PanelGeometry;
+use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
+use std::sync::{Mutex, OnceLock};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_TRANSITIONS_FORCEDISABLED,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreateSolidBrush,
@@ -50,6 +53,21 @@ const DEEPSEEK_ICON: &[u8] = include_bytes!("../assets/site-icons/deepseek.bgra"
 const TELEGRAM_ICON: &[u8] = include_bytes!("../assets/site-icons/telegram.bgra");
 const TODOIST_ICON: &[u8] = include_bytes!("../assets/site-icons/todoist.bgra");
 const LITEMONITOR_ICON: &[u8] = include_bytes!("../assets/site-icons/litemonitor.bgra");
+
+#[derive(Clone, Copy)]
+struct CachedFavicon {
+    file_len: u64,
+    modified_nanos: u128,
+    bitmap_ptr: usize,
+}
+
+static CUSTOM_FAVICON_CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedFavicon>>> = OnceLock::new();
+
+unsafe fn dispose_cached_favicon(entry: CachedFavicon) {
+    if entry.bitmap_ptr != 0 {
+        GdipDisposeImage(entry.bitmap_ptr as *mut GpImage);
+    }
+}
 
 const BADGE_COLORS: [u32; 8] = [
     argb(0xFF, 0xE0, 0x7A, 0x4F),
@@ -267,11 +285,61 @@ pub(crate) unsafe fn draw_custom_favicon(
     rect: &RECT,
     path: &Path,
 ) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    let file_len = meta.len();
+    let modified_nanos = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let cache = CUSTOM_FAVICON_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut map = match cache.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if let Some(entry) = map.get(path) {
+        if entry.file_len == file_len
+            && entry.modified_nanos == modified_nanos
+            && entry.bitmap_ptr != 0
+        {
+            GdipSetInterpolationMode(graphics, InterpolationModeHighQualityBicubic);
+            GdipSetPixelOffsetMode(graphics, PixelOffsetModeHalf);
+            GdipDrawImageRectI(
+                graphics,
+                entry.bitmap_ptr as *mut GpImage,
+                rect.left,
+                rect.top,
+                rect.right - rect.left,
+                rect.bottom - rect.top,
+            );
+            return true;
+        }
+    }
+
     let mut bitmap: *mut GpBitmap = null_mut();
     let path_wide = to_wide(&path.to_string_lossy());
     if GdipCreateBitmapFromFile(path_wide.as_ptr(), &mut bitmap) != 0 || bitmap.is_null() {
         return false;
     }
+    if let Some(old) = map.remove(path) {
+        dispose_cached_favicon(old);
+    }
+    if map.len() >= 64 {
+        for (_, old) in map.drain() {
+            dispose_cached_favicon(old);
+        }
+    }
+    map.insert(
+        path.to_path_buf(),
+        CachedFavicon {
+            file_len,
+            modified_nanos,
+            bitmap_ptr: bitmap as usize,
+        },
+    );
     GdipSetInterpolationMode(graphics, InterpolationModeHighQualityBicubic);
     GdipSetPixelOffsetMode(graphics, PixelOffsetModeHalf);
     GdipDrawImageRectI(
@@ -282,7 +350,6 @@ pub(crate) unsafe fn draw_custom_favicon(
         rect.right - rect.left,
         rect.bottom - rect.top,
     );
-    GdipDisposeImage(bitmap as *mut GpImage);
     true
 }
 
@@ -405,6 +472,13 @@ impl TabSwitcher {
                 hwnd,
                 DWMWA_WINDOW_CORNER_PREFERENCE as u32,
                 &corner_pref as *const i32 as *const _,
+                std::mem::size_of::<i32>() as u32,
+            );
+            let disable_transitions: i32 = 1;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_TRANSITIONS_FORCEDISABLED as u32,
+                &disable_transitions as *const i32 as *const _,
                 std::mem::size_of::<i32>() as u32,
             );
 
