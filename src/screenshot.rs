@@ -5,12 +5,12 @@ use std::sync::Once;
 use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::{GlobalFree, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection, CreateFontW,
-    DeleteDC, DeleteObject, DrawTextW, EndPaint, GetDC, InvalidateRect, ReleaseDC, ScreenToClient,
-    SelectObject, SetBkMode, SetTextColor, UpdateWindow, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT,
+    BeginPaint, BitBlt, CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject,
+    DrawTextW, EndPaint, GdiFlush, GetDC, InvalidateRect, ReleaseDC, ScreenToClient, SelectObject,
+    SetBkMode, SetTextColor, UpdateWindow, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT,
     CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS,
-    DT_CALCRECT, DT_CENTER, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, FF_SWISS, FW_MEDIUM, FW_NORMAL,
-    HDC, HGDIOBJ, OUT_DEFAULT_PRECIS, SRCCOPY, TRANSPARENT,
+    DT_CALCRECT, DT_CENTER, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, FF_SWISS, FW_MEDIUM,
+    FW_NORMAL, HDC, HGDIOBJ, OUT_DEFAULT_PRECIS, SRCCOPY, TRANSPARENT,
 };
 use windows_sys::Win32::Graphics::GdiPlus::{
     CombineModeReplace, FillModeAlternate, FillModeWinding, GdipAddPathArc, GdipClosePathFigure,
@@ -32,8 +32,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos,
-    GetMessageW, GetSystemMetrics, GetWindowLongPtrW, LoadCursorW, PostQuitMessage, RegisterClassExW,
-    SetCursor, SetForegroundWindow, SetWindowLongPtrW, ShowWindow, TranslateMessage,
+    GetMessageW, GetSystemMetrics, GetWindowLongPtrW, IsWindow, LoadCursorW, PostQuitMessage,
+    RegisterClassExW, SetCursor, SetForegroundWindow, SetWindowLongPtrW, ShowWindow, TranslateMessage,
     CREATESTRUCTW, CS_DBLCLKS, GWLP_USERDATA, IDC_CROSS, IDC_HAND, IDC_SIZEALL, IDC_SIZENESW,
     IDC_SIZENWSE, MSG, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
     SM_YVIRTUALSCREEN, SW_SHOW, WM_CLOSE, WM_CREATE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN,
@@ -69,6 +69,8 @@ pub struct CapturedScreenshot {
     pub width: u32,
     pub height: u32,
     pub prompt: Option<String>,
+    pub copy_only: bool,
+    pub target_site_idx: Option<usize>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -82,6 +84,7 @@ enum Tool {
     None,
     Rect,
     Arrow,
+    Mosaic,
 }
 
 #[derive(Clone, Copy)]
@@ -97,14 +100,25 @@ enum DragMode {
 enum Annotation {
     Rect { rect: RECT },
     Arrow { start: POINT, end: POINT },
+    Mosaic { rect: RECT },
+}
+
+#[derive(Clone)]
+enum SiteMenuMode {
+    Closed,
+    SelectOnly,
+    SendImmediately(Option<String>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BarAction {
     ToolRect,
     ToolArrow,
+    ToolMosaic,
     Undo,
     Prompt(usize),
+    TargetSite,
+    CopyOnly,
     Cancel,
     Confirm,
 }
@@ -117,6 +131,7 @@ struct BarButton {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HitTarget {
     Bar(BarAction),
+    SiteMenu(usize),
     Corner(usize),
     Inside,
     Outside,
@@ -126,6 +141,8 @@ struct OverlayState {
     desk_dc: HDC,
     dim_dc: HDC,
     buf_dc: HDC,
+    desk_bits: *const u8,
+    buf_bits: *mut u8,
     dpi: u32,
     bar_font: *mut c_void,
     dim_font: *mut c_void,
@@ -133,6 +150,12 @@ struct OverlayState {
     vh: i32,
     theme: Theme,
     prompts: Vec<ScreenshotPrompt>,
+    site_names: Vec<String>,
+    selected_site_idx: usize,
+    site_menu_mode: SiteMenuMode,
+    site_menu_rect: RECT,
+    site_menu_items: Vec<(usize, RECT)>,
+    site_menu_hover: Option<usize>,
     phase: Phase,
     tool: Tool,
     drag_mode: DragMode,
@@ -146,6 +169,7 @@ struct OverlayState {
     bar_dividers: Vec<i32>,
     confirmed_rect: Option<RECT>,
     confirmed_prompt: Option<String>,
+    confirmed_copy_only: bool,
     done: bool,
 }
 
@@ -422,6 +446,140 @@ fn prompt_display_label(prompt: &ScreenshotPrompt) -> String {
     prompt.label.chars().take(6).collect()
 }
 
+fn site_display_label(name: &str) -> String {
+    if name.chars().count() > 8 {
+        let mut label: String = name.chars().take(7).collect();
+        label.push('…');
+        label
+    } else {
+        name.to_string()
+    }
+}
+
+fn apply_mosaic_to_bgra(
+    dst_bits: *mut u8,
+    dst_w: i32,
+    dst_h: i32,
+    src_bits: *const u8,
+    src_w: i32,
+    src_h: i32,
+    rect: RECT,
+    offset_x: i32,
+    offset_y: i32,
+    clip: RECT,
+    block_px: i32,
+) {
+    if dst_bits.is_null()
+        || src_bits.is_null()
+        || dst_w <= 0
+        || dst_h <= 0
+        || src_w <= 0
+        || src_h <= 0
+    {
+        return;
+    }
+    let block_px = block_px.max(1);
+    let dst_rect = RECT {
+        left: rect.left + offset_x,
+        top: rect.top + offset_y,
+        right: rect.right + offset_x,
+        bottom: rect.bottom + offset_y,
+    };
+    let left = dst_rect.left.max(clip.left).max(0);
+    let top = dst_rect.top.max(clip.top).max(0);
+    let right = dst_rect.right.min(clip.right).min(dst_w);
+    let bottom = dst_rect.bottom.min(clip.bottom).min(dst_h);
+    if right <= left || bottom <= top {
+        return;
+    }
+    let dst_stride = dst_w as usize * 4;
+    let src_stride = src_w as usize * 4;
+    let dst_len = dst_stride * dst_h as usize;
+    let src_len = src_stride * src_h as usize;
+    unsafe {
+        let dst = std::slice::from_raw_parts_mut(dst_bits, dst_len);
+        let src = std::slice::from_raw_parts(src_bits, src_len);
+        let mut by = top;
+        while by < bottom {
+            let bh = block_px.min(bottom - by);
+            let sy0 = (by - offset_y).max(rect.top).max(0);
+            let sy1 = (by + bh - offset_y).min(rect.bottom).min(src_h);
+            let mut bx = left;
+            while bx < right {
+                let bw = block_px.min(right - bx);
+                let sx0 = (bx - offset_x).max(rect.left).max(0);
+                let sx1 = (bx + bw - offset_x).min(rect.right).min(src_w);
+                if sx1 > sx0 && sy1 > sy0 {
+                    let mut sum_b: u64 = 0;
+                    let mut sum_g: u64 = 0;
+                    let mut sum_r: u64 = 0;
+                    let mut count: u64 = 0;
+                    for sy in sy0..sy1 {
+                        let row = sy as usize * src_stride;
+                        for sx in sx0..sx1 {
+                            let i = row + sx as usize * 4;
+                            sum_b += src[i] as u64;
+                            sum_g += src[i + 1] as u64;
+                            sum_r += src[i + 2] as u64;
+                            count += 1;
+                        }
+                    }
+                    if count > 0 {
+                        let b = (sum_b / count) as u8;
+                        let g = (sum_g / count) as u8;
+                        let r = (sum_r / count) as u8;
+                        for dy in by..by + bh {
+                            let row = dy as usize * dst_stride;
+                            for dx in bx..bx + bw {
+                                let i = row + dx as usize * 4;
+                                dst[i] = b;
+                                dst[i + 1] = g;
+                                dst[i + 2] = r;
+                                dst[i + 3] = 255;
+                            }
+                        }
+                    }
+                }
+                bx += bw;
+            }
+            by += bh;
+        }
+    }
+}
+
+fn apply_mosaics_to_buffer(
+    dst_bits: *mut u8,
+    dst_w: i32,
+    dst_h: i32,
+    src_bits: *const u8,
+    src_w: i32,
+    src_h: i32,
+    annotations: &[Annotation],
+    preview: Option<&Annotation>,
+    offset_x: i32,
+    offset_y: i32,
+    clip: RECT,
+    block_px: i32,
+) {
+    for annotation in annotations.iter().chain(preview.into_iter()) {
+        if let Annotation::Mosaic { rect } = annotation {
+            apply_mosaic_to_bgra(
+                dst_bits,
+                dst_w,
+                dst_h,
+                src_bits,
+                src_w,
+                src_h,
+                *rect,
+                offset_x,
+                offset_y,
+                clip,
+                block_px,
+            );
+        }
+    }
+}
+
 fn current_selection(state: &OverlayState) -> Option<RECT> {
     if state.phase == Phase::Editing {
         let r = state.sel_rect;
@@ -452,6 +610,13 @@ fn make_annotation(tool: Tool, start: POINT, end: POINT, sel: RECT) -> Option<An
             let dy = (b.y - a.y) as i64;
             (dx * dx + dy * dy >= 4).then_some(Annotation::Arrow { start: a, end: b })
         }
+        Tool::Mosaic => {
+            let a = clamp_point_to_rect(start, sel);
+            let b = clamp_point_to_rect(end, sel);
+            let clipped = rect_intersection(normalize_rect(a, b), sel)?;
+            (clipped.right - clipped.left >= 4 && clipped.bottom - clipped.top >= 4)
+                .then_some(Annotation::Mosaic { rect: clipped })
+        }
         Tool::None => None,
     }
 }
@@ -466,6 +631,13 @@ fn annotation_preview(state: &OverlayState) -> Option<Annotation> {
 
 fn hit_test(state: &OverlayState, pt: POINT) -> HitTarget {
     if state.phase == Phase::Editing {
+        if !matches!(&state.site_menu_mode, SiteMenuMode::Closed) {
+            for &(idx, rect) in &state.site_menu_items {
+                if point_in_rect(pt, rect) {
+                    return HitTarget::SiteMenu(idx);
+                }
+            }
+        }
         for button in &state.bar_buttons {
             if point_in_rect(pt, button.rect) {
                 return HitTarget::Bar(button.action);
@@ -547,6 +719,8 @@ unsafe fn relayout_toolbar(state: &mut OverlayState) {
     rel += item_w + item_gap;
     items.push((BarAction::ToolArrow, item_w, rel));
     rel += item_w + item_gap;
+    items.push((BarAction::ToolMosaic, item_w, rel));
+    rel += item_w + item_gap;
     items.push((BarAction::Undo, item_w, rel));
     rel += item_w + divider_margin;
     let mut dividers = vec![rel];
@@ -576,6 +750,15 @@ unsafe fn relayout_toolbar(state: &mut OverlayState) {
         rel += divider_w + divider_margin;
     }
 
+    if state.site_names.len() > 1 {
+        let selected = state.selected_site_idx.min(state.site_names.len() - 1);
+        let site_label = site_display_label(&state.site_names[selected]);
+        let site_w = (measure_text_width(state, &site_label) + scale(34, dpi)).max(item_w);
+        items.push((BarAction::TargetSite, site_w, rel));
+        rel += site_w + item_gap;
+    }
+    items.push((BarAction::CopyOnly, item_w, rel));
+    rel += item_w + item_gap;
     items.push((BarAction::Cancel, item_w, rel));
     rel += item_w + item_gap;
     items.push((BarAction::Confirm, confirm_w, rel));
@@ -615,6 +798,59 @@ unsafe fn relayout_toolbar(state: &mut OverlayState) {
         })
         .collect();
     state.bar_dividers = dividers.into_iter().map(|x| left + x).collect();
+}
+
+unsafe fn relayout_site_menu(state: &mut OverlayState) {
+    state.site_menu_items.clear();
+    state.site_menu_hover = None;
+    if matches!(&state.site_menu_mode, SiteMenuMode::Closed) || state.site_names.is_empty() {
+        state.site_menu_rect = std::mem::zeroed();
+        return;
+    }
+    let dpi = state.dpi;
+    let edge = scale(8, dpi);
+    let gap = scale(6, dpi);
+    let pad = scale(6, dpi);
+    let item_h = scale(30, dpi);
+    let max_text_w = state
+        .site_names
+        .iter()
+        .map(|name| measure_text_width(state, name))
+        .max()
+        .unwrap_or(0);
+    let menu_w = (max_text_w + scale(54, dpi))
+        .max(scale(160, dpi))
+        .min((state.vw - edge * 2).max(scale(120, dpi)));
+    let menu_h = pad * 2 + item_h * state.site_names.len() as i32;
+    let bar = state.bar_rect;
+    let mut top = bar.top - menu_h - gap;
+    if top < edge {
+        top = bar.bottom + gap;
+    }
+    top = top.clamp(0, (state.vh - menu_h).max(0));
+    let left = (bar.right - menu_w).clamp(edge, (state.vw - menu_w - edge).max(edge));
+    state.site_menu_rect = RECT {
+        left,
+        top,
+        right: left + menu_w,
+        bottom: top + menu_h,
+    };
+    let item_left = left + pad;
+    let item_right = left + menu_w - pad;
+    state.site_menu_items = (0..state.site_names.len())
+        .map(|idx| {
+            let item_top = top + pad + idx as i32 * item_h;
+            (
+                idx,
+                RECT {
+                    left: item_left,
+                    top: item_top,
+                    right: item_right,
+                    bottom: item_top + item_h,
+                },
+            )
+        })
+        .collect();
 }
 
 unsafe fn create_overlay_font(face_name: &str, height_dip: i32, weight: i32, dpi: u32) -> *mut c_void {
@@ -797,6 +1033,7 @@ unsafe fn draw_annotations(
                     offset_y,
                 );
             }
+            Annotation::Mosaic { .. } => {}
         }
     };
     for ann in annotations {
@@ -871,10 +1108,13 @@ unsafe fn draw_toolbar_background(g: *mut GpGraphics, state: &OverlayState) {
     for button in &state.bar_buttons {
         let active = matches!(
             (button.action, state.tool),
-            (BarAction::ToolRect, Tool::Rect) | (BarAction::ToolArrow, Tool::Arrow)
+            (BarAction::ToolRect, Tool::Rect)
+                | (BarAction::ToolArrow, Tool::Arrow)
+                | (BarAction::ToolMosaic, Tool::Mosaic)
         );
         let disabled = button.action == BarAction::Undo && state.annotations.is_empty();
         let hovered = !disabled && state.hover_action == Some(button.action);
+        let menu_open = !matches!(&state.site_menu_mode, SiteMenuMode::Closed);
         if matches!(button.action, BarAction::Prompt(_)) {
             let bg = if hovered { pal.prompt_hover } else { pal.prompt_bg };
             draw_round_rect(g, &button.rect, button_radius, Some(bg), None, 0.0);
@@ -889,7 +1129,7 @@ unsafe fn draw_toolbar_background(g: *mut GpGraphics, state: &OverlayState) {
                 Some(pal.active_border),
                 stroke_w,
             );
-        } else if hovered {
+        } else if hovered || (button.action == BarAction::TargetSite && menu_open) {
             draw_round_rect(g, &button.rect, button_radius, Some(pal.hover), None, 0.0);
         }
     }
@@ -939,6 +1179,23 @@ unsafe fn draw_toolbar_icons(g: *mut GpGraphics, state: &OverlayState) {
                 GdipDrawLines(g, pen, wings.as_ptr(), wings.len() as i32);
                 GdipDeletePen(pen);
             }
+            BarAction::ToolMosaic => {
+                let active = state.tool == Tool::Mosaic;
+                let color = if active { pal.active_border } else { pal.icon_fg };
+                let cell = 3.0 * factor;
+                let step = 4.0 * factor;
+                for (gx, gy) in [(0, 0), (2, 0), (1, 1), (0, 2), (2, 2)] {
+                    let x = cx + (gx as f32 - 1.0) * step - cell / 2.0;
+                    let y = cy + (gy as f32 - 1.0) * step - cell / 2.0;
+                    let rc = RECT {
+                        left: x.round() as i32,
+                        top: y.round() as i32,
+                        right: (x + cell).round() as i32,
+                        bottom: (y + cell).round() as i32,
+                    };
+                    fill_rect_gp(g, &rc, color);
+                }
+            }
             BarAction::Undo => {
                 let disabled = state.annotations.is_empty();
                 let color = if disabled { pal.icon_disabled } else { pal.icon_fg };
@@ -976,6 +1233,52 @@ unsafe fn draw_toolbar_icons(g: *mut GpGraphics, state: &OverlayState) {
                 GdipDrawLine(g, pen, cx + half, cy - half, cx - half, cy + half);
                 GdipDeletePen(pen);
             }
+            BarAction::CopyOnly => {
+                let pen = create_icon_pen(pal.icon_fg, base_w);
+                if pen.is_null() {
+                    continue;
+                }
+                let back = [pt(5.0, -5.5), pt(-3.0, -5.5), pt(-3.0, -3.0)];
+                GdipDrawLines(g, pen, back.as_ptr(), back.len() as i32);
+                GdipDeletePen(pen);
+                let front = RECT {
+                    left: (cx - 4.5 * factor).round() as i32,
+                    top: (cy - 2.5 * factor).round() as i32,
+                    right: (cx + 4.5 * factor).round() as i32,
+                    bottom: (cy + 5.0 * factor).round() as i32,
+                };
+                draw_round_rect(
+                    g,
+                    &front,
+                    scalef(1.5, dpi),
+                    None,
+                    Some(pal.icon_fg),
+                    base_w,
+                );
+            }
+            BarAction::TargetSite => {
+                let pen = create_icon_pen(pal.icon_fg, base_w);
+                if pen.is_null() {
+                    continue;
+                }
+                let ax = button.rect.right as f32 - 9.0 * factor;
+                let chevron = [
+                    GpPointF {
+                        X: ax - 3.5 * factor,
+                        Y: cy - 2.0 * factor,
+                    },
+                    GpPointF {
+                        X: ax,
+                        Y: cy + 1.5 * factor,
+                    },
+                    GpPointF {
+                        X: ax + 3.5 * factor,
+                        Y: cy - 2.0 * factor,
+                    },
+                ];
+                GdipDrawLines(g, pen, chevron.as_ptr(), chevron.len() as i32);
+                GdipDeletePen(pen);
+            }
             BarAction::Confirm => {
                 let width = scalef(1.9, dpi).max(1.6);
                 let pen = create_icon_pen(pal.confirm_fg, width);
@@ -1000,26 +1303,143 @@ unsafe fn draw_toolbar_text(state: &OverlayState) {
     SetBkMode(state.buf_dc, TRANSPARENT as i32);
     SetTextColor(state.buf_dc, pal.text_fg);
     for button in &state.bar_buttons {
-        let idx = match button.action {
-            BarAction::Prompt(idx) => idx,
+        let (text, mut text_rect, flags) = match button.action {
+            BarAction::Prompt(idx) => {
+                let text = state
+                    .prompts
+                    .get(idx)
+                    .map(prompt_display_label)
+                    .unwrap_or_default();
+                (
+                    text,
+                    button.rect,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                )
+            }
+            BarAction::TargetSite => {
+                let Some(name) = state.site_names.get(state.selected_site_idx) else {
+                    continue;
+                };
+                let text = site_display_label(name);
+                let mut rect = button.rect;
+                rect.left += scale(8, state.dpi);
+                rect.right -= scale(20, state.dpi);
+                (
+                    text,
+                    rect,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                )
+            }
             _ => continue,
         };
-        let text = state
-            .prompts
-            .get(idx)
-            .map(prompt_display_label)
-            .unwrap_or_default();
         if text.is_empty() {
             continue;
         }
         let text_wide = wide(&text);
-        let mut text_rect = button.rect;
         DrawTextW(
             state.buf_dc,
             text_wide.as_ptr(),
             -1,
             &mut text_rect,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            flags,
+        );
+    }
+    SelectObject(state.buf_dc, old_font);
+}
+
+unsafe fn draw_site_menu_background(g: *mut GpGraphics, state: &OverlayState) {
+    if matches!(&state.site_menu_mode, SiteMenuMode::Closed) {
+        return;
+    }
+    let menu = state.site_menu_rect;
+    if menu.right <= menu.left || menu.bottom <= menu.top {
+        return;
+    }
+    let dpi = state.dpi;
+    let pal = toolbar_palette(state.theme);
+    let radius = scalef(TOOLBAR_RADIUS_DIP, dpi);
+    for (idx, (dy, expand)) in [(6, 2), (3, 1), (1, 0)].iter().enumerate() {
+        let e = scale(*expand, dpi);
+        let shadow_rc = RECT {
+            left: menu.left - e,
+            top: menu.top + scale(*dy, dpi) - e,
+            right: menu.right + e,
+            bottom: menu.bottom + scale(*dy, dpi) + e,
+        };
+        draw_round_rect(
+            g,
+            &shadow_rc,
+            radius + e as f32,
+            Some(pal.shadow_layers[idx]),
+            None,
+            0.0,
+        );
+    }
+    draw_round_rect(
+        g,
+        &menu,
+        radius,
+        Some(pal.bg),
+        Some(pal.border),
+        scalef(1.0, dpi).max(1.0),
+    );
+    let item_radius = scalef(6.0, dpi);
+    for &(idx, rect) in &state.site_menu_items {
+        if state.site_menu_hover == Some(idx) {
+            draw_round_rect(g, &rect, item_radius, Some(pal.hover), None, 0.0);
+        }
+        if idx == state.selected_site_idx {
+            let check_pen = create_icon_pen(pal.icon_fg, scalef(1.6, dpi).max(1.3));
+            if !check_pen.is_null() {
+                let factor = dpi as f32 / 96.0;
+                let cx = rect.left as f32 + scalef(12.0, dpi);
+                let cy = (rect.top + rect.bottom) as f32 / 2.0;
+                let check = [
+                    GpPointF {
+                        X: cx - 3.5 * factor,
+                        Y: cy,
+                    },
+                    GpPointF {
+                        X: cx - 1.0 * factor,
+                        Y: cy + 2.5 * factor,
+                    },
+                    GpPointF {
+                        X: cx + 4.0 * factor,
+                        Y: cy - 3.0 * factor,
+                    },
+                ];
+                GdipDrawLines(g, check_pen, check.as_ptr(), check.len() as i32);
+                GdipDeletePen(check_pen);
+            }
+        }
+    }
+}
+
+unsafe fn draw_site_menu_text(state: &OverlayState) {
+    if state.bar_font.is_null()
+        || state.buf_dc.is_null()
+        || matches!(&state.site_menu_mode, SiteMenuMode::Closed)
+    {
+        return;
+    }
+    let pal = toolbar_palette(state.theme);
+    let old_font = SelectObject(state.buf_dc, state.bar_font);
+    SetBkMode(state.buf_dc, TRANSPARENT as i32);
+    SetTextColor(state.buf_dc, pal.text_fg);
+    for &(idx, rect) in &state.site_menu_items {
+        let Some(name) = state.site_names.get(idx) else {
+            continue;
+        };
+        let mut text_rect = rect;
+        text_rect.left += scale(28, state.dpi);
+        text_rect.right -= scale(8, state.dpi);
+        let text_wide = wide(name);
+        DrawTextW(
+            state.buf_dc,
+            text_wide.as_ptr(),
+            -1,
+            &mut text_rect,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
         );
     }
     SelectObject(state.buf_dc, old_font);
@@ -1098,11 +1518,43 @@ unsafe fn paint_overlay(hwnd: HWND, state: &OverlayState) {
             sel.top,
             SRCCOPY,
         );
+        GdiFlush();
+        let preview = annotation_preview(state);
+        let block_px = scale(10, state.dpi).clamp(6, 24);
+        apply_mosaics_to_buffer(
+            state.buf_bits,
+            state.vw,
+            state.vh,
+            state.desk_bits,
+            state.vw,
+            state.vh,
+            &state.annotations,
+            preview.as_ref(),
+            0,
+            0,
+            sel,
+            block_px,
+        );
         let mut g: *mut GpGraphics = null_mut();
         if GdipCreateFromHDC(state.buf_dc, &mut g) == 0 && !g.is_null() {
             GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
-            let preview = annotation_preview(state);
             draw_annotations(g, &state.annotations, preview.as_ref(), 0, 0, sel);
+            if let Some(Annotation::Mosaic { rect }) = preview.as_ref() {
+                let mut preview_pen: *mut GpPen = null_mut();
+                if GdipCreatePen1(argb(200, 255, 255, 255), 1.0, UnitPixel, &mut preview_pen) == 0
+                    && !preview_pen.is_null()
+                {
+                    GdipDrawRectangleI(
+                        g,
+                        preview_pen,
+                        rect.left,
+                        rect.top,
+                        rect.right - rect.left,
+                        rect.bottom - rect.top,
+                    );
+                    GdipDeletePen(preview_pen);
+                }
+            }
             GdipResetClip(g);
 
             let frame_width = scalef(1.5, state.dpi);
@@ -1152,6 +1604,9 @@ unsafe fn paint_overlay(hwnd: HWND, state: &OverlayState) {
                 draw_toolbar_icons(g, state);
             }
             draw_size_capsule_background(g, state, sel);
+            if state.phase == Phase::Editing {
+                draw_site_menu_background(g, state);
+            }
             GdipDeleteGraphics(g);
         }
     }
@@ -1161,6 +1616,9 @@ unsafe fn paint_overlay(hwnd: HWND, state: &OverlayState) {
     }
     if let Some(sel) = current_selection(state) {
         draw_size_capsule_text(state, sel);
+    }
+    if state.phase == Phase::Editing {
+        draw_site_menu_text(state);
     }
 
     BitBlt(hdc, 0, 0, w, h, state.buf_dc, 0, 0, SRCCOPY);
@@ -1174,7 +1632,7 @@ unsafe fn update_cursor(hwnd: HWND, state: &OverlayState) {
     }
     ScreenToClient(hwnd, &mut pt);
     let cursor = match hit_test(state, pt) {
-        HitTarget::Bar(_) => IDC_HAND,
+        HitTarget::Bar(_) | HitTarget::SiteMenu(_) => IDC_HAND,
         HitTarget::Corner(0) | HitTarget::Corner(2) => IDC_SIZENWSE,
         HitTarget::Corner(_) => IDC_SIZENESW,
         HitTarget::Inside if state.tool == Tool::None => IDC_SIZEALL,
@@ -1189,8 +1647,33 @@ unsafe fn finish_confirm(hwnd: HWND, state: &mut OverlayState, prompt: Option<St
     }
     state.confirmed_rect = Some(state.sel_rect);
     state.confirmed_prompt = prompt;
+    state.confirmed_copy_only = false;
+    close_site_menu(state);
     state.done = true;
     DestroyWindow(hwnd);
+}
+
+unsafe fn finish_copy_only(hwnd: HWND, state: &mut OverlayState) {
+    if state.phase != Phase::Editing {
+        return;
+    }
+    state.confirmed_rect = Some(state.sel_rect);
+    state.confirmed_prompt = None;
+    state.confirmed_copy_only = true;
+    state.done = true;
+    DestroyWindow(hwnd);
+}
+
+fn close_site_menu(state: &mut OverlayState) {
+    state.site_menu_mode = SiteMenuMode::Closed;
+    state.site_menu_rect = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    state.site_menu_items.clear();
+    state.site_menu_hover = None;
 }
 
 unsafe fn cancel_overlay(hwnd: HWND, state: &mut OverlayState) {
@@ -1199,6 +1682,8 @@ unsafe fn cancel_overlay(hwnd: HWND, state: &mut OverlayState) {
     }
     state.confirmed_rect = None;
     state.confirmed_prompt = None;
+    state.confirmed_copy_only = false;
+    close_site_menu(state);
     state.done = true;
     DestroyWindow(hwnd);
 }
@@ -1223,6 +1708,15 @@ unsafe fn handle_bar_action(hwnd: HWND, state: &mut OverlayState, action: BarAct
             state.hover_action = None;
             InvalidateRect(hwnd, null_mut(), 0);
         }
+        BarAction::ToolMosaic => {
+            state.tool = if state.tool == Tool::Mosaic {
+                Tool::None
+            } else {
+                Tool::Mosaic
+            };
+            state.hover_action = None;
+            InvalidateRect(hwnd, null_mut(), 0);
+        }
         BarAction::Undo => {
             if state.annotations.pop().is_some() {
                 state.hover_action = None;
@@ -1233,6 +1727,13 @@ unsafe fn handle_bar_action(hwnd: HWND, state: &mut OverlayState, action: BarAct
             let prompt = state.prompts.get(idx).map(|item| item.prompt.clone());
             finish_confirm(hwnd, state, prompt);
         }
+        BarAction::TargetSite => {
+            state.site_menu_mode = SiteMenuMode::SelectOnly;
+            relayout_site_menu(state);
+            state.hover_action = None;
+            InvalidateRect(hwnd, null_mut(), 0);
+        }
+        BarAction::CopyOnly => finish_copy_only(hwnd, state),
         BarAction::Cancel => cancel_overlay(hwnd, state),
         BarAction::Confirm => finish_confirm(hwnd, state, None),
     }
@@ -1268,6 +1769,18 @@ unsafe extern "system" fn overlay_wnd_proc(
             let pt = point_from_lparam(lparam);
             match state.drag_mode {
                 DragMode::None => {
+                    if !matches!(&state.site_menu_mode, SiteMenuMode::Closed) {
+                        let hover = match hit_test(state, pt) {
+                            HitTarget::SiteMenu(idx) => Some(idx),
+                            _ => None,
+                        };
+                        if state.site_menu_hover != hover || state.hover_action.is_some() {
+                            state.site_menu_hover = hover;
+                            state.hover_action = None;
+                            InvalidateRect(hwnd, null_mut(), 0);
+                        }
+                        return 0;
+                    }
                     let hover = match hit_test(state, pt) {
                         HitTarget::Bar(action) => Some(action),
                         _ => None,
@@ -1344,6 +1857,30 @@ unsafe extern "system" fn overlay_wnd_proc(
                 return 0;
             }
             let hit = hit_test(state, pt);
+            if !matches!(&state.site_menu_mode, SiteMenuMode::Closed) {
+                if let HitTarget::SiteMenu(idx) = hit {
+                    if idx < state.site_names.len() {
+                        state.selected_site_idx = idx;
+                        let mode = std::mem::replace(
+                            &mut state.site_menu_mode,
+                            SiteMenuMode::Closed,
+                        );
+                        state.site_menu_rect = std::mem::zeroed();
+                        state.site_menu_items.clear();
+                        state.site_menu_hover = None;
+                        if let SiteMenuMode::SendImmediately(prompt) = mode {
+                            finish_confirm(hwnd, state, prompt);
+                        } else {
+                            relayout_toolbar(state);
+                            InvalidateRect(hwnd, null_mut(), 0);
+                        }
+                        return 0;
+                    }
+                }
+                close_site_menu(state);
+                InvalidateRect(hwnd, null_mut(), 0);
+                return 0;
+            }
             if let HitTarget::Bar(action) = hit {
                 handle_bar_action(hwnd, state, action);
                 return 0;
@@ -1449,6 +1986,33 @@ unsafe extern "system" fn overlay_wnd_proc(
         }
         WM_RBUTTONUP => {
             if matches!(state.drag_mode, DragMode::None) {
+                if !matches!(&state.site_menu_mode, SiteMenuMode::Closed) {
+                    close_site_menu(state);
+                    InvalidateRect(hwnd, null_mut(), 0);
+                    return 0;
+                }
+                if state.phase == Phase::Editing {
+                    let pt = point_from_lparam(lparam);
+                    let send_prompt = match hit_test(state, pt) {
+                        HitTarget::Bar(BarAction::Confirm) => Some(None),
+                        HitTarget::Bar(BarAction::Prompt(idx)) => Some(
+                            state
+                                .prompts
+                                .get(idx)
+                                .map(|item| item.prompt.clone()),
+                        ),
+                        _ => None,
+                    };
+                    if let Some(prompt) = send_prompt {
+                        if state.site_names.len() > 1 {
+                            state.site_menu_mode = SiteMenuMode::SendImmediately(prompt);
+                            relayout_site_menu(state);
+                            state.hover_action = None;
+                            InvalidateRect(hwnd, null_mut(), 0);
+                            return 0;
+                        }
+                    }
+                }
                 cancel_overlay(hwnd, state);
             }
             0
@@ -1456,7 +2020,18 @@ unsafe extern "system" fn overlay_wnd_proc(
         WM_KEYDOWN => {
             let vk = wparam as u32;
             if vk == VK_ESCAPE as u32 {
-                cancel_overlay(hwnd, state);
+                if !matches!(&state.site_menu_mode, SiteMenuMode::Closed) {
+                    close_site_menu(state);
+                    InvalidateRect(hwnd, null_mut(), 0);
+                } else {
+                    cancel_overlay(hwnd, state);
+                }
+                return 0;
+            }
+            if vk == b'C' as u32 && GetKeyState(VK_CONTROL as i32) < 0 {
+                if state.phase == Phase::Editing {
+                    finish_copy_only(hwnd, state);
+                }
                 return 0;
             }
             if vk == VK_RETURN as u32 {
@@ -1518,6 +2093,8 @@ fn register_overlay_class() {
 pub fn capture_region_interactive(
     theme: Theme,
     prompts: &[ScreenshotPrompt],
+    site_names: &[String],
+    default_site_idx: usize,
     dpi: u32,
 ) -> Option<CapturedScreenshot> {
     let dpi = dpi.max(96);
@@ -1540,8 +2117,26 @@ pub fn capture_region_interactive(
             ReleaseDC(null_mut(), screen_dc);
             return None;
         }
-        let desk_bmp = CreateCompatibleBitmap(screen_dc, vw, vh);
-        if desk_bmp.is_null() {
+        let mut desk_bmi: BITMAPINFO = std::mem::zeroed();
+        desk_bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        desk_bmi.bmiHeader.biWidth = vw;
+        desk_bmi.bmiHeader.biHeight = -vh;
+        desk_bmi.bmiHeader.biPlanes = 1;
+        desk_bmi.bmiHeader.biBitCount = 32;
+        desk_bmi.bmiHeader.biCompression = BI_RGB;
+        let mut desk_bits_mut: *mut c_void = null_mut();
+        let desk_bmp = CreateDIBSection(
+            screen_dc,
+            &desk_bmi,
+            DIB_RGB_COLORS,
+            &mut desk_bits_mut,
+            null_mut(),
+            0,
+        );
+        if desk_bmp.is_null() || desk_bits_mut.is_null() {
+            if !desk_bmp.is_null() {
+                DeleteObject(desk_bmp);
+            }
             DeleteDC(desk_dc);
             ReleaseDC(null_mut(), screen_dc);
             return None;
@@ -1570,6 +2165,7 @@ pub fn capture_region_interactive(
             bmp: desk_bmp,
             old: old_desk,
         };
+        let desk_bits = desk_bits_mut as *const u8;
 
         let mut dim_bmi: BITMAPINFO = std::mem::zeroed();
         dim_bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
@@ -1619,8 +2215,26 @@ pub fn capture_region_interactive(
         if buf_dc.is_null() {
             return None;
         }
-        let buf_bmp = CreateCompatibleBitmap(desk.dc, vw, vh);
-        if buf_bmp.is_null() {
+        let mut buf_bmi: BITMAPINFO = std::mem::zeroed();
+        buf_bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        buf_bmi.bmiHeader.biWidth = vw;
+        buf_bmi.bmiHeader.biHeight = -vh;
+        buf_bmi.bmiHeader.biPlanes = 1;
+        buf_bmi.bmiHeader.biBitCount = 32;
+        buf_bmi.bmiHeader.biCompression = BI_RGB;
+        let mut buf_bits_mut: *mut c_void = null_mut();
+        let buf_bmp = CreateDIBSection(
+            desk.dc,
+            &buf_bmi,
+            DIB_RGB_COLORS,
+            &mut buf_bits_mut,
+            null_mut(),
+            0,
+        );
+        if buf_bmp.is_null() || buf_bits_mut.is_null() {
+            if !buf_bmp.is_null() {
+                DeleteObject(buf_bmp);
+            }
             DeleteDC(buf_dc);
             return None;
         }
@@ -1630,6 +2244,7 @@ pub fn capture_region_interactive(
             bmp: buf_bmp,
             old: old_buf,
         };
+        let buf_bits = buf_bits_mut as *mut u8;
 
         let bar_font = OverlayFont(create_overlay_font(
             "Microsoft YaHei UI",
@@ -1644,10 +2259,17 @@ pub fn capture_region_interactive(
             dpi,
         ));
 
+        let initial_site_idx = if site_names.is_empty() {
+            0
+        } else {
+            default_site_idx.min(site_names.len() - 1)
+        };
         let state_ptr = Box::into_raw(Box::new(OverlayState {
             desk_dc: desk.dc,
             dim_dc: dim.dc,
             buf_dc: buf.dc,
+            desk_bits,
+            buf_bits,
             dpi,
             bar_font: bar_font.0,
             dim_font: dim_font.0,
@@ -1655,6 +2277,12 @@ pub fn capture_region_interactive(
             vh,
             theme,
             prompts: prompts.to_vec(),
+            site_names: site_names.to_vec(),
+            selected_site_idx: initial_site_idx,
+            site_menu_mode: SiteMenuMode::Closed,
+            site_menu_rect: std::mem::zeroed(),
+            site_menu_items: Vec::new(),
+            site_menu_hover: None,
             phase: Phase::Selecting,
             tool: Tool::None,
             drag_mode: DragMode::None,
@@ -1668,6 +2296,7 @@ pub fn capture_region_interactive(
             bar_dividers: Vec::new(),
             confirmed_rect: None,
             confirmed_prompt: None,
+            confirmed_copy_only: false,
             done: false,
         }));
         let hinst = GetModuleHandleW(null());
@@ -1708,10 +2337,22 @@ pub fn capture_region_interactive(
             DispatchMessageW(&msg);
         }
 
+        if IsWindow(hwnd) != 0 {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            DestroyWindow(hwnd);
+        }
+
         let state = Box::from_raw(state_ptr);
         let rect = state.confirmed_rect;
         let prompt = state.confirmed_prompt.clone();
         let annotations = state.annotations.clone();
+        let copy_only = state.confirmed_copy_only;
+        let target_site_idx = if state.site_names.is_empty() {
+            None
+        } else {
+            Some(state.selected_site_idx.min(state.site_names.len() - 1))
+        };
+        let desk_bits = state.desk_bits;
         drop(state);
         let rect = rect?;
         let cw = rect.right - rect.left;
@@ -1768,6 +2409,32 @@ pub fn capture_region_interactive(
             return None;
         }
 
+        // 先写入真实像素马赛克，再叠加红框/箭头，保证预览与导出一致。
+        GdiFlush();
+        if !annotations.is_empty() {
+            let block_px = scale(10, dpi).clamp(6, 24);
+            apply_mosaics_to_buffer(
+                bits as *mut u8,
+                cw,
+                ch,
+                desk_bits,
+                vw,
+                vh,
+                &annotations,
+                None,
+                -rect.left,
+                -rect.top,
+                RECT {
+                    left: 0,
+                    top: 0,
+                    right: cw,
+                    bottom: ch,
+                },
+                block_px,
+            );
+        }
+        GdiFlush();
+
         if !annotations.is_empty() {
             let mut g: *mut GpGraphics = null_mut();
             if GdipCreateFromHDC(section.dc, &mut g) == 0 && !g.is_null() {
@@ -1788,6 +2455,7 @@ pub fn capture_region_interactive(
                 GdipDeleteGraphics(g);
             }
         }
+        GdiFlush();
 
         let stride = cw as usize * 4;
         let pixel_len = stride * ch as usize;
@@ -1809,33 +2477,37 @@ pub fn capture_region_interactive(
             dib_bytes.extend_from_slice(&pixels[start..start + stride]);
         }
 
-        let tmp_path = std::env::temp_dir().join(format!(
-            "toppeek_shot_{}.png",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&tmp_path);
-        let mut bitmap: *mut GpBitmap = null_mut();
-        let png_bytes = if GdipCreateBitmapFromHBITMAP(section.bmp, null_mut(), &mut bitmap) == 0
-            && !bitmap.is_null()
-        {
-            let path_wide = wide(&tmp_path.to_string_lossy());
-            let status = GdipSaveImageToFile(
-                bitmap as *mut GpImage,
-                path_wide.as_ptr(),
-                &PNG_ENCODER_CLSID,
-                null(),
-            );
-            GdipDisposeImage(bitmap as *mut GpImage);
-            if status == 0 {
-                std::fs::read(&tmp_path).ok()
+        let png_bytes = if copy_only {
+            Vec::new()
+        } else {
+            let tmp_path = std::env::temp_dir().join(format!(
+                "toppeek_shot_{}.png",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_file(&tmp_path);
+            let mut bitmap: *mut GpBitmap = null_mut();
+            let encoded = if GdipCreateBitmapFromHBITMAP(section.bmp, null_mut(), &mut bitmap) == 0
+                && !bitmap.is_null()
+            {
+                let path_wide = wide(&tmp_path.to_string_lossy());
+                let status = GdipSaveImageToFile(
+                    bitmap as *mut GpImage,
+                    path_wide.as_ptr(),
+                    &PNG_ENCODER_CLSID,
+                    null(),
+                );
+                GdipDisposeImage(bitmap as *mut GpImage);
+                if status == 0 {
+                    std::fs::read(&tmp_path).ok()
+                } else {
+                    None
+                }
             } else {
                 None
-            }
-        } else {
-            None
+            };
+            let _ = std::fs::remove_file(&tmp_path);
+            encoded?
         };
-        let _ = std::fs::remove_file(&tmp_path);
-        let png_bytes = png_bytes?;
 
         Some(CapturedScreenshot {
             png_bytes,
@@ -1843,6 +2515,8 @@ pub fn capture_region_interactive(
             width: cw as u32,
             height: ch as u32,
             prompt,
+            copy_only,
+            target_site_idx,
         })
     }
 }

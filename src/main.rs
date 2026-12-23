@@ -1951,18 +1951,14 @@ impl AppState {
                 Sleep(60);
             }
         }
-        let shot = screenshot::capture_region_interactive(
-            self.cfg.theme,
-            &self.cfg.screenshot_prompts,
-            self.mon.dpi,
-        );
-        self.screenshot_active = false;
-        let Some(shot) = shot else {
-            return;
-        };
-        crate::trace(&format!("Screenshot: 已截取 {}×{}", shot.width, shot.height));
+        let site_names: Vec<String> = self
+            .cfg
+            .sites
+            .iter()
+            .map(|site| site.name.clone())
+            .collect();
         let target_name = self.cfg.screenshot_target_site.trim();
-        let target_idx = if target_name.is_empty() {
+        let default_target_idx = if target_name.is_empty() {
             0
         } else {
             self.cfg
@@ -1971,6 +1967,37 @@ impl AppState {
                 .position(|site| site.name == target_name)
                 .unwrap_or(0)
         };
+        let shot = screenshot::capture_region_interactive(
+            self.cfg.theme,
+            &self.cfg.screenshot_prompts,
+            &site_names,
+            default_target_idx,
+            self.mon.dpi,
+        );
+        self.screenshot_active = false;
+        let Some(shot) = shot else {
+            return;
+        };
+        crate::trace(&format!("Screenshot: 已截取 {}×{}", shot.width, shot.height));
+        if shot.copy_only {
+            let copied = screenshot::write_dib_to_clipboard(&shot.dib_bytes);
+            if copied {
+                crate::trace("Screenshot: 已仅复制到剪贴板");
+                if let Some(tray) = &self.tray {
+                    tray.show_balloon("TopPeek", "已将截图复制到剪贴板");
+                }
+            } else {
+                crate::trace("Screenshot: 复制到剪贴板失败");
+                if let Some(tray) = &self.tray {
+                    tray.show_balloon("TopPeek", "复制截图到剪贴板失败，请重试");
+                }
+            }
+            return;
+        }
+        let target_idx = shot
+            .target_site_idx
+            .filter(|&i| i < self.cfg.sites.len())
+            .unwrap_or(default_target_idx);
         if self.cfg.sites.is_empty() {
             screenshot::write_dib_to_clipboard(&shot.dib_bytes);
             if let Some(tray) = &self.tray {
