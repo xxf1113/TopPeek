@@ -18,7 +18,7 @@ use std::cell::RefCell;
 use std::ffi::c_void;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
@@ -27,7 +27,7 @@ use webview2_com::{
     CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
     ExecuteScriptCompletedHandler, FaviconChangedEventHandler, GetFaviconCompletedHandler,
     NavigationCompletedEventHandler, NavigationStartingEventHandler, NewWindowRequestedEventHandler,
-    WebMessageReceivedEventHandler, WindowCloseRequestedEventHandler,
+    TrySuspendCompletedHandler, WebMessageReceivedEventHandler, WindowCloseRequestedEventHandler,
 };
 use windows::core::{Interface, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{BOOL as WinBool, HWND as WinHWND, RECT as WinRect};
@@ -409,6 +409,43 @@ struct SiteSession {
     pending: bool,
     nav_completed: bool,
     script_menus: Vec<ScriptMenuItem>,
+    last_active_at: Instant,
+    suspended: bool,
+    suspending: bool,
+}
+
+const BG_SUSPEND_IDLE_SECS: u64 = 180;
+const MEMORY_SWEEP_INTERVAL_SECS: u64 = 10;
+
+fn url_domain(url: &str) -> &str {
+    let rest = url.split_once("://").map(|(_, rest)| rest).unwrap_or(url);
+    let end = rest
+        .find(|c| c == '/' || c == '?' || c == '#')
+        .unwrap_or(rest.len());
+    &rest[..end]
+}
+
+fn set_memory_target_level(webview: &ICoreWebView2, low: bool) {
+    if let Ok(core19) = webview.cast::<ICoreWebView2_19>() {
+        let level = if low {
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+        } else {
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+        };
+        unsafe {
+            let _ = core19.SetMemoryUsageTargetLevel(level);
+        }
+    }
+}
+
+fn is_session_playing_audio(webview: &ICoreWebView2) -> bool {
+    if let Ok(core8) = webview.cast::<ICoreWebView2_8>() {
+        let mut playing = WinBool(0);
+        if unsafe { core8.IsDocumentPlayingAudio(&mut playing) }.is_ok() {
+            return playing.as_bool();
+        }
+    }
+    false
 }
 
 struct PendingScreenshot {
@@ -454,6 +491,7 @@ struct HostCore {
     download_dir_applied: bool,
     pending_screenshot: Option<PendingScreenshot>,
     pending_fallback_dib: Option<Vec<u8>>,
+    last_memory_sweep: Instant,
 }
 
 impl HostCore {
@@ -519,22 +557,44 @@ impl HostCore {
 
     /// 仅当前站点可见（且铺满网页区），其余站点保持隐藏但存活。
     /// 先显示目标站点再隐藏其他站点，避免切换瞬间出现空窗黑闪。
-    fn apply_active(&self) {
-        if let Some(session) = self.sessions.get(self.active) {
+    /// 同时唤醒被挂起的当前站点并恢复 NORMAL 内存水位，其余站点切到 LOW。
+    fn apply_active(&mut self) {
+        let active = self.active;
+        let bounds = self.web_bounds;
+        if let Some(session) = self.sessions.get_mut(active) {
             if let Some(ctrl) = &session.controller {
                 unsafe {
                     let _ = ctrl.SetBounds(WinRect {
-                        left: self.web_bounds.left,
-                        top: self.web_bounds.top,
-                        right: self.web_bounds.right,
-                        bottom: self.web_bounds.bottom,
+                        left: bounds.left,
+                        top: bounds.top,
+                        right: bounds.right,
+                        bottom: bounds.bottom,
                     });
                     let _ = ctrl.SetIsVisible(WinBool(1));
                 }
             }
+            session.last_active_at = Instant::now();
+            if session.suspended || session.suspending {
+                if let Some(webview) = &session.webview {
+                    if let Ok(core3) = webview.cast::<ICoreWebView2_3>() {
+                        unsafe {
+                            let _ = core3.Resume();
+                        }
+                    }
+                }
+                session.suspended = false;
+                session.suspending = false;
+                crate::trace(&format!(
+                    "WebView2: 已唤醒站点 {}",
+                    url_domain(&session.url)
+                ));
+            }
+            if let Some(webview) = &session.webview {
+                set_memory_target_level(webview, false);
+            }
         }
         for (i, session) in self.sessions.iter().enumerate() {
-            if i == self.active {
+            if i == active {
                 continue;
             }
             let Some(ctrl) = &session.controller else {
@@ -542,6 +602,97 @@ impl HostCore {
             };
             unsafe {
                 let _ = ctrl.SetIsVisible(WinBool(0));
+            }
+            if let Some(webview) = &session.webview {
+                set_memory_target_level(webview, true);
+            }
+        }
+    }
+
+    /// 定时扫描闲置后台标签：超过 BG_SUSPEND_IDLE_SECS 且未在播放音频时调用 TrySuspend 挂起。
+    fn sweep_idle_sessions(&mut self, weak: &Weak<RefCell<HostCore>>) {
+        let pending_idx = self.pending_screenshot.as_ref().map(|p| p.site_idx);
+        let active = self.active;
+        let visible = self.visible;
+        for i in 0..self.sessions.len() {
+            if i == active && visible {
+                continue;
+            }
+            if pending_idx == Some(i) {
+                continue;
+            }
+            let (webview, url) = {
+                let session = &mut self.sessions[i];
+                if !session.nav_completed || session.suspended || session.suspending {
+                    continue;
+                }
+                if session.last_active_at.elapsed().as_secs() < BG_SUSPEND_IDLE_SECS {
+                    continue;
+                }
+                let (Some(controller), Some(webview)) =
+                    (session.controller.as_ref(), session.webview.as_ref())
+                else {
+                    continue;
+                };
+                if is_session_playing_audio(webview) {
+                    continue;
+                }
+                unsafe {
+                    let _ = controller.SetIsVisible(WinBool(0));
+                }
+                session.suspending = true;
+                (webview.clone(), session.url.clone())
+            };
+            let Ok(core3) = webview.cast::<ICoreWebView2_3>() else {
+                self.sessions[i].suspending = false;
+                continue;
+            };
+            let weak_cb = weak.clone();
+            let url_cb = url.clone();
+            let handler = TrySuspendCompletedHandler::create(Box::new(
+                move |hr: windows::core::Result<()>,
+                      is_successful: bool|
+                      -> windows::core::Result<()> {
+                    let Some(rc) = weak_cb.upgrade() else {
+                        return Ok(());
+                    };
+                    let Ok(mut core) = rc.try_borrow_mut() else {
+                        return Ok(());
+                    };
+                    let Some(pos) = core.sessions.iter().position(|s| s.url == url_cb) else {
+                        return Ok(());
+                    };
+                    if hr.is_ok() && is_successful {
+                        if pos == core.active && core.visible {
+                            core.sessions[pos].suspending = false;
+                            core.sessions[pos].suspended = false;
+                            if let Some(webview) = core.sessions[pos].webview.clone() {
+                                if let Ok(core3) = webview.cast::<ICoreWebView2_3>() {
+                                    unsafe {
+                                        let _ = core3.Resume();
+                                    }
+                                }
+                            }
+                        } else {
+                            core.sessions[pos].suspended = true;
+                            core.sessions[pos].suspending = false;
+                            crate::trace(&format!(
+                                "WebView2: 已挂起闲置后台标签 {}",
+                                url_domain(&url_cb)
+                            ));
+                        }
+                    } else {
+                        core.sessions[pos].suspending = false;
+                    }
+                    Ok(())
+                },
+            ));
+            if let Err(err) = unsafe { core3.TrySuspend(&handler) } {
+                self.sessions[i].suspending = false;
+                crate::trace(&format!(
+                    "WebView2: TrySuspend 调用失败 {}: {err:?}",
+                    url_domain(&url)
+                ));
             }
         }
     }
@@ -608,6 +759,9 @@ impl HostCore {
                     pending: false,
                     nav_completed: false,
                     script_menus: Vec::new(),
+                    last_active_at: Instant::now(),
+                    suspended: false,
+                    suspending: false,
                 },
             })
             .collect();
@@ -932,6 +1086,7 @@ impl PanelHost {
                 download_dir_applied: false,
                 pending_screenshot: None,
                 pending_fallback_dib: None,
+                last_memory_sweep: Instant::now(),
             }));
 
             let hwnd = CreateWindowExW(
@@ -1045,6 +1200,13 @@ impl PanelHost {
     }
 
     pub fn poll_scripts(&self) {
+        let weak = Rc::downgrade(&self.core);
+        if let Ok(mut core) = self.core.try_borrow_mut() {
+            if core.last_memory_sweep.elapsed().as_secs() >= MEMORY_SWEEP_INTERVAL_SECS {
+                core.last_memory_sweep = Instant::now();
+                core.sweep_idle_sessions(&weak);
+            }
+        }
         let Ok(mut core) = self.core.try_borrow_mut() else {
             return;
         };
