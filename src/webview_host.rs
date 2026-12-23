@@ -1348,7 +1348,18 @@ impl PanelHost {
     }
 
     pub fn set_visible(&mut self, visible: bool) {
-        self.core.borrow_mut().visible = visible;
+        {
+            let mut core = self.core.borrow_mut();
+            core.visible = visible;
+            if visible {
+                core.apply_active();
+            } else {
+                let active = core.active;
+                if let Some(session) = core.sessions.get_mut(active) {
+                    session.last_active_at = Instant::now();
+                }
+            }
+        }
         unsafe {
             ShowWindow(self.hwnd, if visible { SW_SHOWNOACTIVATE } else { SW_HIDE });
         }
