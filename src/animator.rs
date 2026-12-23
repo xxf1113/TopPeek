@@ -264,6 +264,72 @@ impl ProxyPaintState {
             ok
         }
     }
+
+    fn prepare_rect_frame(&mut self, snap: &SiteSnapshot, w: i32, h: i32) -> bool {
+        if snap.bmp.is_null() || w <= 0 || h <= 0 {
+            return false;
+        }
+        unsafe {
+            if self.width != w || self.height != h {
+                let screen_dc = GetDC(null_mut());
+                if screen_dc.is_null() {
+                    return false;
+                }
+                let dc = CreateCompatibleDC(screen_dc);
+                let bmp = CreateCompatibleBitmap(screen_dc, w, h);
+                ReleaseDC(null_mut(), screen_dc);
+                if dc.is_null() || bmp.is_null() {
+                    DeleteObject(bmp);
+                    DeleteDC(dc);
+                    return false;
+                }
+                let old_bmp = SelectObject(dc, bmp);
+                if old_bmp.is_null() {
+                    DeleteObject(bmp);
+                    DeleteDC(dc);
+                    return false;
+                }
+                self.clear_buffer();
+                self.old_bmp = old_bmp;
+                self.frame_dc = dc;
+                self.frame_bmp = bmp;
+                self.width = w;
+                self.height = h;
+            }
+
+            let src_dc = CreateCompatibleDC(self.frame_dc);
+            if src_dc.is_null() {
+                return false;
+            }
+            let old_src = SelectObject(src_dc, snap.bmp);
+            if old_src.is_null() {
+                DeleteDC(src_dc);
+                return false;
+            }
+            let ok = if snap.w == w && snap.h == h {
+                BitBlt(self.frame_dc, 0, 0, w, h, src_dc, 0, 0, SRCCOPY) != 0
+            } else {
+                SetStretchBltMode(self.frame_dc, HALFTONE);
+                SetBrushOrgEx(self.frame_dc, 0, 0, null_mut());
+                StretchBlt(
+                    self.frame_dc,
+                    0,
+                    0,
+                    w,
+                    h,
+                    src_dc,
+                    0,
+                    0,
+                    snap.w,
+                    snap.h,
+                    SRCCOPY,
+                ) != 0
+            };
+            SelectObject(src_dc, old_src);
+            DeleteDC(src_dc);
+            ok
+        }
+    }
 }
 
 impl Drop for ProxyPaintState {
@@ -414,6 +480,60 @@ impl AnimProxy {
         self.needs_paint = true;
         self.render_frame(AnimStyle::Slide, geom, mon_top, 1.0);
         true
+    }
+
+    pub fn begin_rect_overlay(
+        &mut self,
+        snap: &SiteSnapshot,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+    ) -> bool {
+        if !unsafe { (*self.state_ptr).prepare_rect_frame(snap, w, h) } {
+            self.stop();
+            return false;
+        }
+        self.active = true;
+        self.needs_paint = false;
+        unsafe {
+            SetLayeredWindowAttributes(self.hwnd, 0, 255, LWA_ALPHA);
+            SetWindowPos(
+                self.hwnd,
+                HWND_TOPMOST,
+                x,
+                y,
+                w,
+                h,
+                SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW,
+            );
+            InvalidateRect(self.hwnd, null_mut(), 0);
+            UpdateWindow(self.hwnd);
+        }
+        self.last_frame = Some(AnimationFrame {
+            x,
+            y,
+            width: w,
+            height: h,
+            alpha: 255,
+        });
+        true
+    }
+
+    pub fn set_overlay_alpha(&mut self, alpha: u8) {
+        if !self.active {
+            return;
+        }
+        let Some(frame) = self.last_frame.as_mut() else {
+            return;
+        };
+        if frame.alpha == alpha {
+            return;
+        }
+        unsafe {
+            SetLayeredWindowAttributes(self.hwnd, 0, alpha, LWA_ALPHA);
+        }
+        frame.alpha = alpha;
     }
 
     pub fn render_frame(

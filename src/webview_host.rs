@@ -518,22 +518,47 @@ impl HostCore {
     }
 
     /// 仅当前站点可见（且铺满网页区），其余站点保持隐藏但存活。
+    /// 先显示目标站点再隐藏其他站点，避免切换瞬间出现空窗黑闪。
     fn apply_active(&self) {
-        for (i, session) in self.sessions.iter().enumerate() {
-            let Some(ctrl) = &session.controller else {
-                continue;
-            };
-            let is_active = i == self.active;
-            unsafe {
-                if is_active {
+        if let Some(session) = self.sessions.get(self.active) {
+            if let Some(ctrl) = &session.controller {
+                unsafe {
                     let _ = ctrl.SetBounds(WinRect {
                         left: self.web_bounds.left,
                         top: self.web_bounds.top,
                         right: self.web_bounds.right,
                         bottom: self.web_bounds.bottom,
                     });
+                    let _ = ctrl.SetIsVisible(WinBool(1));
                 }
-                let _ = ctrl.SetIsVisible(if is_active { WinBool(1) } else { WinBool(0) });
+            }
+        }
+        for (i, session) in self.sessions.iter().enumerate() {
+            if i == self.active {
+                continue;
+            }
+            let Some(ctrl) = &session.controller else {
+                continue;
+            };
+            unsafe {
+                let _ = ctrl.SetIsVisible(WinBool(0));
+            }
+        }
+    }
+
+    /// 所有已创建的站点统一应用当前网页区 bounds，避免后台标签尺寸滞留导致切回时重排黑闪。
+    fn apply_bounds_all(&self) {
+        for session in &self.sessions {
+            let Some(ctrl) = &session.controller else {
+                continue;
+            };
+            unsafe {
+                let _ = ctrl.SetBounds(WinRect {
+                    left: self.web_bounds.left,
+                    top: self.web_bounds.top,
+                    right: self.web_bounds.right,
+                    bottom: self.web_bounds.bottom,
+                });
             }
         }
     }
@@ -1098,7 +1123,7 @@ impl PanelHost {
             || core.web_bounds.bottom != bounds.bottom
         {
             core.web_bounds = bounds;
-            core.apply_active();
+            core.apply_bounds_all();
         }
         unsafe {
             InvalidateRect(self.hwnd, std::ptr::null(), 1);
@@ -1126,7 +1151,7 @@ impl PanelHost {
                 || core.web_bounds.bottom != bounds.bottom
             {
                 core.web_bounds = bounds;
-                core.apply_active();
+                core.apply_bounds_all();
             }
             let ctrl = core
                 .sessions

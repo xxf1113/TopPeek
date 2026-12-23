@@ -101,6 +101,9 @@ const TIMER_DAV: usize = 5;
 const POLL_INTERVAL_MS: u32 = 50;
 const TAB_HOLD_DELAY_MS: u32 = 180;
 const FOCUS_STABLE_MS: u128 = 300;
+const WEBVIEW_SWITCH_HOLD_MS: u64 = 32;
+const WEBVIEW_SWITCH_FADE_MS: u64 = 95;
+const WEBVIEW_SWITCH_NO_ANIM_HOLD_MS: u64 = 38;
 const HOTKEY_ID: i32 = 1;
 const SCREENSHOT_HOTKEY_ID: i32 = 2;
 const WM_APP_FOREGROUND_CHANGED: u32 = WM_APP + 35;
@@ -1166,6 +1169,11 @@ impl AppState {
 
     fn start_slide_in_webview(&mut self, activate_on_finish: bool, explicit_open: bool) {
         self.hold_until_cursor_enter = explicit_open;
+        if let Some(proxy) = &mut self.anim_proxy {
+            if proxy.is_active() {
+                proxy.stop();
+            }
+        }
         if matches!(self.panel_state, PanelState::Hidden) {
             self.focus_acquired_since_show = false;
             self.edge_focused_since = None;
@@ -1235,6 +1243,11 @@ impl AppState {
 
     fn start_slide_out_webview(&mut self) {
         self.hold_until_cursor_enter = false;
+        if let Some(proxy) = &mut self.anim_proxy {
+            if proxy.is_active() {
+                proxy.stop();
+            }
+        }
         self.reset_tab_hold();
         if matches!(
             self.panel_state,
@@ -1327,12 +1340,28 @@ impl AppState {
                 }
             }
             PanelState::Switching { start, duration_ms } => {
-                if start.elapsed().as_millis() >= duration_ms as u128 {
+                let elapsed_ms = start.elapsed().as_secs_f32() * 1000.0;
+                if elapsed_ms >= duration_ms as f32 {
+                    if let Some(proxy) = &mut self.anim_proxy {
+                        proxy.stop();
+                    }
                     self.mark_shown_cursor_state();
                     self.panel_state = PanelState::Shown;
                     self.away_since = None;
                     self.activate_web_panel(true);
                     self.sync_keyboard_hook();
+                } else if self.cfg.anim_duration_ms > 0
+                    && elapsed_ms > WEBVIEW_SWITCH_HOLD_MS as f32
+                {
+                    let t = ((elapsed_ms - WEBVIEW_SWITCH_HOLD_MS as f32)
+                        / WEBVIEW_SWITCH_FADE_MS as f32)
+                        .clamp(0.0, 1.0);
+                    let alpha = (255.0 * (1.0 - ease_out_cubic(t)))
+                        .round()
+                        .clamp(0.0, 255.0) as u8;
+                    if let Some(proxy) = &mut self.anim_proxy {
+                        proxy.set_overlay_alpha(alpha);
+                    }
                 }
             }
             PanelState::Hidden | PanelState::Shown => {}
@@ -2034,6 +2063,11 @@ impl AppState {
 
     fn apply_layout_live(&mut self) {
         self.close_tab_switcher();
+        if let Some(proxy) = &mut self.anim_proxy {
+            if proxy.is_active() {
+                proxy.stop();
+            }
+        }
         self.refresh_monitor_geometry();
         if let Some(tb) = &mut self.tab_bar {
             tb.update_data(
@@ -3046,21 +3080,63 @@ impl AppState {
             PanelState::Shown | PanelState::Showing { .. } | PanelState::Switching { .. }
         );
         if shown {
+            let overlay_state = matches!(
+                self.panel_state,
+                PanelState::Shown | PanelState::Switching { .. }
+            );
+            let mut overlay_started = false;
+            if overlay_state && self.anim_proxy.is_some() {
+                let web_x = self.geom.vis_x;
+                let web_y = self.mon.top + self.geom.tab_bar_h;
+                let web_w = self.geom.vis_w;
+                let web_h = self.geom.web_h;
+                if let Some(snap) = capture_screen_rect(web_x, web_y, web_w, web_h) {
+                    if let Some(proxy) = &mut self.anim_proxy {
+                        overlay_started =
+                            proxy.begin_rect_overlay(&snap, web_x, web_y, web_w, web_h);
+                    }
+                }
+            }
+            if !overlay_started {
+                if let Some(proxy) = &mut self.anim_proxy {
+                    if proxy.is_active() {
+                        proxy.stop();
+                    }
+                }
+            }
             // 先更新 active 再同步站点：目标站点可能不在预加载窗口内，需要立刻懒加载（避免白屏）。
             if let Some(host) = &mut self.host {
                 host.set_active(idx);
             }
             self.sync_web_sites();
-            if self.cfg.auto_focus_on_show {
-                if let Some(host) = &mut self.host {
-                    host.focus_active_input();
+            if self.anim_proxy.as_ref().is_some_and(|p| p.is_active()) {
+                let duration_ms = if self.cfg.anim_duration_ms == 0 {
+                    WEBVIEW_SWITCH_NO_ANIM_HOLD_MS
+                } else {
+                    WEBVIEW_SWITCH_HOLD_MS + WEBVIEW_SWITCH_FADE_MS
+                };
+                self.panel_state = PanelState::Switching {
+                    start: Instant::now(),
+                    duration_ms: duration_ms as u32,
+                };
+                if let Some(tb) = &self.tab_bar {
+                    tb.bring_to_top();
                 }
+                self.edge_focused_since = None;
+                self.focus_lost_since = None;
+                self.away_since = None;
+            } else {
+                if self.cfg.auto_focus_on_show {
+                    if let Some(host) = &mut self.host {
+                        host.focus_active_input();
+                    }
+                }
+                self.edge_focused_since = None;
+                self.focus_lost_since = None;
+                self.away_since = None;
+                self.mark_shown_cursor_state();
+                self.sync_keyboard_hook();
             }
-            self.edge_focused_since = None;
-            self.focus_lost_since = None;
-            self.away_since = None;
-            self.mark_shown_cursor_state();
-            self.sync_keyboard_hook();
         } else {
             self.sync_web_sites();
             if show_if_hidden {
