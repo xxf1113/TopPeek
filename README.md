@@ -5,8 +5,12 @@
 TopPeek 是一个从 Windows 屏幕顶边滑出的网页面板。写文档、开会或敲代码时，把鼠标贴到屏幕顶边，或按 `Ctrl + Alt + Space`，常用网页就会出现在当前窗口上方。鼠标移开后面板自动收起，手头的工作不被打断。
 
 [下载 Windows x64 单文件版](https://github.com/xxf1113/TopPeek/releases/latest/download/TopPeek.exe) · [最新版与校验文件](https://github.com/xxf1113/TopPeek/releases/latest) · [更新日志](https://github.com/xxf1113/TopPeek/blob/main/CHANGELOG.md) · [English](https://github.com/xxf1113/TopPeek/blob/main/README.en.md)
+<img width="1434" height="1094" alt="image" src="https://github.com/user-attachments/assets/a473d74b-5a84-4ce9-842c-b65a18e92b2d" />
+<img width="978" height="373" alt="file-20261223161756118" src="https://github.com/user-attachments/assets/0c724847-9d50-4620-b3ea-dcde91076e0e" />
+#### 长按tab
 
-![TopPeek 演示：从屏幕顶部展开网页面板并切换站点](https://img.cdn1.vip/i/6b18dba232192_1796791202.webp)
+![zdOCkQ9ZaQaswD8LgpQfGlL0Gca](https://cdn3.ldstatic.com/original/4X/f/6/d/f6dbe9a0d3a15ddb1b63cc87996a1050feea82ea.png)
+
 
 ## TopPeek 能做什么
 
@@ -211,3 +215,5 @@ cargo build --release --locked --target x86_64-pc-windows-msvc
 ```
 
 输出：`target\x86_64-pc-windows-msvc\release\TopPeek.exe`。发布版静态链接 CRT 和 WebView2Loader，不需要单独分发 `WebView2Loader.dll`；网页渲染仍需要 WebView2 Runtime 或回退使用 Edge。
+
+**社区友链**：[LinuxDo](https://linux.do/)
