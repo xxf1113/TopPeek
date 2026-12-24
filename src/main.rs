@@ -717,6 +717,7 @@ impl AppState {
 
         let result = settings_dialog::show_settings_dialog(
             &self.cfg,
+            old_autostart,
             &self.mon,
             &self.geom,
             &self.cfg_path,

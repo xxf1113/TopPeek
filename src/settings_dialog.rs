@@ -15,15 +15,16 @@ use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
-    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CLOAK, DWMWA_TRANSITIONS_FORCEDISABLED,
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint,
-    FillRect, GetStockObject, InvalidateRect, RoundRect, SelectObject, SetBkColor, SetBkMode,
-    SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH,
-    DT_CENTER, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, FF_SWISS, FW_NORMAL, FW_SEMIBOLD,
-    HBRUSH, HDC, HFONT, NULL_BRUSH, NULL_PEN, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID,
+    FillRect, GetStockObject, InvalidateRect, RedrawWindow, RoundRect, SelectObject, SetBkColor,
+    SetBkMode, SetTextColor, UpdateWindow, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
+    DEFAULT_PITCH, DT_CENTER, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, FF_SWISS,
+    FW_NORMAL, FW_SEMIBOLD, HBRUSH, HDC, HFONT, NULL_BRUSH, NULL_PEN, OUT_DEFAULT_PRECIS,
+    PAINTSTRUCT, PS_SOLID, RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE, RDW_UPDATENOW,
     TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
@@ -58,9 +59,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DRAWITEM,
     WM_ERASEBKGND,
     WM_GETDLGCODE, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT, WM_SETFOCUS,
-    WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW, WNDPROC, WS_CAPTION,
-    WS_CHILD, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU,
-    WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    WM_SETREDRAW, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW, WNDPROC,
+    WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_TOPMOST,
+    WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
 /// 设置窗口返回的完整配置草稿（保存时由 main.rs 写回 config.ini 并热生效）。
@@ -199,6 +200,22 @@ fn blend_color(a: u32, b: u32, t: f32) -> u32 {
     out
 }
 
+#[derive(Clone, Copy)]
+struct PageLayout {
+    content_x: i32,
+    content_w: i32,
+    label_w: i32,
+    field_x: i32,
+    field_w: i32,
+    label_h: i32,
+    ctrl_h: i32,
+    btn_h: i32,
+    y0: i32,
+    row_h: i32,
+    edit_w: i32,
+    unit_gap: i32,
+}
+
 struct SettingsState {
     dlg: HWND,
     bg_col: u32,
@@ -233,6 +250,9 @@ struct SettingsState {
     bar_top: i32,
     // 页签
     page: usize,
+    page_built: [bool; NAV_TITLES.len()],
+    layout: PageLayout,
+    initial_autostart: bool,
     nav: [HWND; NAV_TITLES.len()],
     nav_hover: [bool; NAV_TITLES.len()],
     controls: Vec<(HWND, usize)>,
@@ -370,7 +390,7 @@ unsafe fn apply_font(ctrl: HWND, font: HFONT) {
         ctrl,
         windows_sys::Win32::UI::WindowsAndMessaging::WM_SETFONT,
         font as usize,
-        1,
+        0,
     );
 }
 
@@ -631,18 +651,26 @@ unsafe fn refresh_dav_status(label: HWND) {
     }
 }
 
-unsafe fn switch_page(state: &mut SettingsState, page: usize) {
+unsafe fn switch_page(state_ptr: *mut SettingsState, page: usize) {
     let page = page.min(NAV_TITLES.len() - 1);
+    ensure_page_built(state_ptr, page);
+
+    let state = &mut *state_ptr;
     if state.recording_target.is_some() {
         end_recording(state);
+    }
+    let dlg = state.dlg;
+    let was_visible = !dlg.is_null() && IsWindowVisible(dlg) != 0;
+    if was_visible {
+        SendMessageW(dlg, WM_SETREDRAW, 0, 0);
     }
     if state.page != page {
         set_error(state, "");
         if page == DAV_PAGE {
             refresh_dav_status(state.dav_status);
-            SetTimer(state.dlg, TIMER_DAV_STATUS, 1000, None);
+            SetTimer(dlg, TIMER_DAV_STATUS, 1000, None);
         } else if state.page == DAV_PAGE {
-            KillTimer(state.dlg, TIMER_DAV_STATUS);
+            KillTimer(dlg, TIMER_DAV_STATUS);
         }
     }
     state.page = page;
@@ -650,361 +678,61 @@ unsafe fn switch_page(state: &mut SettingsState, page: usize) {
         SetWindowTextW(state.title_label, to_wide(NAV_TITLES[page]).as_ptr());
     }
     for &(ctrl, ctrl_page) in &state.controls {
-        ShowWindow(ctrl, if ctrl_page == page { SW_SHOW } else { SW_HIDE });
+        let should_show = ctrl_page == page;
+        if (IsWindowVisible(ctrl) != 0) != should_show {
+            ShowWindow(ctrl, if should_show { SW_SHOW } else { SW_HIDE });
+        }
     }
     for &nav in &state.nav {
         if !nav.is_null() {
             InvalidateRect(nav, null_mut(), 0);
         }
     }
-    if !state.dlg.is_null() {
-        InvalidateRect(state.dlg, null_mut(), 0);
+    if was_visible {
+        SendMessageW(dlg, WM_SETREDRAW, 1, 0);
+        RedrawWindow(
+            dlg,
+            std::ptr::null(),
+            null_mut(),
+            RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW,
+        );
+    } else if !dlg.is_null() {
+        InvalidateRect(dlg, null_mut(), 0);
     }
 }
 
-pub fn show_settings_dialog(
-    cfg: &Config,
-    mon: &MonitorInfo,
-    geom: &PanelGeometry,
-    cfg_path: &Path,
-    anchor_x: i32,
-    anchor_y: i32,
-    validate: Box<dyn FnMut(&HotkeySpec) -> bool>,
-) -> Option<SettingsDialogResult> {
-    unsafe {
-        let dpi = mon.dpi;
-        let dark_mode = if cfg.theme == Theme::Dark { 1i32 } else { 0i32 };
-        let (
-            bg_col,
-            card_col,
-            input_bg_col,
-            text_col,
-            muted_col,
-            error_col,
-            border_col,
-            accent_col,
-            hover_col,
-            sel_col,
-        ) = match cfg.theme {
-            Theme::Light => (
-                COL_LIGHT_BG,
-                COL_LIGHT_CARD,
-                COL_LIGHT_CARD,
-                COL_LIGHT_TEXT,
-                COL_LIGHT_MUTED,
-                COL_LIGHT_ERROR,
-                COL_LIGHT_BORDER,
-                COL_LIGHT_ACCENT,
-                COL_LIGHT_HOVER,
-                COL_LIGHT_SEL,
-            ),
-            Theme::Dark => (
-                COL_DARK_BG,
-                COL_DARK_CARD,
-                COL_DARK_CARD,
-                COL_DARK_TEXT,
-                COL_DARK_MUTED,
-                COL_DARK_ERROR,
-                COL_DARK_BORDER,
-                COL_DARK_ACCENT,
-                COL_DARK_HOVER,
-                COL_DARK_SEL,
-            ),
-        };
-
-        let hinst = GetModuleHandleW(null_mut());
-        let class_name = to_wide("TopHoverPanelSettingsDialog");
-        let mut wc: WNDCLASSEXW = std::mem::zeroed();
-        wc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
-        wc.lpfnWndProc = Some(settings_dialog_proc);
-        wc.hInstance = hinst;
-        wc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
-        wc.lpszClassName = class_name.as_ptr();
-        RegisterClassExW(&wc);
-
-        let box_class = to_wide(BOX_CLASS);
-        let mut bwc: WNDCLASSEXW = std::mem::zeroed();
-        bwc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
-        bwc.lpfnWndProc = Some(hotkey_box_proc);
-        bwc.hInstance = hinst;
-        bwc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
-        bwc.lpszClassName = box_class.as_ptr();
-        RegisterClassExW(&bwc);
-
-        let nav_class = to_wide(NAV_CLASS);
-        let mut nwc: WNDCLASSEXW = std::mem::zeroed();
-        nwc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
-        nwc.lpfnWndProc = Some(nav_item_proc);
-        nwc.hInstance = hinst;
-        nwc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
-        nwc.lpszClassName = nav_class.as_ptr();
-        RegisterClassExW(&nwc);
-
-        let font = create_dialog_font(dpi, 13, FW_NORMAL as i32);
-        let small_font = create_dialog_font(dpi, 12, FW_NORMAL as i32);
-        let title_font = create_dialog_font(dpi, 15, FW_SEMIBOLD as i32);
-        let set_window_theme = if dark_mode == 1 {
-            static SET_THEME: std::sync::OnceLock<Option<SetWindowThemeFn>> =
-                std::sync::OnceLock::new();
-            *SET_THEME.get_or_init(|| load_set_window_theme())
-        } else {
-            None
-        };
-        let bg_brush = CreateSolidBrush(bg_col);
-        let card_brush = CreateSolidBrush(card_col);
-        let input_brush = CreateSolidBrush(input_bg_col);
-
-        let orig_height_pct = match cfg.height {
-            Dimension::Percent(p) => p.round() as i32,
-            _ => ((geom.vis_h as f32 / mon.height() as f32) * 100.0).round() as i32,
-        }
-        .clamp(30, 100);
-        let hot_zone = (
-            cfg.hot_zone_start_pct,
-            cfg.hot_zone_end_pct,
-            cfg.hot_zone_px,
-        );
-
-        let state = Box::new(SettingsState {
-            dlg: null_mut(),
-            bg_col,
-            card_col,
-            text_col,
-            muted_col,
-            error_col,
-            border_col,
-            accent_col,
-            hover_col,
-            sel_col,
-            dpi,
-            bg_brush,
-            card_brush,
-            input_brush,
-            font,
-            small_font,
-            title_font,
-            title_label: null_mut(),
-            edits: Vec::new(),
-            buttons: Vec::new(),
-            button_hover: None,
-            button_procs: Vec::new(),
-            set_window_theme,
-            mon: *mon,
-            geom: *geom,
-            cfg_path: cfg_path.to_path_buf(),
-            client_w: 0,
-            client_h: 0,
-            card: std::mem::zeroed(),
-            bar_top: 0,
-            page: 0,
-            nav: [null_mut(); NAV_TITLES.len()],
-            nav_hover: [false; NAV_TITLES.len()],
-            controls: Vec::new(),
-            muted: Vec::new(),
-            theme_combo: null_mut(),
-            width_combo: null_mut(),
-            width_items: Vec::new(),
-            height_edit: null_mut(),
-            pos_combo: null_mut(),
-            pos_items: Vec::new(),
-            tabbar_edit: null_mut(),
-            hotzone_summary: null_mut(),
-            show_delay_edit: null_mut(),
-            hide_delay_edit: null_mut(),
-            anim_style_combo: null_mut(),
-            anim_duration_edit: null_mut(),
-            hotkey_box: null_mut(),
-            screenshot_hotkey_box: null_mut(),
-            screenshot_target_combo: null_mut(),
-            manage_prompts_btn: null_mut(),
-            pause_cb: null_mut(),
-            keep_open_cb: null_mut(),
-            auto_focus_cb: null_mut(),
-            preload_cb: null_mut(),
-            autostart_cb: null_mut(),
-            max_preload_edit: null_mut(),
-            host_combo: null_mut(),
-            portable_cb: null_mut(),
-            user_data_dir_edit: null_mut(),
-            download_dir_edit: null_mut(),
-            dav_url: null_mut(),
-            dav_username: null_mut(),
-            dav_password: null_mut(),
-            dav_minutes: null_mut(),
-            dav_status: null_mut(),
-            dav_dirty: false,
-            err_label: null_mut(),
-            cfg_snapshot: Some(cfg.clone()),
-            hotkey_draft: cfg.toggle_hotkey.clone(),
-            screenshot_hotkey_draft: cfg.screenshot_hotkey.clone(),
-            screenshot_prompts_draft: cfg.screenshot_prompts.clone(),
-            hot_zone,
-            orig_height_pct,
-            recording_target: None,
-            validate,
-            done: false,
-            result: None,
-        });
-        let state_ptr = Box::into_raw(state);
-
-        // 先建隐藏窗口，再按客户区精确 640×508 DIP 调整外框并居中锚定。
-        let want_cw = scale(640, dpi);
-        let want_ch = scale(508, dpi);
-        let dlg = CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_DLGMODALFRAME,
-            class_name.as_ptr(),
-            to_wide("设置").as_ptr(),
-            WS_POPUP | WS_CAPTION | WS_SYSMENU,
-            0,
-            0,
-            want_cw,
-            want_ch,
-            null_mut(),
-            null_mut(),
-            hinst,
-            state_ptr as *mut _,
-        );
-        if dlg.is_null() {
-            DeleteObject(font);
-            DeleteObject(small_font);
-            DeleteObject(title_font);
-            DeleteObject(bg_brush);
-            DeleteObject(card_brush);
-            DeleteObject(input_brush);
-            drop(Box::from_raw(state_ptr));
-            return None;
-        }
-        (*state_ptr).dlg = dlg;
-
-        let _ = DwmSetWindowAttribute(
-            dlg,
-            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
-            &dark_mode as *const i32 as *const _,
-            std::mem::size_of::<i32>() as u32,
-        );
-        let corner_pref: i32 = DWMWCP_ROUND;
-        let _ = DwmSetWindowAttribute(
-            dlg,
-            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
-            &corner_pref as *const i32 as *const _,
-            std::mem::size_of::<i32>() as u32,
-        );
-        let border_bgr: u32 = if dark_mode == 0 {
-            0x00E6_DED8
-        } else {
-            0x0042_3630
-        };
-        let _ = DwmSetWindowAttribute(
-            dlg,
-            DWMWA_BORDER_COLOR as u32,
-            &border_bgr as *const u32 as *const _,
-            std::mem::size_of::<u32>() as u32,
-        );
-
-        let mut wr: RECT = std::mem::zeroed();
-        let mut cr: RECT = std::mem::zeroed();
-        GetWindowRect(dlg, &mut wr);
-        GetClientRect(dlg, &mut cr);
-        let frame_w = (wr.right - wr.left) - (cr.right - cr.left);
-        let frame_h = (wr.bottom - wr.top) - (cr.bottom - cr.top);
-        let outer_w = want_cw + frame_w;
-        let outer_h = want_ch + frame_h;
-        let x = anchor_x.clamp(
-            mon.work_left + 8,
-            (mon.work_right - outer_w - 8).max(mon.work_left),
-        );
-        let y = anchor_y.clamp(
-            mon.work_top + 8,
-            (mon.work_bottom - outer_h - 8).max(mon.work_top),
-        );
-        SetWindowPos(
-            dlg,
-            null_mut(),
-            x,
-            y,
-            outer_w,
-            outer_h,
-            SWP_NOZORDER | SWP_NOACTIVATE,
-        );
-
-        GetClientRect(dlg, &mut cr);
-        let cw = cr.right - cr.left;
-        let ch = cr.bottom - cr.top;
-        let nav_w = scale(132, dpi);
-        let margin = scale(14, dpi);
-        let bar_h = scale(70, dpi);
-        let card = RECT {
-            left: nav_w + scale(2, dpi),
-            top: margin,
-            right: cw - margin,
-            bottom: ch - bar_h - scale(2, dpi),
-        };
-        let bar_top = ch - bar_h;
-        {
-            let st = &mut *state_ptr;
-            st.client_w = cw;
-            st.client_h = ch;
-            st.card = card;
-            st.bar_top = bar_top;
-        }
-
-        let content_x = card.left + scale(18, dpi);
-        let content_w = card.right - scale(18, dpi) - content_x;
-        let label_w = scale(150, dpi);
-        let field_x = content_x + label_w;
-        let field_w = content_w - label_w;
-        let label_h = scale(22, dpi);
-        let ctrl_h = scale(26, dpi);
-        let btn_h = scale(28, dpi);
-        // 卡片顶部留出页签标题（15 DIP Semibold）与 1px 分割线的位置。
-        let y0 = card.top + scale(58, dpi);
-        let row_h = scale(46, dpi);
-        let edit_w = scale(76, dpi);
-        let unit_gap = scale(8, dpi);
-
-        let st = &mut *state_ptr;
-
-        // ---------- 左侧导航 ----------
-        let nav_x = scale(12, dpi);
-        let nav_item_w = nav_w - scale(22, dpi);
-        let nav_item_h = scale(40, dpi);
-        let nav_gap = scale(6, dpi);
-        for (i, title) in NAV_TITLES.iter().enumerate() {
-            let item = CreateWindowExW(
-                0,
-                nav_class.as_ptr(),
-                to_wide(title).as_ptr(),
-                WS_CHILD | WS_VISIBLE,
-                nav_x,
-                scale(16, dpi) + (i as i32) * (nav_item_h + nav_gap),
-                nav_item_w,
-                nav_item_h,
-                dlg,
-                null_mut(),
-                hinst,
-                null_mut(),
-            );
-            if !item.is_null() {
-                SetWindowLongPtrW(item, GWLP_USERDATA, state_ptr as isize);
-                apply_font(item, st.font);
-                st.nav[i] = item;
-            }
-        }
-
-        // 右侧卡片顶部：当前页签标题（标题字体 15 DIP Semibold），切换页签时更新文本。
-        let title_label = mk_static(
-            dlg,
-            NAV_TITLES[0],
-            content_x,
-            card.top + scale(14, dpi),
-            content_w,
-            scale(26, dpi),
-        );
-        if !title_label.is_null() {
-            apply_font(title_label, st.title_font);
-            st.title_label = title_label;
-        }
-
+/// 按需创建某个分页的控件；已创建或页号越界时直接返回。
+unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
+    if page >= NAV_TITLES.len() || (*state_ptr).page_built[page] {
+        return;
+    }
+    let Some(cfg) = (*state_ptr).cfg_snapshot.clone() else {
+        return;
+    };
+    let PageLayout {
+        content_x,
+        content_w,
+        label_w,
+        field_x,
+        field_w,
+        label_h,
+        ctrl_h,
+        btn_h,
+        y0,
+        row_h,
+        edit_w,
+        unit_gap,
+    } = (*state_ptr).layout;
+    let dpi = (*state_ptr).dpi;
+    let dlg = (*state_ptr).dlg;
+    let hinst = GetModuleHandleW(null_mut());
+    let box_class = to_wide(BOX_CLASS);
+    let cb_h = scale(22, dpi);
+    let hot_zone = (*state_ptr).hot_zone;
+    let orig_height_pct = (*state_ptr).orig_height_pct;
+    let initial_autostart = (*state_ptr).initial_autostart;
+    let st = &mut *state_ptr;
+    if page == 0 {
         // ---------- 分页 1：外观与布局 ----------
         let p1 = 0usize;
         let theme_combo = mk_combo(dlg, field_x, y0, scale(180, dpi), &["浅色", "深色"], dpi);
@@ -1153,7 +881,8 @@ pub fn show_settings_dialog(
             );
             register_control(st, lbl, p1, false, false);
         }
-
+    }
+    if page == 1 {
         // ---------- 分页 2：触发与动画 ----------
         let p2 = 1usize;
         let zone_summary = mk_static(
@@ -1276,7 +1005,8 @@ pub fn show_settings_dialog(
             );
             register_control(st, lbl, p2, false, false);
         }
-
+    }
+    if page == 2 {
         // ---------- 分页 3：快捷键与行为 ----------
         let p3 = 2usize;
         let hk_label = mk_static(
@@ -1459,7 +1189,7 @@ pub fn show_settings_dialog(
             ("面板获得焦点时阻止自动收起", cfg.keep_open_when_focused),
             ("弹出或切站时自动聚焦网页输入框", cfg.auto_focus_on_show),
             ("启动时自动预加载默认站点", cfg.preload_default_site),
-            ("开机时自动启动 TopPeek", crate::config::is_autostart_enabled()),
+            ("开机时自动启动 TopPeek", initial_autostart),
         ];
         let mut cb_hwnds: [HWND; 5] = [null_mut(); 5];
         for (i, (text, checked)) in checkboxes.iter().enumerate() {
@@ -1481,7 +1211,8 @@ pub fn show_settings_dialog(
         st.auto_focus_cb = cb_hwnds[2];
         st.preload_cb = cb_hwnds[3];
         st.autostart_cb = cb_hwnds[4];
-
+    }
+    if page == 3 {
         // ---------- 分页 4：高级 ----------
         let p4 = 3usize;
         let max_preload_edit = mk_edit(
@@ -1658,7 +1389,8 @@ pub fn show_settings_dialog(
             );
             register_control(st, lbl, p4, false, false);
         }
-
+    }
+    if page == 4 {
         // ---------- 分页 5：脚本同步 ----------
         let dav = dav_sync::settings();
         let dav_label_w = scale(96, dpi);
@@ -1772,6 +1504,383 @@ pub fn show_settings_dialog(
         }
         let status = mk_static(dlg, "", content_x, dav_y(228), content_w, scale(40, dpi));
         st.dav_status = register_control(st, status, DAV_PAGE, true, false);
+    }
+    st.page_built[page] = true;
+}
+
+pub fn show_settings_dialog(
+    cfg: &Config,
+    initial_autostart: bool,
+    mon: &MonitorInfo,
+    geom: &PanelGeometry,
+    cfg_path: &Path,
+    anchor_x: i32,
+    anchor_y: i32,
+    validate: Box<dyn FnMut(&HotkeySpec) -> bool>,
+) -> Option<SettingsDialogResult> {
+    unsafe {
+        let dpi = mon.dpi;
+        let dark_mode = if cfg.theme == Theme::Dark { 1i32 } else { 0i32 };
+        let (
+            bg_col,
+            card_col,
+            input_bg_col,
+            text_col,
+            muted_col,
+            error_col,
+            border_col,
+            accent_col,
+            hover_col,
+            sel_col,
+        ) = match cfg.theme {
+            Theme::Light => (
+                COL_LIGHT_BG,
+                COL_LIGHT_CARD,
+                COL_LIGHT_CARD,
+                COL_LIGHT_TEXT,
+                COL_LIGHT_MUTED,
+                COL_LIGHT_ERROR,
+                COL_LIGHT_BORDER,
+                COL_LIGHT_ACCENT,
+                COL_LIGHT_HOVER,
+                COL_LIGHT_SEL,
+            ),
+            Theme::Dark => (
+                COL_DARK_BG,
+                COL_DARK_CARD,
+                COL_DARK_CARD,
+                COL_DARK_TEXT,
+                COL_DARK_MUTED,
+                COL_DARK_ERROR,
+                COL_DARK_BORDER,
+                COL_DARK_ACCENT,
+                COL_DARK_HOVER,
+                COL_DARK_SEL,
+            ),
+        };
+
+        let hinst = GetModuleHandleW(null_mut());
+        let class_name = to_wide("TopHoverPanelSettingsDialog");
+        let mut wc: WNDCLASSEXW = std::mem::zeroed();
+        wc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
+        wc.lpfnWndProc = Some(settings_dialog_proc);
+        wc.hInstance = hinst;
+        wc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
+        wc.lpszClassName = class_name.as_ptr();
+        RegisterClassExW(&wc);
+
+        let box_class = to_wide(BOX_CLASS);
+        let mut bwc: WNDCLASSEXW = std::mem::zeroed();
+        bwc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
+        bwc.lpfnWndProc = Some(hotkey_box_proc);
+        bwc.hInstance = hinst;
+        bwc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
+        bwc.lpszClassName = box_class.as_ptr();
+        RegisterClassExW(&bwc);
+
+        let nav_class = to_wide(NAV_CLASS);
+        let mut nwc: WNDCLASSEXW = std::mem::zeroed();
+        nwc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
+        nwc.lpfnWndProc = Some(nav_item_proc);
+        nwc.hInstance = hinst;
+        nwc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
+        nwc.lpszClassName = nav_class.as_ptr();
+        RegisterClassExW(&nwc);
+
+        let font = create_dialog_font(dpi, 13, FW_NORMAL as i32);
+        let small_font = create_dialog_font(dpi, 12, FW_NORMAL as i32);
+        let title_font = create_dialog_font(dpi, 15, FW_SEMIBOLD as i32);
+        let set_window_theme = if dark_mode == 1 {
+            static SET_THEME: std::sync::OnceLock<Option<SetWindowThemeFn>> =
+                std::sync::OnceLock::new();
+            *SET_THEME.get_or_init(|| load_set_window_theme())
+        } else {
+            None
+        };
+        let bg_brush = CreateSolidBrush(bg_col);
+        let card_brush = CreateSolidBrush(card_col);
+        let input_brush = CreateSolidBrush(input_bg_col);
+
+        let orig_height_pct = match cfg.height {
+            Dimension::Percent(p) => p.round() as i32,
+            _ => ((geom.vis_h as f32 / mon.height() as f32) * 100.0).round() as i32,
+        }
+        .clamp(30, 100);
+        let hot_zone = (
+            cfg.hot_zone_start_pct,
+            cfg.hot_zone_end_pct,
+            cfg.hot_zone_px,
+        );
+
+        let state = Box::new(SettingsState {
+            dlg: null_mut(),
+            bg_col,
+            card_col,
+            text_col,
+            muted_col,
+            error_col,
+            border_col,
+            accent_col,
+            hover_col,
+            sel_col,
+            dpi,
+            bg_brush,
+            card_brush,
+            input_brush,
+            font,
+            small_font,
+            title_font,
+            title_label: null_mut(),
+            edits: Vec::new(),
+            buttons: Vec::new(),
+            button_hover: None,
+            button_procs: Vec::new(),
+            set_window_theme,
+            mon: *mon,
+            geom: *geom,
+            cfg_path: cfg_path.to_path_buf(),
+            client_w: 0,
+            client_h: 0,
+            card: std::mem::zeroed(),
+            bar_top: 0,
+            page: 0,
+            page_built: [false; NAV_TITLES.len()],
+            layout: PageLayout {
+                content_x: 0,
+                content_w: 0,
+                label_w: 0,
+                field_x: 0,
+                field_w: 0,
+                label_h: 0,
+                ctrl_h: 0,
+                btn_h: 0,
+                y0: 0,
+                row_h: 0,
+                edit_w: 0,
+                unit_gap: 0,
+            },
+            initial_autostart,
+            nav: [null_mut(); NAV_TITLES.len()],
+            nav_hover: [false; NAV_TITLES.len()],
+            controls: Vec::new(),
+            muted: Vec::new(),
+            theme_combo: null_mut(),
+            width_combo: null_mut(),
+            width_items: Vec::new(),
+            height_edit: null_mut(),
+            pos_combo: null_mut(),
+            pos_items: Vec::new(),
+            tabbar_edit: null_mut(),
+            hotzone_summary: null_mut(),
+            show_delay_edit: null_mut(),
+            hide_delay_edit: null_mut(),
+            anim_style_combo: null_mut(),
+            anim_duration_edit: null_mut(),
+            hotkey_box: null_mut(),
+            screenshot_hotkey_box: null_mut(),
+            screenshot_target_combo: null_mut(),
+            manage_prompts_btn: null_mut(),
+            pause_cb: null_mut(),
+            keep_open_cb: null_mut(),
+            auto_focus_cb: null_mut(),
+            preload_cb: null_mut(),
+            autostart_cb: null_mut(),
+            max_preload_edit: null_mut(),
+            host_combo: null_mut(),
+            portable_cb: null_mut(),
+            user_data_dir_edit: null_mut(),
+            download_dir_edit: null_mut(),
+            dav_url: null_mut(),
+            dav_username: null_mut(),
+            dav_password: null_mut(),
+            dav_minutes: null_mut(),
+            dav_status: null_mut(),
+            dav_dirty: false,
+            err_label: null_mut(),
+            cfg_snapshot: Some(cfg.clone()),
+            hotkey_draft: cfg.toggle_hotkey.clone(),
+            screenshot_hotkey_draft: cfg.screenshot_hotkey.clone(),
+            screenshot_prompts_draft: cfg.screenshot_prompts.clone(),
+            hot_zone,
+            orig_height_pct,
+            recording_target: None,
+            validate,
+            done: false,
+            result: None,
+        });
+        let state_ptr = Box::into_raw(state);
+
+        // 先建隐藏窗口，再按客户区精确 640×508 DIP 调整外框并居中锚定。
+        let want_cw = scale(640, dpi);
+        let want_ch = scale(508, dpi);
+        let dlg = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_DLGMODALFRAME,
+            class_name.as_ptr(),
+            to_wide("设置").as_ptr(),
+            WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN,
+            0,
+            0,
+            want_cw,
+            want_ch,
+            null_mut(),
+            null_mut(),
+            hinst,
+            state_ptr as *mut _,
+        );
+        if dlg.is_null() {
+            DeleteObject(font);
+            DeleteObject(small_font);
+            DeleteObject(title_font);
+            DeleteObject(bg_brush);
+            DeleteObject(card_brush);
+            DeleteObject(input_brush);
+            drop(Box::from_raw(state_ptr));
+            return None;
+        }
+        (*state_ptr).dlg = dlg;
+
+        let _ = DwmSetWindowAttribute(
+            dlg,
+            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+            &dark_mode as *const i32 as *const _,
+            std::mem::size_of::<i32>() as u32,
+        );
+        let corner_pref: i32 = DWMWCP_ROUND;
+        let _ = DwmSetWindowAttribute(
+            dlg,
+            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+            &corner_pref as *const i32 as *const _,
+            std::mem::size_of::<i32>() as u32,
+        );
+        let border_bgr: u32 = if dark_mode == 0 {
+            0x00E6_DED8
+        } else {
+            0x0042_3630
+        };
+        let _ = DwmSetWindowAttribute(
+            dlg,
+            DWMWA_BORDER_COLOR as u32,
+            &border_bgr as *const u32 as *const _,
+            std::mem::size_of::<u32>() as u32,
+        );
+
+        let mut wr: RECT = std::mem::zeroed();
+        let mut cr: RECT = std::mem::zeroed();
+        GetWindowRect(dlg, &mut wr);
+        GetClientRect(dlg, &mut cr);
+        let frame_w = (wr.right - wr.left) - (cr.right - cr.left);
+        let frame_h = (wr.bottom - wr.top) - (cr.bottom - cr.top);
+        let outer_w = want_cw + frame_w;
+        let outer_h = want_ch + frame_h;
+        let x = anchor_x.clamp(
+            mon.work_left + 8,
+            (mon.work_right - outer_w - 8).max(mon.work_left),
+        );
+        let y = anchor_y.clamp(
+            mon.work_top + 8,
+            (mon.work_bottom - outer_h - 8).max(mon.work_top),
+        );
+        SetWindowPos(
+            dlg,
+            null_mut(),
+            x,
+            y,
+            outer_w,
+            outer_h,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+
+        GetClientRect(dlg, &mut cr);
+        let cw = cr.right - cr.left;
+        let ch = cr.bottom - cr.top;
+        let nav_w = scale(132, dpi);
+        let margin = scale(14, dpi);
+        let bar_h = scale(70, dpi);
+        let card = RECT {
+            left: nav_w + scale(2, dpi),
+            top: margin,
+            right: cw - margin,
+            bottom: ch - bar_h - scale(2, dpi),
+        };
+        let bar_top = ch - bar_h;
+        {
+            let st = &mut *state_ptr;
+            st.client_w = cw;
+            st.client_h = ch;
+            st.card = card;
+            st.bar_top = bar_top;
+        }
+
+        let content_x = card.left + scale(18, dpi);
+        let content_w = card.right - scale(18, dpi) - content_x;
+        let label_w = scale(150, dpi);
+        let field_x = content_x + label_w;
+        let field_w = content_w - label_w;
+        let label_h = scale(22, dpi);
+        let ctrl_h = scale(26, dpi);
+        let btn_h = scale(28, dpi);
+        // 卡片顶部留出页签标题（15 DIP Semibold）与 1px 分割线的位置。
+        let y0 = card.top + scale(58, dpi);
+        let row_h = scale(46, dpi);
+        let edit_w = scale(76, dpi);
+        let unit_gap = scale(8, dpi);
+
+        let st = &mut *state_ptr;
+        st.layout = PageLayout {
+            content_x,
+            content_w,
+            label_w,
+            field_x,
+            field_w,
+            label_h,
+            ctrl_h,
+            btn_h,
+            y0,
+            row_h,
+            edit_w,
+            unit_gap,
+        };
+
+        // ---------- 左侧导航 ----------
+        let nav_x = scale(12, dpi);
+        let nav_item_w = nav_w - scale(22, dpi);
+        let nav_item_h = scale(40, dpi);
+        let nav_gap = scale(6, dpi);
+        for (i, title) in NAV_TITLES.iter().enumerate() {
+            let item = CreateWindowExW(
+                0,
+                nav_class.as_ptr(),
+                to_wide(title).as_ptr(),
+                WS_CHILD | WS_VISIBLE,
+                nav_x,
+                scale(16, dpi) + (i as i32) * (nav_item_h + nav_gap),
+                nav_item_w,
+                nav_item_h,
+                dlg,
+                null_mut(),
+                hinst,
+                null_mut(),
+            );
+            if !item.is_null() {
+                SetWindowLongPtrW(item, GWLP_USERDATA, state_ptr as isize);
+                apply_font(item, st.font);
+                st.nav[i] = item;
+            }
+        }
+
+        // 右侧卡片顶部：当前页签标题（标题字体 15 DIP Semibold），切换页签时更新文本。
+        let title_label = mk_static(
+            dlg,
+            NAV_TITLES[0],
+            content_x,
+            card.top + scale(14, dpi),
+            content_w,
+            scale(26, dpi),
+        );
+        if !title_label.is_null() {
+            apply_font(title_label, st.title_font);
+            st.title_label = title_label;
+        }
 
         // ---------- 底部操作栏 ----------
         let btn_w = scale(84, dpi);
@@ -1831,11 +1940,36 @@ pub fn show_settings_dialog(
         register_button(st, check_update_btn, ButtonKind::Secondary);
         // 底部按钮始终可见（不随分页隐藏），不放进 controls。
 
-        switch_page(st, 0);
+        ensure_page_built(state_ptr, 0);
+        switch_page(state_ptr, 0);
 
+        // 首帧先禁用 DWM 过渡并暂时 cloaking，完成一次完整绘制后再解除，
+        // 避免窗口先显示未绘制内容造成的白/黑闪。
+        let transitions_disabled: i32 = 1;
+        let _ = DwmSetWindowAttribute(
+            dlg,
+            DWMWA_TRANSITIONS_FORCEDISABLED as u32,
+            &transitions_disabled as *const i32 as *const _,
+            std::mem::size_of::<i32>() as u32,
+        );
+        let cloaked: i32 = 1;
+        let _ = DwmSetWindowAttribute(
+            dlg,
+            DWMWA_CLOAK as u32,
+            &cloaked as *const i32 as *const _,
+            std::mem::size_of::<i32>() as u32,
+        );
         ShowWindow(dlg, SW_SHOW);
+        UpdateWindow(dlg);
+        let uncloaked: i32 = 0;
+        let _ = DwmSetWindowAttribute(
+            dlg,
+            DWMWA_CLOAK as u32,
+            &uncloaked as *const i32 as *const _,
+            std::mem::size_of::<i32>() as u32,
+        );
         force_foreground_window(dlg);
-        SetFocus(theme_combo);
+        SetFocus((*state_ptr).theme_combo);
 
         let mut msg: MSG = std::mem::zeroed();
         if !(*state_ptr).done {
@@ -2195,44 +2329,98 @@ unsafe fn paint_hotkey_box(
 
 /// 读取全部控件生成草稿（校验通过后调用）。
 unsafe fn collect_result(state: &SettingsState, cfg: &Config) -> SettingsDialogResult {
-    let theme = if combo_index(state.theme_combo) == 1 {
+    // 分页是懒创建的：未创建过的分页没有可靠控件值，直接沿用原配置，
+    // 避免把“未打开的页”误读成默认值并覆盖用户设置。
+    let page0_built = state.page_built[0];
+    let page1_built = state.page_built[1];
+    let page2_built = state.page_built[2];
+    let page3_built = state.page_built[3];
+
+    let theme = if page0_built && combo_index(state.theme_combo) == 1 {
         Theme::Dark
-    } else {
+    } else if page0_built {
         Theme::Light
-    };
-    let width = state
-        .width_items
-        .get(combo_index(state.width_combo))
-        .copied()
-        .unwrap_or(cfg.width);
-    let height_pct = read_int(state.height_edit, 30, 100, state.orig_height_pct);
-    let pos_x = state
-        .pos_items
-        .get(combo_index(state.pos_combo))
-        .copied()
-        .unwrap_or(cfg.pos_x);
-    let tab_bar_height_dip = read_int(state.tabbar_edit, 0, 80, cfg.tab_bar_height_dip);
-    let show_delay_ms = read_int(state.show_delay_edit, 0, 2000, cfg.show_delay_ms as i32) as u32;
-    let hide_delay_ms = read_int(state.hide_delay_edit, 0, 2000, cfg.hide_delay_ms as i32) as u32;
-    let anim_style = match combo_index(state.anim_style_combo) {
-        1 => AnimStyle::Slide,
-        2 => AnimStyle::Reveal,
-        _ => AnimStyle::Pop,
-    };
-    let anim_duration_ms = read_int(
-        state.anim_duration_edit,
-        0,
-        600,
-        cfg.anim_duration_ms as i32,
-    ) as u32;
-    let max_preload_sites =
-        read_int(state.max_preload_edit, 0, 64, cfg.max_preload_sites as i32) as usize;
-    let host_type = if combo_index(state.host_combo) == 1 {
-        HostType::Edge
     } else {
-        HostType::WebView2
+        cfg.theme
     };
-    let user_data_dir = get_text(state.user_data_dir_edit).trim().to_string();
+    let width = if page0_built {
+        state
+            .width_items
+            .get(combo_index(state.width_combo))
+            .copied()
+            .unwrap_or(cfg.width)
+    } else {
+        cfg.width
+    };
+    let height_pct = if page0_built {
+        read_int(state.height_edit, 30, 100, state.orig_height_pct)
+    } else {
+        state.orig_height_pct
+    };
+    let pos_x = if page0_built {
+        state
+            .pos_items
+            .get(combo_index(state.pos_combo))
+            .copied()
+            .unwrap_or(cfg.pos_x)
+    } else {
+        cfg.pos_x
+    };
+    let tab_bar_height_dip = if page0_built {
+        read_int(state.tabbar_edit, 0, 80, cfg.tab_bar_height_dip)
+    } else {
+        cfg.tab_bar_height_dip
+    };
+
+    let show_delay_ms = if page1_built {
+        read_int(state.show_delay_edit, 0, 2000, cfg.show_delay_ms as i32) as u32
+    } else {
+        cfg.show_delay_ms
+    };
+    let hide_delay_ms = if page1_built {
+        read_int(state.hide_delay_edit, 0, 2000, cfg.hide_delay_ms as i32) as u32
+    } else {
+        cfg.hide_delay_ms
+    };
+    let anim_style = if page1_built {
+        match combo_index(state.anim_style_combo) {
+            1 => AnimStyle::Slide,
+            2 => AnimStyle::Reveal,
+            _ => AnimStyle::Pop,
+        }
+    } else {
+        cfg.anim_style
+    };
+    let anim_duration_ms = if page1_built {
+        read_int(
+            state.anim_duration_edit,
+            0,
+            600,
+            cfg.anim_duration_ms as i32,
+        ) as u32
+    } else {
+        cfg.anim_duration_ms
+    };
+
+    let max_preload_sites = if page3_built {
+        read_int(state.max_preload_edit, 0, 64, cfg.max_preload_sites as i32) as usize
+    } else {
+        cfg.max_preload_sites
+    };
+    let host_type = if page3_built {
+        if combo_index(state.host_combo) == 1 {
+            HostType::Edge
+        } else {
+            HostType::WebView2
+        }
+    } else {
+        cfg.host_type
+    };
+    let user_data_dir = if page3_built {
+        get_text(state.user_data_dir_edit).trim().to_string()
+    } else {
+        cfg.user_data_dir.clone()
+    };
 
     SettingsDialogResult {
         theme,
@@ -2249,24 +2437,54 @@ unsafe fn collect_result(state: &SettingsState, cfg: &Config) -> SettingsDialogR
         anim_duration_ms,
         toggle_hotkey: state.hotkey_draft.clone(),
         screenshot_hotkey: state.screenshot_hotkey_draft.clone(),
-        screenshot_target_site: cfg
-            .sites
-            .get(combo_index(state.screenshot_target_combo))
-            .map(|s| s.name.clone())
-            .unwrap_or_default(),
+        screenshot_target_site: if page2_built {
+            cfg.sites
+                .get(combo_index(state.screenshot_target_combo))
+                .map(|s| s.name.clone())
+                .unwrap_or_default()
+        } else {
+            cfg.screenshot_target_site.clone()
+        },
         screenshot_prompts: state.screenshot_prompts_draft.clone(),
-        // 复选框按创建顺序存放在 controls 里不便于反查，这里直接读取对话框子窗口：
-        // 通过 ID 区分不方便，改为在 state 中保存的句柄读取。
-        pause_on_fullscreen: checkbox_checked(state.pause_cb),
-        keep_open_when_focused: checkbox_checked(state.keep_open_cb),
-        auto_focus_on_show: checkbox_checked(state.auto_focus_cb),
-        preload_default_site: checkbox_checked(state.preload_cb),
-        autostart: checkbox_checked(state.autostart_cb),
+        // 复选框按创建顺序存放在 controls 里不便反查，这里直接读取 state 中保存的句柄。
+        pause_on_fullscreen: if page2_built {
+            checkbox_checked(state.pause_cb)
+        } else {
+            cfg.pause_on_fullscreen
+        },
+        keep_open_when_focused: if page2_built {
+            checkbox_checked(state.keep_open_cb)
+        } else {
+            cfg.keep_open_when_focused
+        },
+        auto_focus_on_show: if page2_built {
+            checkbox_checked(state.auto_focus_cb)
+        } else {
+            cfg.auto_focus_on_show
+        },
+        preload_default_site: if page2_built {
+            checkbox_checked(state.preload_cb)
+        } else {
+            cfg.preload_default_site
+        },
+        autostart: if page2_built {
+            checkbox_checked(state.autostart_cb)
+        } else {
+            state.initial_autostart
+        },
         max_preload_sites,
         host_type,
-        portable: checkbox_checked(state.portable_cb),
+        portable: if page3_built {
+            checkbox_checked(state.portable_cb)
+        } else {
+            cfg.portable
+        },
         user_data_dir,
-        download_dir: get_text(state.download_dir_edit).trim().to_owned(),
+        download_dir: if page3_built {
+            get_text(state.download_dir_edit).trim().to_owned()
+        } else {
+            cfg.download_dir.clone()
+        },
     }
 }
 
@@ -3177,12 +3395,12 @@ unsafe extern "system" fn settings_dialog_proc(
             return 0;
         }
     }
-    let state = &mut *state_ptr;
-
     if msg == WM_APP_SETTINGS_PAGE {
-        switch_page(state, wparam);
+        switch_page(state_ptr, wparam);
         return 0;
     }
+
+    let state = &mut *state_ptr;
 
     match msg {
         WM_TIMER if wparam == TIMER_DAV_STATUS && state.page == DAV_PAGE => {
@@ -3375,7 +3593,7 @@ unsafe extern "system" fn settings_dialog_proc(
                     _ => false,
                 };
                 if same_hotkey {
-                    switch_page(state, 2);
+                    switch_page(state_ptr, 2);
                     set_error(state, "全局显隐热键与截图发送热键不能相同");
                     SetFocus(state.screenshot_hotkey_box);
                     return 0;
@@ -3383,7 +3601,7 @@ unsafe extern "system" fn settings_dialog_proc(
                 if let Some(hk) = &state.hotkey_draft {
                     if !(state.validate)(hk) {
                         // 先切回热键页再写错误，否则提示会被切页时的 set_error("") 清掉。
-                        switch_page(state, 2);
+                        switch_page(state_ptr, 2);
                         set_error(state, "该热键已被其他程序占用，请更换组合");
                         SetFocus(state.hotkey_box);
                         return 0;
@@ -3396,7 +3614,7 @@ unsafe extern "system" fn settings_dialog_proc(
                 if shot_changed {
                     if let Some(hk) = &state.screenshot_hotkey_draft {
                         if !(state.validate)(hk) {
-                            switch_page(state, 2);
+                            switch_page(state_ptr, 2);
                             set_error(state, "该热键已被其他程序占用，请更换组合");
                             SetFocus(state.screenshot_hotkey_box);
                             return 0;
@@ -3406,7 +3624,7 @@ unsafe extern "system" fn settings_dialog_proc(
                 if state.dav_dirty {
                     let (config, password) = dav_draft(state);
                     if let Err(message) = dav_sync::save(config, password) {
-                        switch_page(state, DAV_PAGE);
+                        switch_page(state_ptr, DAV_PAGE);
                         set_error(state, &message);
                         return 0;
                     }
