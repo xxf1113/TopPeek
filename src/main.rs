@@ -2502,6 +2502,7 @@ impl AppState {
             if let Some(idx) = valid_site_idx {
                 let site = &self.cfg.sites[idx];
                 AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
+                AppendMenuW(menu, MF_STRING, 5, to_wide("在默认浏览器打开").as_ptr());
                 AppendMenuW(
                     menu,
                     MF_STRING,
@@ -2567,7 +2568,13 @@ impl AppState {
         let anchor_x = pt.x - 40;
         let anchor_y = self.mon.top + self.geom.tab_bar_h + 8;
 
+        let mut opened_external = false;
         match cmd as usize {
+            5 => {
+                if let Some(idx) = valid_site_idx {
+                    opened_external = self.open_site_in_default_browser(idx);
+                }
+            }
             1 => {
                 if let Some(res) = dialog::show_site_dialog(
                     "新增网址",
@@ -2737,12 +2744,14 @@ impl AppState {
 
         self.modal_open = false;
         self.away_since = None;
-        if let Some(tb) = &self.tab_bar {
-            tb.bring_to_top();
+        if !opened_external {
+            if let Some(tb) = &self.tab_bar {
+                tb.bring_to_top();
+            }
         }
         self.sync_keyboard_hook();
         // 菜单关闭后把前台焦点交回面板，避免右键取消后快捷键/页面失焦。
-        if self.webview_mode() && matches!(self.panel_state, PanelState::Shown) {
+        if !opened_external && self.webview_mode() && matches!(self.panel_state, PanelState::Shown) {
             self.activate_web_panel(false);
         }
     }
@@ -3630,6 +3639,38 @@ impl AppState {
             | PanelState::Switching { .. }
             | PanelState::Hiding { .. } => {}
         }
+    }
+
+    fn open_site_in_default_browser(&self, idx: usize) -> bool {
+        let live = if self.webview_mode() {
+            self.host.as_ref().and_then(|h| h.site_current_url(idx))
+        } else {
+            None
+        };
+        let url = live
+            .or_else(|| self.cfg.sites.get(idx).map(|s| s.url.trim().to_string()))
+            .unwrap_or_default();
+        let bytes = url.as_bytes();
+        let is_http = (bytes.len() > 7 && bytes[..7].eq_ignore_ascii_case(b"http://"))
+            || (bytes.len() > 8 && bytes[..8].eq_ignore_ascii_case(b"https://"));
+        if !is_http {
+            crate::trace(&format!("顶栏右键: 跳过无效站点 URL #{idx}: {url}"));
+            return false;
+        }
+        unsafe {
+            ShellExecuteW(
+                null_mut(),
+                to_wide("open").as_ptr(),
+                to_wide(&url).as_ptr(),
+                null_mut(),
+                null_mut(),
+                SW_SHOWNORMAL,
+            );
+        }
+        crate::trace(&format!(
+            "顶栏右键: 在默认浏览器打开站点 #{idx} -> {url}"
+        ));
+        true
     }
 
     fn open_config_in_editor(&self) {

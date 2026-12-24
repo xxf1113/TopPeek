@@ -1563,6 +1563,30 @@ impl PanelHost {
         }
     }
 
+    /// 读取站点当前实时 URL；仅返回 http/https 页面，过滤 about:blank、edge:// 等。
+    pub fn site_current_url(&self, idx: usize) -> Option<String> {
+        let webview = {
+            let core = self.core.borrow();
+            core.sessions.get(idx).and_then(|s| s.webview.clone())
+        }?;
+        let mut raw = PWSTR::null();
+        let result = unsafe { webview.Source(&mut raw) };
+        if result.is_err() {
+            if !raw.is_null() {
+                unsafe {
+                    let _ = take_pwstr(raw);
+                }
+            }
+            return None;
+        }
+        let url = unsafe { take_pwstr(raw) };
+        let trimmed = url.trim();
+        let bytes = trimmed.as_bytes();
+        let is_http = (bytes.len() > 7 && bytes[..7].eq_ignore_ascii_case(b"http://"))
+            || (bytes.len() > 8 && bytes[..8].eq_ignore_ascii_case(b"https://"));
+        is_http.then(|| trimmed.to_string())
+    }
+
     /// 激活当前站点并把焦点交给页面（MoveFocus(PROGRAMMATIC) + 尽量聚焦可输入元素）。
     pub fn focus_active_input(&mut self) {
         let (controller, webview) = {
