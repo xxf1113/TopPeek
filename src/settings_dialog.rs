@@ -653,16 +653,16 @@ unsafe fn refresh_dav_status(label: HWND) {
 
 unsafe fn switch_page(state_ptr: *mut SettingsState, page: usize) {
     let page = page.min(NAV_TITLES.len() - 1);
+    let dlg = (*state_ptr).dlg;
+    let was_visible = !dlg.is_null() && IsWindowVisible(dlg) != 0;
+    if was_visible {
+        SendMessageW(dlg, WM_SETREDRAW, 0, 0);
+    }
     ensure_page_built(state_ptr, page);
 
     let state = &mut *state_ptr;
     if state.recording_target.is_some() {
         end_recording(state);
-    }
-    let dlg = state.dlg;
-    let was_visible = !dlg.is_null() && IsWindowVisible(dlg) != 0;
-    if was_visible {
-        SendMessageW(dlg, WM_SETREDRAW, 0, 0);
     }
     if state.page != page {
         set_error(state, "");
