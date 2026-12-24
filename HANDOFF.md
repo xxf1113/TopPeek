@@ -1,35 +1,36 @@
 # TopPeek 项目交接文档
 
-> 基线：`v1.3.6`（标签 `v1.3.6`），新增顶栏/托盘设置入口与全局热键录制弹窗（见 8.6）
+> 基线：`v1.5.5`（标签 `v1.5.5`），设置分页懒创建、切页无闪与原生打开动画版本
 >
-> 整理日期：2026-12-19
+> 整理日期：2026-12-24
 >
-> 适用范围：Windows 10/11 x64，纯 Rust + 原生 Win32 + GDI/GDI+ + DWM
-
-本文面向后续接手开发、修复和发布 TopPeek 的人员。它记录当前实现、关键不变量、已验证问题的根因以及操作方法。具体功能说明以 [README.md](README.md) 为准，版本变化以 [CHANGELOG.md](CHANGELOG.md) 为准。
+> 适用范围：Windows 10/11 x64，纯 Rust + 原生 Win32 + WebView2/Edge + GDI/GDI+ + DWM
 
 ## 1. 项目定位与当前基线
 
-TopPeek 是一个贴靠屏幕顶部的 Edge 站点面板。鼠标移入顶部热区后，程序把托管的 Edge `--app` 窗口以动画方式带到屏幕中央；鼠标移出、前台切换到其他应用或进入全屏时，面板会自动收回。项目保留 Edge 登录态，同时用独立窗口提供站点切换、刷新、固定、调宽、拖放和主题等功能。
+TopPeek 是一个贴靠屏幕顶部的网页面板。鼠标移入顶部热区后，程序把托管的 WebView2 面板（或回退模式下的 Edge `--app` 窗口）以动画方式带到屏幕中央；鼠标移出、前台切换到其他应用或进入全屏时，面板会自动收回。WebView2 是默认宿主，使用独立数据目录；需要旧版行为时可在设置中切到 Edge 回退模式并重启。
 
-当前最新发布为 `v1.3.6`：新增顶栏齿轮设置按钮与托盘「设置...」入口，可录制、检测冲突并即时生效全局显隐热键（见 8.6）。`v1.3.5` 则在 `v1.3.4` 基础上把应用图标改为用户提供的黑白线稿风（白底圆角方块、墨色顶条与面板卡片、浅灰投影），并让托盘图标直接复用 EXE 内嵌图标资源。`v1.3.4` 则在 `v1.3.3` 基础上把可执行文件更名为 `TopPeek.exe`、内嵌图标与版本信息，并把仓库内 `config.ini` 调优为个人常用布局（高度 `76%`、宽度 `56%`、居中、热区 `22–78%`、七个站点、`ToggleHotkey` 留空）。最后一处只改仓库里跟踪的本地配置示例，`src/config.rs` 内嵌的新用户默认值仍是 `72% / 55% / Ctrl+Alt+Space / Muse、ChatGPT、Gemini`。各版本的 CI 资产大小与校验值以对应发布页的 `SHA256SUMS.txt` 为准。
-
-上一公开基线（更名前）为 `v1.3.3`：
+当前最新发布为 `v1.5.5`（2026-12-24）：
 
 - 仓库：<https://github.com/xxf1113/TopPeek>
-- 发布页：<https://github.com/xxf1113/TopPeek/releases/tag/v1.3.3>
-- 标签提交：`380585e51531c491218809ceaa430c46667b7d87`
-- 当前自动化测试：`31 passed`
-- CI 生成的 `TopHoverPanel.exe`：603,136 字节
-- EXE SHA-256：`b7926c67a090ac66de2262b93d2fa860c00a9aca3e1bda2b38e314b841405f54`
-- CI 生成的 `TopPeek-v1.3.3-windows-x64.zip`：296,930 字节
-- ZIP SHA-256：`0828a7b1ad8cfb0e97d1698b4fabb23c28c7ff93bedca5d3856a828346a6e6f8`
+- 发布页：<https://github.com/xxf1113/TopPeek/releases/tag/v1.5.5>
+- 标签提交：`c53b7b2eee7306ae83d98a3e3a92b787452efc81`
+- 附注标签对象：`fb6d21211953eea8fd0fd3f30d5f2ea0d70ebeb0`
+- 自动化测试：`53 passed`
+- GitHub Actions Release 运行：`51503268594`（成功）
+- CI 生成的 `TopPeek.exe`：1,195,520 字节
+- EXE SHA-256：`d7bed4c26b124c4ea5c0a129e810853ee6269a5f79f2153d159cbd26623b0a56`
+- CI 生成的 `TopPeek-v1.5.5-windows-x64.zip`：623,745 字节
+- ZIP SHA-256：`5ca1fc34b777369829e2d63134f865df7672215c0de6bd9a4d3e7121e05b392a`
+- `SHA256SUMS.txt` SHA-256：`e6b667264ea983bbe104948807d8feb380c03754b63a20db80f6d6b49353f6e3`
 
-Release ZIP 内含 `TopHoverPanel.exe` 和 `README.md`。GitHub Release 另附 `SHA256SUMS.txt`。
+Release ZIP 内含 `TopPeek.exe` 和 `README.md`。GitHub Release 另附 `SHA256SUMS.txt`。本机部署目录为 `D:\APP\TopHoverPanel`，旧 EXE 备份在 `D:\APP\TopHoverPanel-backup`。
 
-> 命名说明：以上是更名前已发布的 `v1.3.3` 资产。自 `v1.3.4` 起可执行文件已更名为 `TopPeek.exe`（见 9.3），后续 CI 产出的文件名以 `TopPeek.exe` 为准，体积、哈希也因图标和版本信息资源而增加。
+`v1.5.5` 主要变化：设置窗口改为分页懒创建，首次打开只创建当前页；切页前暂停重绘并统一刷新，修复旧页控件重叠；移除设置窗口的 DWM cloak/过渡禁用，恢复 Windows 11 原生弹窗缩放淡入；顶栏标签右键新增「在默认浏览器打开当前页」。更早的 `v1.5.0` 至 `v1.5.4` 引入了两阶段截图交互、快捷提示词、马赛克标注、Favicon 缓存、WebView2 后台标签挂起与展开唤醒等能力。
 
-工程依赖只有 `windows-sys = "0.59"` 与 `windows = "0.58"`。Release 使用 `opt-level = "z"`、LTO、单代码生成单元、`panic = "abort"` 和符号剥离，CI 通过静态 CRT 编译出单文件 EXE，体积控制目标是小于 1 MB。
+历史命名说明：`v1.3.4` 起可执行文件由 `TopHoverPanel.exe` 更名为 `TopPeek.exe`，内部窗口类和单实例互斥量仍保留旧名以兼容旧实例。后续 CI 资产文件名以 `TopPeek.exe` 为准，体积和哈希也因图标与版本信息资源而变化。
+
+工程依赖为 `windows-sys = "0.59"`、`windows = "0.58"`、`roxmltree = "0.20"`、`webview2-com = "0.33"` 和 `zip = "9.10"`。Release 使用 `opt-level = "z"`、LTO、单代码生成单元、`panic = "abort"` 和符号剥离，CI 通过静态 CRT 编译出单文件 EXE，当前体积约 1.2 MB。
 
 ### 交接时先看什么
 
@@ -59,6 +60,8 @@ C:\Users\Administrator\Documents\Codex\2026-12-08\files-pasted-by-the-user-toppe
 | `Cargo.toml`、`Cargo.lock` | 包版本与锁定依赖；发布时两处版本需要同步 |
 | `.github/workflows/release.yml` | 标签构建、校验和与 GitHub Release 发布 |
 | `README.md`、`README.en.md` | 中文和英文用户文档 |
+| `D:\APP\TopHoverPanel` | 本机运行目录，放置发布 EXE、`config.ini`、`favicons` 与 `scripts` |
+| `D:\APP\TopHoverPanel-backup` | 覆盖部署前的旧 EXE 备份目录 |
 
 `config.ini` 是高风险工作区文件。开发者本机的站点和窗口尺寸经常与仓库默认值不同。提交前按明确路径暂存文件，避免使用会把个人配置一并加入的笼统暂存命令。`TopPeek.exe`、ZIP 和校验文件属于发布产物，不提交到源码仓库。
 
@@ -74,29 +77,38 @@ C:\Users\Administrator\Documents\Codex\2026-12-08\files-pasted-by-the-user-toppe
 | `src/tab_switcher.rs` | 长按 Tab 的三列站点切换器、自适应布局、方向键与鼠标选择、双缓冲、品牌图标匹配 | 布局、按键状态和销毁清理容易出回归 |
 | `src/hotzone_editor.rs` | 顶部触发区可视化编辑器、拖拽和划选、高度微调、预设 | 编辑器的几何值最终写入 `HotZone*` 配置 |
 | `src/animator.rs` | 屏幕快照、动画代理窗口、Pop/Slide/Reveal、真实窗口唤醒和快速反向动画 | 处理 GDI 资源、全透明层、唤醒阈值和窗口交接 |
-| `src/edge.rs` | Edge 探测、启动、窗口捕获、圆角边框、尺寸、Z 序、VSync、刷新和关闭 | Edge 启动参数、进程与窗口映射、窗口样式集中在这里 |
+| `src/edge.rs` | Edge 回退模式的探测、启动、窗口捕获、圆角边框、尺寸、Z 序、VSync、刷新和关闭 | Edge 启动参数、进程与窗口映射、窗口样式集中在这里 |
+| `src/webview_host.rs` | 默认 WebView2 宿主：`PanelHost`、每站点 `SiteSession`、共享环境、主题/UA、下载目录、内存水位、挂起与唤醒、弹窗与脚本注入 | 会话生命周期、COM 回调、`set_visible` 与内存水位最容易互相影响 |
 | `src/dialog.rs` | 原生站点新增和编辑弹窗、主题适配、键盘导航 | 弹窗属于模态输入阶段，会暂停自动聚焦和自动收起 |
-| `src/settings_dialog.rs` | 原生设置弹窗、自绘热键录制框、冲突探测回调、恢复默认/清除 | 录制态要直接路由键盘消息并吞掉 `WM_SYSCHAR`，否则 Alt 组合会被对话框管理器吃掉 |
+| `src/settings_dialog.rs` | 原生五页设置弹窗、分页懒创建、自绘热键录制框、冲突探测回调、恢复默认/清除 | 录制态要直接路由键盘消息并吞掉 `WM_SYSCHAR`；懒创建页未构建时保存必须沿用原配置 |
 | `src/tray.rs` | 自绘托盘图标、系统托盘菜单、宽度和位置菜单 | 菜单命令应回到控制器统一处理 |
+| `src/screenshot.rs` | 两阶段截图覆盖层、选区拖动/缩放、红框/箭头/马赛克标注、快捷提示词工具条、PNG 与 DIB 输出 | 全屏遮罩、选区坐标、撤销栈和剪贴板/网页注入路径必须分别验收 |
+| `src/dav_client.rs` | WebDAV 目录访问、坚果云/篡改猴备份 ZIP 解析、脚本正文下载、系统代理与安全重定向 | 网络访问、目录歧义、脚本大小限制和失败重试 |
+| `src/dav_sync.rs` | WebDAV 凭据保存、同步间隔与状态、待确认/已同步管理、后台 `tick` | Windows 凭据管理器只保存应用密码，不写入 INI |
+| `src/userscript.rs` | `.user.js` 元数据解析、脚本作用域与执行时机、`GM_*`/`GM.*` 兼容层、`@require` 缓存 | 仅 WebView2 模式生效；脚本执行在网页上下文，不能暴露本机凭据 |
+| `src/updater.rs` | 通过 GitHub Release API 异步检查更新并打开下载页 | 不自动下载或替换正在运行的 EXE |
 | `src/monitor.rs` | 主显示器信息、DIP 换算、工作区、触发区和面板几何、全屏判断、缓动 | 坐标错误通常先核对这里，区分物理像素和 DIP |
 | `src/focus.rs` | 强制把窗口带到前台并验证结果、UI Automation 异步聚焦网页输入框 | 必须检查 `GetForegroundWindow()` 的实际结果，不能只看 API 返回 |
 
-`main.rs` 是当前最集中的维护风险点。后续如有必要，可以沿“输入钩子”“站点与 Edge 生命周期”“面板状态机”拆分，但应把重构和功能修复分开提交，并用实机行为验证边界。
+`main.rs` 是当前最集中的维护风险点。后续如有必要，可以沿“输入钩子”“页面宿主与会话生命周期”“面板状态机”拆分，但应把重构和功能修复分开提交，并用实机行为验证边界。
 
 ## 4. 运行架构与窗口职责
 
-程序围绕一个隐藏的 Controller 窗口协调多个可见窗口。
+程序围绕一个隐藏的 Controller 窗口协调面板、顶栏和辅助窗口。默认宿主是 `webview_host::PanelHost`；`HostType=edge` 时回退到旧的 Edge `--app` 窗口模式。
 
 | 窗口 | 生命周期与样式 | 职责 |
 |---|---|---|
-| `TopHoverPanelController` | 隐藏消息窗口，随程序运行 | 持有 `AppState`，接收定时器、托盘、热键、顶栏、切换器和钩子转发的消息 |
-| `TabBar` | 顶层、`WS_EX_NOACTIVATE`、双缓冲 | 显示站点胶囊和工具按钮，接收点击、拖动、边缘调宽和重排 |
+| `TopHoverPanelController` | 隐藏消息窗口，随程序运行 | 持有 `AppState`，接收定时器、托盘、热键、顶栏、切换器、截图和钩子转发的消息 |
+| `PanelHost`（`TopPeekWebPanel`） | 顶层、`WS_EX_TOOLWINDOW \| WS_EX_LAYERED`、`WS_POPUP \| WS_CLIPCHILDREN`、DWM 圆角与边框 | WebView2 模式下承载每站点 `ICoreWebView2Controller`，负责显示/隐藏、尺寸、主题、下载和内存水位 |
+| `TabBar` | WebView2 模式下是 `PanelHost` 的 `WS_CHILD`；Edge 回退模式为独立顶层窗口 | 显示站点胶囊和工具按钮，接收点击、拖动、边缘调宽和重排 |
 | `TabSwitcher` | 顶层、`WS_EX_TOOLWINDOW`、`WS_EX_NOACTIVATE`、DWM 圆角 | 长按 Tab 时显示站点网格，不抢走当前键盘焦点 |
-| `AnimProxy` | 顶层、不可交互的分层快照窗口 | 动画期间遮住尚未准备好的真实页面，进度越过唤醒阈值后交接 |
-| 托管的 Edge 页面 | 独立 Edge `--app` 窗口，按站点保存 HWND | 承载网页并复用用户 Edge 登录态 |
+| `AnimProxy` | 顶层、不可交互的分层快照窗口 | 展开动画期间遮住尚未准备好的真实页面，进度越过唤醒阈值后交接 |
+| WebView2 站点会话 / Edge 回退页面 | 每站点一个 controller；Edge 回退模式为独立 `--app` 窗口 | 承载网页，保存导航 URL、挂起状态和最近活跃时间 |
 | 托盘、热键及按需事件钩子 | 随程序运行，钩子按状态装卸 | 提供外部入口和全局按键拦截 |
 
-顶栏和应用页面是两个独立 HWND。顶栏空白区域不能简单设为 `HTCAPTION`，否则 Windows 只会移动顶栏，页面不会跟随。拖动由控制器统一维护 `ActiveDrag`，主动同时移动顶栏和页面。
+顶栏和网页区域是两个层次。WebView2 模式下顶栏是面板宿主窗口的子窗口，页面控制器在客户区内按 bounds 布置；Edge 回退模式下顶栏和页面是两个独立 HWND，拖动由控制器统一维护 `ActiveDrag`，不能把顶栏空白区简单设为 `HTCAPTION`，否则 Windows 只会移动顶栏，页面不会跟随。
+
+WebView2 的站点切换不是销毁重建：`PanelHost::set_visible` 先显示目标会话，再隐藏旧会话；活动站点切回 `NORMAL` 内存水位，后台站点降为 `LOW`，空闲后台会话可 `TrySuspend`，再次显示时按需唤醒。切换期间的旧画面遮罩和 32/95/38 ms 时序见 8.2。
 
 ## 5. 面板状态与运行数据
 
@@ -124,10 +136,10 @@ C:\Users\Administrator\Documents\Codex\2026-12-08\files-pasted-by-the-user-toppe
 - 鼠标停留：`hot_since`、`away_since`、`hot_rearm_required`。
 - 焦点：`edge_focused_since`、`focus_lost_since`、`focus_acquired_since_show`。
 - 输入与模态状态：`tab_bar`、`tab_switcher`、`modal_open`、标签重排状态。
-- 窗口与托盘：`anim_proxy`、`tray`。
+- 窗口与宿主：`anim_proxy`、`tray`、`host`（`PanelHost` 或 Edge 回退）以及每站点会话状态。
 - 站点创建和外部改动：`spawning`、`external_resize_dirty`。
 
-这些字段之间存在时序约束。例如，只有本次展示已经连续稳定取得 Edge 焦点，失焦才会触发隐藏；触发焦点失焦隐藏后，鼠标还留在热区时不能立即再次打开。
+这些字段之间存在时序约束。例如，只有本次展示已经连续稳定取得页面焦点，失焦才会触发隐藏；触发焦点失焦隐藏后，鼠标还留在热区时不能立即再次打开。
 
 ## 6. 定时器、消息与状态同步
 
@@ -136,11 +148,15 @@ C:\Users\Administrator\Documents\Codex\2026-12-08\files-pasted-by-the-user-toppe
 | 常量 | 当前值 | 用途 |
 |---|---:|---|
 | `POLL_INTERVAL_MS` | 50 ms | 控制器轮询鼠标、焦点、全屏和几何变化 |
-| `TAB_HOLD_DELAY_MS` | 180 ms | 区分短按和长按 Tab |
-| `FOCUS_STABLE_MS` | 300 ms | 判定 Edge 已稳定取得前台 |
+| `TAB_HOLD_DELAY_MS` | 120 ms | 区分短按和长按 Tab |
+| `FOCUS_STABLE_MS` | 300 ms | 判定真实页面已稳定取得前台 |
+| `WEBVIEW_SWITCH_HOLD_MS` | 32 ms | WebView2 切换时保留旧画面遮罩的时长 |
+| `WEBVIEW_SWITCH_FADE_MS` | 95 ms | WebView2 切换遮罩的缓出淡入时长 |
+| `WEBVIEW_SWITCH_NO_ANIM_HOLD_MS` | 38 ms | 关闭动画时的最短隐藏保持时长 |
 | `TIMER_POLL` | 1 | 周期轮询定时器 |
 | `TIMER_PRELOAD` | 3 | 延迟预加载 |
 | `TIMER_TAB_HOLD` | 4 | 长按 Tab 超时 |
+| `TIMER_DAV` | 5 | WebDAV 自动检查定时器 |
 
 ### 6.2 钩子转发的消息
 
@@ -171,6 +187,8 @@ Hook 回调运行在输入链路的短临界区。它应只做必要的按键判
 - `WM_TAB_CONTEXT_MENU`
 - `WM_TAB_OPEN_SETTINGS`（`WM_APP + 26`），打开设置弹窗
 
+顶栏标签右键菜单还包含「在默认浏览器打开」，由 `open_site_in_default_browser` 使用系统默认浏览器打开当前站点 URL；该动作不改变面板状态。
+
 所有可见窗口共享的状态变化都应回到 Controller 执行，避免顶栏、切换器、动画代理和 `AppState` 各自推断状态。
 
 ## 7. 主要交互状态流
@@ -178,15 +196,15 @@ Hook 回调运行在输入链路的短临界区。它应只做必要的按键判
 ### 7.1 弹出面板
 
 1. 轮询判断顶部热区条件、鼠标停留时长和重新触发许可。
-2. 装入目标站点配置和已有 Edge 页面，按需创建或恢复页面。
+2. 装入目标站点配置和已有页面，按需创建或恢复 WebView2/Edge 会话。
 3. 获取屏幕或站点快照，创建或复用动画代理。
 4. 初始化 `PanelState::Showing` 和当前几何。
-5. 开始弹出动画，同时尝试把真实 Edge 窗口带到前台并聚焦网页。
+5. 开始弹出动画，同时尝试把真实页面窗口带到前台并聚焦网页。
 6. 聚焦 API 成功后还要用 `GetForegroundWindow()` 验证。
-7. 若展开动作未能稳定聚焦 Edge，则保留真实页面的 TopMost 兜底，确保页面可见。
+7. 若展开动作未能稳定聚焦真实页面，则保留页面窗口的 TopMost 兜底，确保页面可见。
 8. 动画越过唤醒阈值后显示真实页面，撤下代理并更新顶栏位置。
 
-频繁弹出失败的问题通常同时涉及三层：真实窗口是否被显示、焦点是否真的到达目标 HWND、代理在何时退出。排查时应分别观察 `PanelState`、真实窗口可见性和系统前台窗口，不能仅凭截图判断页面已获得焦点。
+频繁弹出失败的问题通常同时涉及三层：真实页面是否被显示、焦点是否真的到达目标 HWND、代理在何时退出。排查时应分别观察 `PanelState`、WebView2 controller/Edge 窗口可见性和系统前台窗口，不能仅凭截图判断页面已获得焦点。
 
 ### 7.2 自动收起
 
@@ -227,9 +245,9 @@ Hook 回调运行在输入链路的短临界区。它应只做必要的按键判
 
 1. 展示开始时调用 `focus::force_foreground_window(hwnd)`。
 2. 函数以 `GetForegroundWindow() == hwnd` 确认是否真正成功。
-3. 初次聚焦失败时，对真实 Edge 页面启用 TopMost，先保证内容稳定可见。
+3. 初次聚焦失败时，对真实页面窗口启用 TopMost，先保证内容稳定可见。
 4. 前台事件只记录 `edge_focused_since`，不会立刻取消页面的 TopMost。
-5. Edge 连续保持前台至少 `FOCUS_STABLE_MS`，即 300 ms 后，才设置 `focus_acquired_since_show=true` 并撤销 TopMost。
+5. 页面窗口连续保持前台至少 `FOCUS_STABLE_MS`，即 300 ms 后，才设置 `focus_acquired_since_show=true` 并撤销 TopMost。
 6. 只有本次展示已经确认稳定获得焦点，后续失焦才允许自动收起。
 7. 因失焦开始收起时设置 `hot_rearm_required=true`。鼠标仍留在热区期间禁止再次打开，离开热区后才恢复触发资格。
 
@@ -247,8 +265,8 @@ Tab 功能依赖键盘低级钩子和控制器定时器配合。钩子明确忽�
 
 处理流程如下：
 
-1. 首次 `WM_KEYDOWN` 通过 `TAB_IS_HELD.swap(true)` 去重，吞掉按键并忽略系统连发，启动 180 ms 的 `TIMER_TAB_HOLD`。
-2. 180 ms 内收到 `WM_KEYUP`，取消定时器，执行原来的 `cycle_site(forward)` 单步切站。
+1. 首次 `WM_KEYDOWN` 通过 `TAB_IS_HELD.swap(true)` 去重，吞掉按键并忽略系统连发，启动 120 ms 的 `TIMER_TAB_HOLD`。
+2. 120 ms 内收到 `WM_KEYUP`，取消定时器，执行原来的 `cycle_site(forward)` 单步切站。
 3. 超时仍未释放，显示 `TabSwitcher`。初始高亮是下一站，按住 Shift 时取上一站。
 4. 松开 Tab 时确认当前高亮。
 5. 方向键移动高亮；数字 `1` 至 `9` 直接选择；Enter 确认；Esc 只取消选择，面板保持展开。
@@ -275,6 +293,8 @@ Tab 功能依赖键盘低级钩子和控制器定时器配合。钩子明确忽�
 动画交接顺序是：代理遮住冷页面；动画进度越过阈值；唤醒真实 Edge 窗口；代理退出；顶栏与页面最终几何对齐。快速反向操作会从代理当前进度继续，不能无条件重新从 0 开始。
 
 没有有效快照时，冷启动路径要让真实窗口至少部分露出屏幕，避免 Chromium 把完全遮挡的窗口视为无需绘制。修改动画时，应分别检查已有页面、首次创建页面、快速反向和暗色桌面四类场景。
+
+WebView2 模式的站点切换使用独立遮罩：先把目标会话显示出来，再用旧页面区域快照覆盖网页区，保持 `32 ms` 后以 `95 ms` 缓出淡入；关闭动画时使用 `38 ms` 的最短保持。遮罩只覆盖网页区，不覆盖顶栏，尺寸变化或收起时立即清理。后台会话超过空闲阈值且未播放音频时调用 `TrySuspend`，再次显示时由 `wake_active_if_suspended` 唤醒，避免展开白屏。
 
 ### 8.3 拖动、调宽、调高与重排
 
@@ -307,13 +327,21 @@ Tab 功能依赖键盘低级钩子和控制器定时器配合。钩子明确忽�
 
 ### 8.6 设置窗口与热键录制
 
-`v1.3.6` 起顶栏右侧新增 28×28 DIP 齿轮按钮（`HitTarget::Settings`，位于刷新左侧，消息 `WM_TAB_OPEN_SETTINGS`），托盘菜单也有同名入口，两者都调用 `AppState::open_settings_dialog()`。
+设置窗口是独立原生模态窗（`src/settings_dialog.rs`），复用 DWM 圆角、双主题、DPI 缩放与独立消息循环。当前有五个页签：外观与布局、触发与动画、快捷键与行为、高级、脚本同步。
 
-- 弹窗是独立原生模态窗（`src/settings_dialog.rs`），复用站点弹窗的 DWM 圆角、双主题、DPI 缩放与独立消息循环；打开前关闭切换器、卸载键盘钩子并置 `modal_open`，避免录制期间面板自动收起或 Tab/Esc 被低级钩子截走。
-- 录制框是自绘子窗口 `TopHoverPanelHotkeyBox`，不是只读 EDIT。点击进入录制态后，模态消息循环把 `WM_KEYDOWN` / `WM_SYSKEYDOWN` / `WM_SYSCHAR` 等直接投递给录制框；否则 `IsDialogMessageW` 会把 Alt 组合当作菜单输入吞掉。`WM_SYSCHAR` 必须返回 0，否则 Alt+Space 一类组合会发出系统提示音。
+打开前会关闭切换器、卸载键盘钩子并置 `modal_open`，避免录制期间面板自动收起或 Tab/Esc 被低级钩子截走。打开时把主程序已经查询到的 `initial_autostart` 传入设置窗口，避免在弹窗内重复查询注册表。
+
+分页懒创建（`v1.5.5`）：
+
+- `SettingsState::page_built: [bool; 5]` 记录各页是否已创建；`PageLayout` 缓存 `content_x/content_w/label_w/field_x/field_w/label_h/ctrl_h/btn_h/y0/row_h/edit_w/unit_gap`。
+- `ensure_page_built(state_ptr, page)` 在页号有效且未创建时按 `cfg_snapshot` 创建控件，并登记到 `controls` / `edits` / `buttons`；首次打开只创建导航、标题、底部操作栏和第 0 页。
+- `switch_page` 先 `WM_SETREDRAW(0)`，再 `ensure_page_built`，按 `GWL_STYLE & WS_VISIBLE` 判断子控件自身显隐并切换，最后 `WM_SETREDRAW(1)` 和一次 `RedrawWindow(... RDW_ALLCHILDREN | RDW_UPDATENOW)`。不能在内层用 `IsWindowVisible(ctrl)` 判断，因为父窗口暂停重绘时它会误判，导致旧页控件残留。
+- `collect_result` 对未创建的分页直接沿用 `cfg` 原值：触发延迟/收起延迟/动画风格与时长、截图目标站点、行为复选框、开机自启动、预加载上限、宿主、便携模式、数据目录和下载目录。只有 `dav_dirty` 为真时才读取第 4 页的 `dav_draft`。
+- 不要重新加回 `DWMWA_CLOAK` 或 `DWMWA_TRANSITIONS_FORCEDISABLED`；当前按 `ShowWindow` → `UpdateWindow` → `force_foreground_window` → `SetFocus` 的顺序显示，保留 Windows 11 原生弹窗缩放淡入动画。`WS_CLIPCHILDREN` 和 `apply_font` 的 `lParam = 0` 可以保留。
+- 自绘热键录制框 `TopHoverPanelHotkeyBox` 不是只读 EDIT。点击进入录制态后，模态消息循环把 `WM_KEYDOWN` / `WM_SYSKEYDOWN` / `WM_SYSCHAR` 等直接投递给录制框；否则 `IsDialogMessageW` 会把 Alt 组合当作菜单输入吞掉。`WM_SYSCHAR` 必须返回 0，否则 Alt+Space 一类组合会发出系统提示音。
 - 键名映射用 `config::hotkey_from_vk`（与 `parse_hotkey` 互逆），合法性用 `is_valid_global_hotkey`：拒绝纯修饰键、裸字母/数字/Space、Alt+F4、Ctrl+Alt+Del、Win+L，允许带 Ctrl/Alt/Win 的组合和单独 F1–F12。
-- 打开前先 `UnregisterHotKey`，保存时用闭包 `RegisterHotKey` 试注册再立即注销来探测冲突；被占用时保留弹窗并红字提示，成功或清空后以保注释方式写回 `ToggleHotkey`（空串表示禁用）并重新注册。
-- 热键工具函数有单元测试覆盖往返解析与保留组合。合成键盘注入（`keybd_event`）的消息顺序不可靠，Alt 组合与冲突提示仍需真实键盘/真实占用场景验收。
+- 打开前先 `UnregisterHotKey`，保存时用闭包 `RegisterHotKey` 试注册再立即注销来探测冲突；被占用时保留弹窗并红字提示，成功或清空后以保注释方式写回 `ToggleHotkey`（空串表示禁用）并重新注册。全局显隐热键与截图发送热键不能相同。
+- 热键工具函数有单元测试覆盖往返解析与保留组合。合成键盘注入（`keybd_event`）的消息顺序不可靠，Alt 组合、冲突提示和原生弹窗动画仍需真实键盘/实机验收。
 
 ## 9. 配置、站点与图标
 
@@ -324,9 +352,10 @@ Tab 功能依赖键盘低级钩子和控制器定时器配合。钩子明确忽�
 | `Height` | `72%` | 面板高度 |
 | `Width` | `55%` | 面板宽度 |
 | `PosX` | `Center` | 水平居中 |
-| `TitleBarCropDip` | `36` | 裁掉 Edge 标题栏的 DIP 高度 |
+| `TitleBarCropDip` | `36` | Edge 回退模式裁掉标题栏的 DIP 高度 |
 | `TabBarHeightDip` | `40` | 顶栏高度 |
 | `Theme` | `light` | 支持 `light` 与 `dark` |
+| `OpacityPct` | `100` | 面板不透明度，范围 30–100 |
 | `HotZonePx` | `2` | 主屏顶部触发厚度 |
 | `HotZoneStartPct` | `75` | 热区水平起点 |
 | `HotZoneEndPct` | `100` | 热区水平终点 |
@@ -336,14 +365,22 @@ Tab 功能依赖键盘低级钩子和控制器定时器配合。钩子明确忽�
 | `AnimStyle` | `Pop` | 支持 `Pop`、`Slide`、`Reveal` |
 | `BottomTolerancePx` | `8` | 底部位置容差 |
 | `PauseOnFullscreen` | `1` | 进入全屏时暂停并隐藏 |
-| `ToggleHotkey` | `Ctrl+Alt+Space` | 手动切换快捷键 |
-| `KeepOpenWhenFocused` | `0` | Edge 聚焦时是否覆盖普通移出隐藏规则 |
+| `ToggleHotkey` | `Ctrl+Alt+Space` | 全局显隐热键 |
+| `ScreenshotHotkey` | `Ctrl+Alt+A` | 截图发送热键，空串表示禁用 |
+| `ScreenshotTargetSite` | 空 | 截图目标站点，空表示第一个站点 |
+| `KeepOpenWhenFocused` | `0` | 面板获得焦点时是否阻止自动收起 |
 | `PreloadDefaultSite` | `1` | 启动时预加载默认站点 |
-| `AutoFocusOnShow` | `1` | 展示后聚焦网页 |
-| `EdgePath` | 空 | 空值表示自动探测 |
-| `EdgeProfile` | 空 | 空值表示默认 profile |
+| `AutoFocusOnShow` | `1` | 展示或切站后聚焦网页输入框 |
+| `HostType` | `webview2` | `webview2`（默认）或 `edge`（旧版回退） |
+| `MaxPreloadSites` | `0` | WebView2 预加载上限，0 表示不限 |
+| `Portable` | `0` | WebView2 数据目录放到 EXE 同目录 |
+| `UserDataDir` | 空 | WebView2 用户数据目录覆盖值 |
+| `DownloadDir` | 空 | WebView2 下载目录覆盖值，空表示系统下载目录 |
+| `EdgePath` | 空 | Edge 回退模式可执行文件路径，空表示自动探测 |
+| `EdgeProfile` | 空 | Edge 回退模式 profile 目录名 |
 
 默认站点为 Muse、ChatGPT、Gemini。
+
 
 配置加载会迁移一组很旧的默认值：仅当用户仍使用旧组合 `HideDelayMs=300` 且 `AnimDurationMs=220` 时，迁移为当前的 `120/160`。自定义设置应保留。新增字段时沿用“缺省值可用、旧配置可读、未知项不主动破坏”的策略，不要每改一个默认值就覆盖用户现有设置。
 
@@ -397,24 +434,37 @@ Tab 功能依赖键盘低级钩子和控制器定时器配合。钩子明确忽�
 - 内部标识符不动：窗口类名 `TopHoverPanelController` / `TopHoverPanelTabBar` / `TopHoverPanelTabSwitcher` / `TopHoverPanelAnimProxy` / `TopHoverPanelProxy` / `TopHoverPanelSiteDialog` / `TopHoverPanelHotZoneEditor`，以及单实例互斥量 `Local\TopHoverPanel_SingleInstance_v1`。它们对用户不可见，且保留旧名可让新旧版本实例互相识别，避免同时运行两份控制器。若要彻底去掉旧名，需要同步修改所有 `RegisterClassExW`、`FindWindowW` 和互斥量创建点，并接受新旧版本可并行运行的后果。
 - `config.ini` 仍按 EXE 所在目录读取，改名不需要迁移配置；快捷方式需要重建或改指向 `TopPeek.exe`。
 
+### 9.4 WebView2 宿主、数据目录与后台会话
+
+- 默认 `HostType=webview2`，共享一个 WebView2 Environment；每个站点一个 `SiteSession`/`ICoreWebView2Controller`，按 URL 差量复用，避免重复标签页。
+- 默认用户数据目录为 `%LOCALAPPDATA%\TopPeek\WebView2Data`；`Portable=1` 时放到 EXE 同目录的 `WebView2Data`；`UserDataDir` 可使用绝对路径或相对 EXE 的路径。修改宿主或数据目录需要重启。
+- 脚本目录优先读 EXE 同级 `scripts`，再读 WebView2 数据目录旁的同名目录；同名脚本以 EXE 同级为准。Favicon 缓存写在 `config.ini` 同级的 `favicons`。下载目录由 `DownloadDir` 覆盖，空值使用系统下载目录。
+- 活动站点切回 `NORMAL` 内存水位，后台站点降为 `LOW`；后台会话空闲超过 180 秒、未播放音频且不在导航中时可 `TrySuspend`，截图目标站点跳过。再次显示前调用唤醒路径，挂起失败时回退 `Reload()`。
+- 修改会话逻辑时，分别验收首次创建、已有会话切换、后台挂起后展开、截图目标站点、关闭网页弹窗和程序退出六类路径。
+
 ## 10. Win32、GDI 与 DWM 不变量
 
 以下约束来自真实问题，修改相关代码时需要保留。
 
 1. **先确认焦点，再调整 TopMost。** 调用聚焦 API 不等于系统已经把前台切到目标窗口。前台事件只能记录时间戳，连续稳定后才撤掉兜底层级。
-2. **成功聚焦时可以回到普通层。** 正常稳定聚焦的 Edge 页面不应永远强制置顶；初次聚焦失败的可见性兜底必须保留。
+2. **成功聚焦时可以回到普通层。** 正常稳定聚焦的真实页面不应永远强制置顶；初次聚焦失败的可见性兜底必须保留。
 3. **失焦隐藏需要重新布防。** 焦点触发隐藏后，鼠标仍处于热区期间不能立刻重开。
 4. **调宽期间禁止自动隐藏。** 鼠标离开其原始热区并不代表用户已经结束窗口尺寸操作。
 5. **收放要同步所有可见层。** 页面、顶栏、切换器和代理中任何一个残留都会形成残影。
-6. **DWM 圆角按窗口分别设置。** Edge 页面使用圆角；顶栏使用 `DWMWCP_DONOTROUND`，否则两者接缝处会出现缺角。
+6. **DWM 圆角按窗口分别设置。** 页面面板使用圆角；顶栏使用 `DWMWCP_DONOTROUND`，否则两者接缝处会出现缺角。
 7. **同一 HDC 不混用 GDI+ 与 GDI 生命周期。** 先销毁 GDI+ `Graphics`，再调用 GDI 的 `DrawTextW`、`BitBlt` 等函数，避免绘制状态损坏。
 8. **双缓冲避免闪烁。** 自绘窗口拦截 `WM_ERASEBKGND` 返回 1，在内存 DC 完成绘制后一次呈现。
 9. **鼠标捕获坐标按有符号值处理。** `lparam` 的低 16 位和高 16 位要分别转换，不能直接做无符号移位。
 10. **不要用系统标题栏拖动替代联合移动。** `HTCAPTION` 只移动当前顶栏 HWND，页面会与顶栏脱节。
 11. **钩子按状态装卸。** 模态框、编辑器和退出阶段需要卸载或忽略接管，并复位全部原子标志。
-12. **Esc 只接管明确场景。** 无修饰键的单独 Esc 只在真正的 active Edge 主窗口处于前台，或鼠标在 TopBar 时处理，避免吞掉子对话框和输入法组合键。
+12. **Esc 只接管明确场景。** 无修饰键的单独 Esc 只在活动页面窗口处于前台，或鼠标在 TopBar 时处理，避免吞掉子对话框和输入法组合键。
 13. **颜色空间不能混用。** 对照主题色定义确认 ARGB 与 BGR 的排列。
 14. **Per-Monitor DPI 统一在几何层处理。** 窗口消息和鼠标坐标多为物理像素，样式的内边距、圆角和图标尺寸以 DIP 定义，进入绘制或 Win32 调用前再换算。
+15. **设置分页是懒创建的。** 未构建页没有可靠控件值，保存时必须沿用原 `Config`；不能把空句柄读成 0 或空串后覆盖用户配置。
+16. **暂停重绘时不要用 `IsWindowVisible` 判断子控件。** 父窗口 `WM_SETREDRAW(0)` 会让它返回假值，隐藏旧页会失效；应检查 `GetWindowLongPtrW(ctrl, GWL_STYLE) & WS_VISIBLE`。
+17. **设置窗口不要主动禁用 DWM 过渡。** `DWMWA_CLOAK` / `DWMWA_TRANSITIONS_FORCEDISABLED` 会破坏 Windows 11 原生打开动画；当前只保留 `WS_CLIPCHILDREN` 与一次完整绘制。
+18. **WebView2 先显示目标再隐藏旧会话。** 隐藏活动会话前要确保目标会话已可见；挂起会话先唤醒再设置 bounds，避免展开白屏。
+19. **后台内存水位按会话生命周期设置。** 活动站点 `NORMAL`、后台 `LOW`，挂起回调必须检查导航、音频和截图目标状态，不能无条件挂起。
 
 ## 11. 构建、检查和验收
 
@@ -423,8 +473,6 @@ Tab 功能依赖键盘低级钩子和控制器定时器配合。钩子明确忽�
 在仓库根目录执行：
 
 ```powershell
-cargo fmt --all -- --check
-cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```
 
@@ -432,10 +480,10 @@ cargo test --locked
 
 ```powershell
 $env:RUSTFLAGS = "-C target-feature=+crt-static"
-cargo build --release --offline --locked
+cargo build --release --locked
 ```
 
-产物位于 `target\release\TopPeek.exe`。发布前核对文件存在、大小小于 1 MB，并在干净配置下实际启动一次。
+产物位于 `target\release\TopPeek.exe`。发布前核对文件存在、大小约 1.2 MB，并在干净配置下实际启动一次。CI 目前只执行 `cargo test --locked`，没有把格式化和 Clippy 设成远程门禁；本地是否运行 `cargo fmt --check` / `cargo clippy` 由改动范围决定，不能把 CI 成功等同于所有静态检查已通过。
 
 ### 11.2 自动化测试边界
 
@@ -454,8 +502,8 @@ cargo build --release --offline --locked
 
 每次涉及核心窗口或输入逻辑的修改，至少检查：
 
-1. 从空配置启动，执行 `EdgePath` 自动探测；默认站点只创建各自的一个页面，不出现多个 Muse、Gemini、ChatGPT 或 DeepSeek 标签页。
-2. 短按 Tab 和 Shift+Tab 立即单步切站；180 ms 以内释放不会弹出切换器。
+1. 从空配置启动，确认默认 WebView2 引擎可用；切到 Edge 回退模式时确认 `EdgePath` 自动探测有效。默认站点只创建各自的一个页面，不出现多个 Muse、Gemini、ChatGPT 或 DeepSeek 标签页。
+2. 短按 Tab 和 Shift+Tab 立即单步切站；120 ms 以内释放不会弹出切换器。
 3. 长按 Tab 后弹出三列切换器；方向键、数字键、Enter、鼠标悬停和点击都按约定工作。
 4. 切换器内按 Esc 仅关闭切换器；面板继续展开，Tab 与后续普通输入不会卡住。
 5. 从 Edge、普通应用和 Obsidian 三类窗口触发，页面稳定出现且不会来回收放。
@@ -468,6 +516,9 @@ cargo build --release --offline --locked
 12. 在 100%、125%、150% 等 DPI 和主屏分辨率变化后重新触发，圆角、命中区和文本尺寸正确。
 13. `Pop`、`Slide`、`Reveal` 三种动画均能展示；中途快速移出再移入可以从当前进度反向衔接。
 14. 有快照和首次冷启动都没有明显闪烁、透明面板或只有顶栏的情况。
+15. 首次打开设置窗口没有明显卡顿；直接切换五个页签时只显示当前页控件，没有旧页控件重叠。
+16. 设置窗口打开保留 Windows 11 原生缩放淡入动画；保存未打开过的分页不会把原配置写成默认值。
+17. 顶栏标签右键「在默认浏览器打开」能打开当前站点，面板状态不被意外改变。
 
 ## 12. 发布流程
 
@@ -489,7 +540,7 @@ Release 工作流从 CHANGELOG 中读取与标签一致的 `## vX.Y.Z` 小节作
 
 建议顺序：
 
-1. 本地执行格式化、Clippy、测试和静态 Release 构建。
+1. 本地执行 `cargo test --locked` 和静态 Release 构建；按改动范围运行格式化和 Clippy。
 2. 用 `git diff` 和 `git status` 审查改动。
 3. 按明确文件路径暂存源码、配置模板、文档和版本文件，确认未包含个人 `config.ini` 变更与 EXE。
 4. 提交发布版本。
@@ -497,6 +548,7 @@ Release 工作流从 CHANGELOG 中读取与标签一致的 `## vX.Y.Z` 小节作
 6. 推送 `main` 和标签。
 7. 等待 GitHub Actions 完成，再用 `gh release view` 检查资产、更新说明和发布状态。
 8. 下载 CI 实际生成的 EXE、ZIP 和校验文件，核对 ZIP 内容与 SHA-256。
+9. 把官方 Release EXE 覆盖到 `D:\APP\TopHoverPanel`：先把旧 EXE 移到 `D:\APP\TopHoverPanel-backup`，保留 `config.ini` 不动；程序运行时不要强行结束进程，覆盖后提醒用户重启生效。
 
 `.github/workflows/release.yml` 在推送 `v*` 标签或手动触发时运行。它使用 `windows-latest`、Rust stable 和 `x86_64-pc-windows-msvc`，在静态 CRT 环境下构建，并生成：
 
@@ -506,11 +558,11 @@ Release 工作流从 CHANGELOG 中读取与标签一致的 `## vX.Y.Z` 小节作
 
 ZIP 内包含 EXE 和 README。已存在的同名 Release 会更新资产和说明；新标签会创建 Release。
 
-工作流内部目前只执行 `cargo test --locked`，没有把格式化和 Clippy 设成远程门禁。本地必须主动运行两项静态检查，不能把 CI 成功等同于所有质量检查已通过。
+工作流内部目前只执行 `cargo test --locked`，没有把格式化和 Clippy 设成远程门禁。CI 成功不等于所有质量检查已通过；涉及格式、Clippy 或实机行为时仍需本地补做。
 
 ## 13. 已验证问题的根因记录
 
-### 13.1 启动 Edge 时重复出现四个标签页
+### 13.1 启动 Edge 回退模式时重复出现四个标签页
 
 站点创建和预加载路径曾重复打开 Muse、Gemini、ChatGPT、DeepSeek。`v1.3.0` 之后已修复。相关回归重点在 Edge 启动参数、已有窗口识别、站点到 HWND 的映射以及预加载去重。修改站点恢复逻辑时，应以干净 profile 和已有运行实例两种情况分别验收。
 
@@ -528,7 +580,7 @@ ZIP 内包含 EXE 和 README。已存在的同名 Release 会更新资产和说�
 
 ### 13.5 Alt+Tab 后不收回或全屏顶部残留
 
-自动隐藏需要跟踪前台变化，并区分本次展示是否已经稳定获得 Edge 焦点。进入其他应用的全屏状态时还必须同步隐藏顶栏和代理。检查重点是 `WM_APP_FOREGROUND_CHANGED`、全屏轮询、`focus_acquired_since_show` 和各窗口隐藏调用是否都进入同一清理路径。
+自动隐藏需要跟踪前台变化，并区分本次展示是否已经稳定获得页面焦点。进入其他应用的全屏状态时还必须同步隐藏顶栏和代理。检查重点是 `WM_APP_FOREGROUND_CHANGED`、全屏轮询、`focus_acquired_since_show` 和各窗口隐藏调用是否都进入同一清理路径。
 
 ### 13.6 资源管理器中 EXE 显示通用图标
 
@@ -540,7 +592,7 @@ ZIP 内包含 EXE 和 README。已存在的同名 Release 会更新资产和说�
 
 - 热区只支持主显示器顶部，不支持副屏顶边和上下拼接。
 - 网页内部超出窗口矩形的自定义浮层会被裁剪；网页原生 `<select>` 不受这个窗口限制。
-- 托管 Edge 窗口与网页进程生命周期联动，用户关闭对应页面后 TopPeek 需要重新创建窗口。
+- WebView2 会话与页面进程生命周期联动；用户关闭对应页面或页面崩溃后，TopPeek 需要重新创建会话（Edge 回退模式同理）。
 - 图标表只有当前七种，其他站点使用首字符徽章。
 
 当前维护层技术债：
@@ -557,7 +609,7 @@ ZIP 内包含 EXE 和 README。已存在的同名 Release 会更新资产和说�
 第一次接手时，建议只做以下事项：
 
 1. 确认工作区有没有个人 `config.ini` 修改，保留它。
-2. 用当前 Release 或本地构建做一轮弹出、Alt+Tab、全屏、Obsidian、调宽和长按 Tab 验收。
+2. 用当前 Release 或本地构建做一轮 WebView2/Edge 回退、弹出、Alt+Tab、全屏、Obsidian、调宽和长按 Tab 验收。
 3. 针对要修的 bug 建立一条可重复的现象描述，记录触发应用、鼠标路径、面板状态和其他正在运行的全屏或置顶应用。
 4. 从 Controller 状态和消息入口定位问题，再分别追踪真实页面、顶栏、切换器和代理的同步。
 5. 保持修改范围集中在单一问题。动画、焦点和重构同时改动会使实机回归很难归因。
@@ -566,12 +618,14 @@ ZIP 内包含 EXE 和 README。已存在的同名 Release 会更新资产和说�
 
 交接时最需要避免的三个做法是：只根据窗口截图判断焦点状态、在拖动或动画中间状态提前清除顶层标记、以及把 CI 测试通过视为 Win32 实机行为已经验证。TopPeek 的多数问题发生在窗口协作和时序交界处，稳定的状态模型和实机复现记录比局部补丁更重要。
 
-## 16. 协作约定（每次任务后自动发布）
+## 16. 协作约定（提交、部署与发布）
 
-自 `v1.3.5` 起，本项目默认规则：每次任务完成（代码、资源、配置或文档改动）后自动提交并发布 Release，不需要用户再次提醒。流程：
+当前默认规则不是每次任务都发 Release，而是：
 
-1. 在交付仓库完成改动并通过 `cargo fmt --all -- --check`、`cargo clippy --all-targets --locked -- -D warnings`、`cargo test --locked`，涉及资源时回读 PE 图标与版本信息。
-2. 版本号按补丁位递增（`Cargo.toml` 与 `Cargo.lock` 同步），`CHANGELOG.md` 顶部新增 `## vX.Y.Z` 小节，更新本文基线与受影响的 README/发布说明。
-3. 按明确路径暂存并提交，创建附注标签 `vX.Y.Z`，推送 `main` 与标签。
-4. 等待 GitHub Actions 的 Release 工作流成功，核对 Release 资产大小、SHA-256 与 ZIP 内容；下载 CI 产出的 `TopPeek.exe` 部署到 `D:\APP\TopHoverPanel`（先备份旧 EXE 到 `legacy\`，再停止运行中的实例、替换并重启），并把该目录快进到发布提交。
-5. 纯只读问答或用户明确要求不发布的任务除外；发布失败时修复后重新触发，不留下半成品 Release。
+1. 完成代码、资源、配置或文档改动后，按明确文件路径暂存并提交；普通提交完成后自动 `git push origin main`。
+2. 每次构建或改完后，把 release EXE 覆盖到 `D:\APP\TopHoverPanel`。旧 EXE 移到 `D:\APP\TopHoverPanel-backup`，`config.ini` 保持原样；程序运行时用“移动旧 EXE + 复制新 EXE”的方式替换，不强行结束用户进程，并在交付说明中提醒重新启动才生效。
+3. 日常修复不要修改版本号、不要打标签、不要创建或发布 Release；只有用户明确说“发布 / 发版 / 发布 release”时才进入发布流程。
+4. 发布流程：同步 `Cargo.toml` 与 `Cargo.lock` 版本号，在 `CHANGELOG.md` 顶部新增精确的 `## vX.Y.Z`，更新本文件基线与受影响的 README；提交后创建附注标签 `vX.Y.Z`，推送 `main` 和标签。
+5. 等待 GitHub Actions 的 Release 工作流成功，用 `gh release view` 检查资产、说明和发布状态；下载 CI 资产核对 SHA-256 与 ZIP 内容，再把官方 EXE 部署到 `D:\APP\TopHoverPanel`。
+6. 发布失败时修复后重新触发，不留下半成品 Release；不要在普通提交中夹带版本号、标签或个人 `config.ini` 变更。
+7. 用户明确要求跳过测试时可以不运行自动化测试或人工 UI 测试，但仍要完成可执行的编译检查；任何情况下都不要在文档、提交或回复中泄露账号、密码、WebDAV 应用密码或 GitHub 凭据。
