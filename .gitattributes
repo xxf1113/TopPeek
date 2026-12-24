@@ -1,0 +1,3 @@
+# 排除辅助脚本，使 GitHub 语言栏仅统计 TopPeek 本体（Rust）
+scripts/*.js linguist-vendored
+tools/*.py linguist-vendored
