@@ -15,8 +15,8 @@ use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CLOAK, DWMWA_TRANSITIONS_FORCEDISABLED,
-    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint,
@@ -51,7 +51,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     BS_AUTOCHECKBOX, BS_OWNERDRAW, CBN_SELCHANGE, CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCURSEL,
     CB_SETCURSEL, CREATESTRUCTW, DLGC_WANTALLKEYS, EC_LEFTMARGIN, EC_RIGHTMARGIN, EN_CHANGE,
     EN_KILLFOCUS, EN_SETFOCUS, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_NUMBER,
-    ES_WANTRETURN, GWLP_USERDATA, GWLP_WNDPROC, IDCANCEL, IDC_ARROW, IDOK, IDYES, LB_ADDSTRING,
+    ES_WANTRETURN, GWL_STYLE, GWLP_USERDATA, GWLP_WNDPROC, IDCANCEL, IDC_ARROW, IDOK, IDYES,
+    LB_ADDSTRING,
     LB_DELETESTRING, LB_GETCURSEL, LB_INSERTSTRING, LB_RESETCONTENT, LB_SETCURSEL, LBN_SELCHANGE,
     LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONINFORMATION,
     MB_ICONWARNING, MB_YESNO, MSG, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNORMAL,
@@ -679,7 +680,8 @@ unsafe fn switch_page(state_ptr: *mut SettingsState, page: usize) {
     }
     for &(ctrl, ctrl_page) in &state.controls {
         let should_show = ctrl_page == page;
-        if (IsWindowVisible(ctrl) != 0) != should_show {
+        let is_shown = (GetWindowLongPtrW(ctrl, GWL_STYLE) as u32 & WS_VISIBLE) != 0;
+        if is_shown != should_show {
             ShowWindow(ctrl, if should_show { SW_SHOW } else { SW_HIDE });
         }
     }
@@ -1943,31 +1945,8 @@ pub fn show_settings_dialog(
         ensure_page_built(state_ptr, 0);
         switch_page(state_ptr, 0);
 
-        // 首帧先禁用 DWM 过渡并暂时 cloaking，完成一次完整绘制后再解除，
-        // 避免窗口先显示未绘制内容造成的白/黑闪。
-        let transitions_disabled: i32 = 1;
-        let _ = DwmSetWindowAttribute(
-            dlg,
-            DWMWA_TRANSITIONS_FORCEDISABLED as u32,
-            &transitions_disabled as *const i32 as *const _,
-            std::mem::size_of::<i32>() as u32,
-        );
-        let cloaked: i32 = 1;
-        let _ = DwmSetWindowAttribute(
-            dlg,
-            DWMWA_CLOAK as u32,
-            &cloaked as *const i32 as *const _,
-            std::mem::size_of::<i32>() as u32,
-        );
         ShowWindow(dlg, SW_SHOW);
         UpdateWindow(dlg);
-        let uncloaked: i32 = 0;
-        let _ = DwmSetWindowAttribute(
-            dlg,
-            DWMWA_CLOAK as u32,
-            &uncloaked as *const i32 as *const _,
-            std::mem::size_of::<i32>() as u32,
-        );
         force_foreground_window(dlg);
         SetFocus((*state_ptr).theme_combo);
 
