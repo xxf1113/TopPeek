@@ -972,6 +972,7 @@ mod tests {
         SiteEntry {
             name: name.to_string(),
             url: url.to_string(),
+            hotkey: None,
         }
     }
 

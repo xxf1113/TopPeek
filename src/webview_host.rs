@@ -2245,6 +2245,7 @@ fn configure_page(
     let custom_favicon_dest = if crate::tab_switcher::site_icon(&SiteEntry {
         name: String::new(),
         url: site_url.to_string(),
+        hotkey: None,
     }) == crate::tab_switcher::SiteIcon::Initial
     {
         crate::tab_switcher::favicon_cache_path(site_url)

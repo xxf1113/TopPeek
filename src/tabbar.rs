@@ -29,8 +29,8 @@ use windows_sys::Win32::Graphics::GdiPlus::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::{
-    TTF_SUBCLASS, TTM_ADDTOOLW, TTM_NEWTOOLRECTW, TTM_UPDATETIPTEXTW, TTS_ALWAYSTIP, TTS_NOPREFIX,
-    TTTOOLINFOW, WM_MOUSELEAVE,
+    TTF_SUBCLASS, TTM_ADDTOOLW, TTM_DELTOOLW, TTM_NEWTOOLRECTW, TTM_UPDATETIPTEXTW, TTS_ALWAYSTIP,
+    TTS_NOPREFIX, TTTOOLINFOW, WM_MOUSELEAVE,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
@@ -176,6 +176,7 @@ struct TabBarState {
     controller_hwnd: HWND,
     tooltip_hwnd: HWND,
     tooltip_registered: bool,
+    tooltip_site_count: usize,
     sites: Vec<SiteEntry>,
     active_index: usize,
     pinned: bool,
@@ -244,6 +245,7 @@ impl TabBar {
                 controller_hwnd,
                 tooltip_hwnd: null_mut(),
                 tooltip_registered: false,
+                tooltip_site_count: 0,
                 sites: sites.to_vec(),
                 active_index: 0,
                 pinned: false,
@@ -887,6 +889,69 @@ unsafe fn sync_tooltips(owner: HWND, state: &mut TabBarState) {
         }
     }
     state.tooltip_registered = true;
+
+    const SITE_TOOLTIP_UID_BASE: usize = 100;
+    let site_btns: Vec<(usize, RECT)> = state
+        .buttons
+        .iter()
+        .filter_map(|b| match b.target {
+            HitTarget::Site(idx) => Some((idx, b.rect)),
+            _ => None,
+        })
+        .collect();
+    let new_count = site_btns.len();
+    for (slot, (site_idx, rect)) in site_btns.into_iter().enumerate() {
+        let Some(site) = state.sites.get(site_idx) else {
+            continue;
+        };
+        let tip = if let Some(hk) = &site.hotkey {
+            format!("{} ({})", site.name, hk.display)
+        } else {
+            site.name.clone()
+        };
+        let mut wide = to_wide(&tip);
+        let mut ti: TTTOOLINFOW = std::mem::zeroed();
+        ti.cbSize = std::mem::size_of::<TTTOOLINFOW>() as u32;
+        ti.uFlags = TTF_SUBCLASS;
+        ti.hwnd = owner;
+        ti.uId = SITE_TOOLTIP_UID_BASE + slot;
+        ti.rect = rect;
+        ti.lpszText = wide.as_mut_ptr();
+        if slot >= state.tooltip_site_count {
+            SendMessageW(
+                state.tooltip_hwnd,
+                TTM_ADDTOOLW,
+                0,
+                &ti as *const TTTOOLINFOW as LPARAM,
+            );
+        } else {
+            SendMessageW(
+                state.tooltip_hwnd,
+                TTM_NEWTOOLRECTW,
+                0,
+                &ti as *const TTTOOLINFOW as LPARAM,
+            );
+            SendMessageW(
+                state.tooltip_hwnd,
+                TTM_UPDATETIPTEXTW,
+                0,
+                &ti as *const TTTOOLINFOW as LPARAM,
+            );
+        }
+    }
+    for slot in new_count..state.tooltip_site_count {
+        let mut ti: TTTOOLINFOW = std::mem::zeroed();
+        ti.cbSize = std::mem::size_of::<TTTOOLINFOW>() as u32;
+        ti.hwnd = owner;
+        ti.uId = SITE_TOOLTIP_UID_BASE + slot;
+        SendMessageW(
+            state.tooltip_hwnd,
+            TTM_DELTOOLW,
+            0,
+            &ti as *const TTTOOLINFOW as LPARAM,
+        );
+    }
+    state.tooltip_site_count = new_count;
 }
 
 unsafe extern "system" fn tabbar_wnd_proc(

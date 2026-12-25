@@ -1,35 +1,44 @@
-use crate::config::{infer_site_name, normalize_site_url, Theme};
+use crate::config::{
+    hotkey_from_vk, infer_site_name, is_valid_global_hotkey, normalize_site_url, HotkeySpec, Theme,
+};
 use crate::focus::force_foreground_window;
 use crate::monitor::primary_monitor;
 use crate::tabbar::to_wide;
 use std::ptr::null_mut;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    CreateFontW, CreateSolidBrush, DeleteObject, InvalidateRect, SetBkColor, SetTextColor,
-    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, FF_SWISS, FW_MEDIUM,
-    HBRUSH, HDC, HFONT, OUT_DEFAULT_PRECIS,
+    BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect,
+    FrameRect, InvalidateRect, SelectObject, SetBkColor, SetBkMode, SetTextColor,
+    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_LEFT, DT_NOPREFIX,
+    DT_SINGLELINE, DT_VCENTER, FF_SWISS, FW_MEDIUM, HBRUSH, HDC, HFONT, OUT_DEFAULT_PRECIS,
+    PAINTSTRUCT, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::EM_SETSEL;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetFocus, GetKeyState, SetFocus, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, VK_BACK,
+    VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
     GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, IsDialogMessageW, LoadCursorW,
     PostQuitMessage, RegisterClassExW, SendMessageW, SetWindowLongPtrW, SetWindowTextW, ShowWindow,
-    TranslateMessage, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CREATESTRUCTW, ES_AUTOHSCROLL,
-    GWLP_USERDATA, IDCANCEL, IDC_ARROW, IDOK, MSG, SW_SHOW, WM_CLOSE, WM_COMMAND, WM_CREATE,
-    WM_CTLCOLORDLG, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_SETFONT, WNDCLASSEXW, WS_BORDER,
-    WS_CAPTION, WS_CHILD, WS_EX_DLGMODALFRAME, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_TABSTOP,
-    WS_VISIBLE,
+    TranslateMessage, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CREATESTRUCTW, DLGC_WANTALLKEYS,
+    ES_AUTOHSCROLL, GWLP_USERDATA, IDCANCEL, IDC_ARROW, IDOK, MSG, SW_SHOW, WM_CHAR, WM_CLOSE,
+    WM_COMMAND, WM_CREATE, WM_CTLCOLORDLG, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_ERASEBKGND,
+    WM_GETDLGCODE, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_PAINT, WM_SETFOCUS,
+    WM_SETFONT, WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSEXW, WS_BORDER, WS_CAPTION,
+    WS_CHILD, WS_EX_DLGMODALFRAME, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
 
 pub struct SiteDialogResult {
     pub name: String,
     pub url: String,
+    pub hotkey: Option<HotkeySpec>,
 }
 
 const fn rgb(r: u8, g: u8, b: u8) -> u32 {
@@ -41,27 +50,42 @@ const COL_LIGHT_INPUT_BG: u32 = rgb(255, 255, 255);
 const COL_LIGHT_TEXT: u32 = rgb(31, 35, 40);
 const COL_LIGHT_MUTED: u32 = rgb(95, 99, 104);
 const COL_LIGHT_ERROR: u32 = rgb(217, 48, 37);
+const COL_LIGHT_BORDER: u32 = rgb(216, 222, 230);
+const COL_LIGHT_ACCENT: u32 = rgb(26, 115, 232);
 
 const COL_DARK_BG: u32 = rgb(24, 26, 31);
 const COL_DARK_INPUT_BG: u32 = rgb(36, 40, 48);
 const COL_DARK_TEXT: u32 = rgb(248, 250, 252);
 const COL_DARK_MUTED: u32 = rgb(168, 176, 190);
 const COL_DARK_ERROR: u32 = rgb(248, 113, 113);
+const COL_DARK_BORDER: u32 = rgb(66, 74, 88);
+const COL_DARK_ACCENT: u32 = rgb(96, 165, 250);
 
 const ID_URL_EDIT: isize = 201;
 const ID_NAME_EDIT: isize = 202;
+const ID_CLEAR_HOTKEY: i32 = 203;
+const SITE_HK_BOX_CLASS: &str = "TopHoverPanelSiteHotkeyBox";
 
 struct DialogState {
     url_edit: HWND,
     name_edit: HWND,
+    hotkey_box: HWND,
     err_label: HWND,
+    dpi: u32,
+    font: HFONT,
     bg_col: u32,
     input_bg_col: u32,
     text_col: u32,
     muted_col: u32,
     error_col: u32,
+    border_col: u32,
+    accent_col: u32,
     bg_brush: HBRUSH,
     input_brush: HBRUSH,
+    hotkey_draft: Option<HotkeySpec>,
+    recording: bool,
+    taken_hotkeys: Vec<(String, HotkeySpec)>,
+    validate: Box<dyn FnMut(&HotkeySpec) -> bool>,
     done: bool,
     result: Option<SiteDialogResult>,
 }
@@ -70,37 +94,54 @@ fn scale(px: i32, dpi: u32) -> i32 {
     ((px as f64) * (dpi as f64 / 96.0)).round() as i32
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn show_site_dialog(
     title: &str,
     initial_url: &str,
     initial_name: &str,
+    initial_hotkey: Option<&HotkeySpec>,
+    taken_hotkeys: &[(String, HotkeySpec)],
+    validate: Box<dyn FnMut(&HotkeySpec) -> bool>,
     anchor_x: i32,
     anchor_y: i32,
     dpi: u32,
     theme: Theme,
 ) -> Option<SiteDialogResult> {
     unsafe {
-        let (bg_col, input_bg_col, text_col, muted_col, error_col, border_bgr, dark_mode) =
-            match theme {
-                Theme::Light => (
-                    COL_LIGHT_BG,
-                    COL_LIGHT_INPUT_BG,
-                    COL_LIGHT_TEXT,
-                    COL_LIGHT_MUTED,
-                    COL_LIGHT_ERROR,
-                    0x00E6_DED8u32,
-                    0i32,
-                ),
-                Theme::Dark => (
-                    COL_DARK_BG,
-                    COL_DARK_INPUT_BG,
-                    COL_DARK_TEXT,
-                    COL_DARK_MUTED,
-                    COL_DARK_ERROR,
-                    0x0042_3630u32,
-                    1i32,
-                ),
-            };
+        let (
+            bg_col,
+            input_bg_col,
+            text_col,
+            muted_col,
+            error_col,
+            border_col,
+            accent_col,
+            border_bgr,
+            dark_mode,
+        ) = match theme {
+            Theme::Light => (
+                COL_LIGHT_BG,
+                COL_LIGHT_INPUT_BG,
+                COL_LIGHT_TEXT,
+                COL_LIGHT_MUTED,
+                COL_LIGHT_ERROR,
+                COL_LIGHT_BORDER,
+                COL_LIGHT_ACCENT,
+                0x00E6_DED8u32,
+                0i32,
+            ),
+            Theme::Dark => (
+                COL_DARK_BG,
+                COL_DARK_INPUT_BG,
+                COL_DARK_TEXT,
+                COL_DARK_MUTED,
+                COL_DARK_ERROR,
+                COL_DARK_BORDER,
+                COL_DARK_ACCENT,
+                0x0042_3630u32,
+                1i32,
+            ),
+        };
 
         let hinst = GetModuleHandleW(null_mut());
         let class_name = to_wide("TopHoverPanelSiteDialog");
@@ -114,8 +155,17 @@ pub fn show_site_dialog(
         wc.lpszClassName = class_name.as_ptr();
         RegisterClassExW(&wc);
 
+        let hk_cls = to_wide(SITE_HK_BOX_CLASS);
+        let mut hwc: WNDCLASSEXW = std::mem::zeroed();
+        hwc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
+        hwc.lpfnWndProc = Some(site_hotkey_box_proc);
+        hwc.hInstance = hinst;
+        hwc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
+        hwc.lpszClassName = hk_cls.as_ptr();
+        RegisterClassExW(&hwc);
+
         let win_w = scale(390, dpi);
-        let win_h = scale(214, dpi);
+        let win_h = scale(276, dpi);
         let mon = primary_monitor();
         let x = anchor_x.clamp(
             mon.work_left + 8,
@@ -126,19 +176,29 @@ pub fn show_site_dialog(
             (mon.work_bottom - win_h - 8).max(mon.work_top),
         );
 
+        let font = create_dialog_font(dpi);
         let bg_brush = CreateSolidBrush(bg_col);
         let input_brush = CreateSolidBrush(input_bg_col);
         let state = Box::new(DialogState {
             url_edit: null_mut(),
             name_edit: null_mut(),
+            hotkey_box: null_mut(),
             err_label: null_mut(),
+            dpi,
+            font,
             bg_col,
             input_bg_col,
             text_col,
             muted_col,
             error_col,
+            border_col,
+            accent_col,
             bg_brush,
             input_brush,
+            hotkey_draft: initial_hotkey.cloned(),
+            recording: false,
+            taken_hotkeys: taken_hotkeys.to_vec(),
+            validate,
             done: false,
             result: None,
         });
@@ -160,6 +220,7 @@ pub fn show_site_dialog(
         );
 
         if dlg.is_null() {
+            DeleteObject(font);
             DeleteObject(bg_brush);
             DeleteObject(input_brush);
             drop(Box::from_raw(state_ptr));
@@ -186,13 +247,13 @@ pub fn show_site_dialog(
             std::mem::size_of::<u32>() as u32,
         );
 
-        let font = create_dialog_font(dpi);
         let pad = scale(16, dpi);
         let cw = win_w - pad * 2 - scale(16, dpi);
         let label_h = scale(18, dpi);
         let edit_h = scale(26, dpi);
         let btn_w = scale(84, dpi);
         let btn_h = scale(28, dpi);
+        let clear_w = scale(64, dpi);
 
         let static_cls = to_wide("STATIC");
         let edit_cls = to_wide("EDIT");
@@ -260,11 +321,11 @@ pub fn show_site_dialog(
             null_mut(),
         );
 
-        let y5 = y4 + edit_h + scale(6, dpi);
-        let err_label = CreateWindowExW(
+        let y5 = y4 + edit_h + scale(10, dpi);
+        let lbl_hk = CreateWindowExW(
             0,
             static_cls.as_ptr(),
-            to_wide("").as_ptr(),
+            to_wide("直达快捷键（可选）：").as_ptr(),
             WS_CHILD | WS_VISIBLE,
             pad,
             y5,
@@ -275,15 +336,65 @@ pub fn show_site_dialog(
             hinst,
             null_mut(),
         );
+        let y6 = y5 + label_h + scale(4, dpi);
+        let hk_gap = scale(8, dpi);
+        let hk_w = cw - clear_w - hk_gap;
+        let hotkey_box = CreateWindowExW(
+            0,
+            hk_cls.as_ptr(),
+            to_wide("").as_ptr(),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+            pad,
+            y6,
+            hk_w,
+            edit_h,
+            dlg,
+            null_mut(),
+            hinst,
+            null_mut(),
+        );
+        if !hotkey_box.is_null() {
+            SetWindowLongPtrW(hotkey_box, GWLP_USERDATA, state_ptr as isize);
+        }
+        let clear_btn = CreateWindowExW(
+            0,
+            btn_cls.as_ptr(),
+            to_wide("清除").as_ptr(),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | (BS_PUSHBUTTON as u32),
+            pad + hk_w + hk_gap,
+            y6,
+            clear_w,
+            edit_h,
+            dlg,
+            ID_CLEAR_HOTKEY as isize as HWND,
+            hinst,
+            null_mut(),
+        );
 
-        let y6 = y5 + label_h + scale(8, dpi);
+        let y7 = y6 + edit_h + scale(6, dpi);
+        let err_label = CreateWindowExW(
+            0,
+            static_cls.as_ptr(),
+            to_wide("").as_ptr(),
+            WS_CHILD | WS_VISIBLE,
+            pad,
+            y7,
+            cw,
+            label_h,
+            dlg,
+            null_mut(),
+            hinst,
+            null_mut(),
+        );
+
+        let y8 = y7 + label_h + scale(8, dpi);
         let ok_btn = CreateWindowExW(
             0,
             btn_cls.as_ptr(),
             to_wide("确定").as_ptr(),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | (BS_DEFPUSHBUTTON as u32),
             pad + cw - btn_w * 2 - scale(10, dpi),
-            y6,
+            y8,
             btn_w,
             btn_h,
             dlg,
@@ -297,7 +408,7 @@ pub fn show_site_dialog(
             to_wide("取消").as_ptr(),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | (BS_PUSHBUTTON as u32),
             pad + cw - btn_w,
-            y6,
+            y8,
             btn_w,
             btn_h,
             dlg,
@@ -307,7 +418,8 @@ pub fn show_site_dialog(
         );
 
         for ctrl in [
-            lbl_url, url_edit, lbl_name, name_edit, err_label, ok_btn, cancel_btn,
+            lbl_url, url_edit, lbl_name, name_edit, lbl_hk, hotkey_box, clear_btn, err_label,
+            ok_btn, cancel_btn,
         ] {
             if !ctrl.is_null() {
                 SendMessageW(ctrl, WM_SETFONT, font as usize, 1);
@@ -318,6 +430,7 @@ pub fn show_site_dialog(
             let st = &mut *state_ptr;
             st.url_edit = url_edit;
             st.name_edit = name_edit;
+            st.hotkey_box = hotkey_box;
             st.err_label = err_label;
         }
 
@@ -338,7 +451,15 @@ pub fn show_site_dialog(
                     }
                     break;
                 }
-                if IsDialogMessageW(dlg, &msg) == 0 {
+                let st = &*state_ptr;
+                let key_msg = matches!(
+                    msg.message,
+                    WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP | WM_SYSCHAR | WM_CHAR
+                );
+                if st.recording && key_msg && !st.hotkey_box.is_null() && GetFocus() == st.hotkey_box
+                {
+                    SendMessageW(st.hotkey_box, msg.message, msg.wParam, msg.lParam);
+                } else if IsDialogMessageW(dlg, &msg) == 0 {
                     TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                 }
@@ -355,6 +476,156 @@ pub fn show_site_dialog(
         DeleteObject(input_brush);
         drop(Box::from_raw(state_ptr));
         result
+    }
+}
+
+unsafe fn set_dialog_error(state: &DialogState, text: &str) {
+    SetWindowTextW(state.err_label, to_wide(text).as_ptr());
+    InvalidateRect(state.err_label, null_mut(), 1);
+}
+
+unsafe extern "system" fn site_hotkey_box_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let state_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut DialogState;
+    if state_ptr.is_null() {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+    let state = &mut *state_ptr;
+    match msg {
+        WM_ERASEBKGND => 1,
+        WM_PAINT => {
+            let mut ps: PAINTSTRUCT = std::mem::zeroed();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            let mut rc: RECT = std::mem::zeroed();
+            GetClientRect(hwnd, &mut rc);
+            FillRect(hdc, &rc, state.input_brush);
+
+            let border = if state.recording {
+                state.accent_col
+            } else {
+                state.border_col
+            };
+            let border_brush = CreateSolidBrush(border);
+            FrameRect(hdc, &rc, border_brush);
+            DeleteObject(border_brush);
+
+            SetBkMode(hdc, TRANSPARENT as i32);
+            SelectObject(hdc, state.font);
+            let (text, color) = if state.recording {
+                ("请按下组合键...".to_string(), state.muted_col)
+            } else if let Some(hk) = &state.hotkey_draft {
+                (hk.display.clone(), state.text_col)
+            } else {
+                ("未设置（点击录制）".to_string(), state.muted_col)
+            };
+            SetTextColor(hdc, color);
+            let mut wide = to_wide(&text);
+            let mut text_rect = RECT {
+                left: rc.left + scale(8, state.dpi),
+                top: rc.top,
+                right: rc.right - scale(8, state.dpi),
+                bottom: rc.bottom,
+            };
+            DrawTextW(
+                hdc,
+                wide.as_mut_ptr(),
+                -1,
+                &mut text_rect,
+                DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX,
+            );
+            EndPaint(hwnd, &ps);
+            0
+        }
+        WM_GETDLGCODE => DLGC_WANTALLKEYS as LRESULT,
+        WM_LBUTTONDOWN => {
+            SetFocus(hwnd);
+            state.recording = true;
+            set_dialog_error(state, "");
+            InvalidateRect(hwnd, null_mut(), 0);
+            0
+        }
+        WM_SETFOCUS => {
+            InvalidateRect(hwnd, null_mut(), 0);
+            0
+        }
+        WM_KILLFOCUS => {
+            if state.recording {
+                state.recording = false;
+                InvalidateRect(hwnd, null_mut(), 0);
+            }
+            0
+        }
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
+            if !state.recording {
+                return DefWindowProcW(hwnd, msg, wparam, lparam);
+            }
+            let vk = wparam as u32;
+            let mut modifiers = 0;
+            if GetKeyState(VK_CONTROL as i32) < 0 {
+                modifiers |= MOD_CONTROL;
+            }
+            if GetKeyState(VK_MENU as i32) < 0 {
+                modifiers |= MOD_ALT;
+            }
+            if GetKeyState(VK_SHIFT as i32) < 0 {
+                modifiers |= MOD_SHIFT;
+            }
+            if GetKeyState(VK_LWIN as i32) < 0 || GetKeyState(VK_RWIN as i32) < 0 {
+                modifiers |= MOD_WIN;
+            }
+
+            if vk == VK_ESCAPE as u32 && modifiers == 0 {
+                state.recording = false;
+                InvalidateRect(hwnd, null_mut(), 0);
+                return 0;
+            }
+            if (vk == VK_BACK as u32 || vk == VK_DELETE as u32) && modifiers == 0 {
+                state.hotkey_draft = None;
+                state.recording = false;
+                set_dialog_error(state, "");
+                InvalidateRect(hwnd, null_mut(), 0);
+                return 0;
+            }
+
+            let modifier_keys = [
+                VK_CONTROL as u32,
+                VK_MENU as u32,
+                VK_SHIFT as u32,
+                VK_LWIN as u32,
+                VK_RWIN as u32,
+            ];
+            if modifier_keys.contains(&vk) {
+                return 0;
+            }
+
+            match hotkey_from_vk(modifiers, vk) {
+                Some(hk) if is_valid_global_hotkey(modifiers, vk) => {
+                    state.hotkey_draft = Some(hk);
+                    state.recording = false;
+                    set_dialog_error(state, "");
+                    InvalidateRect(hwnd, null_mut(), 0);
+                }
+                Some(_) => {
+                    set_dialog_error(state, "该组合不可用（需 Ctrl/Alt/Win 或功能键）");
+                }
+                None => {
+                    set_dialog_error(state, "不支持的按键，请换组合");
+                }
+            }
+            0
+        }
+        WM_SYSCHAR | WM_CHAR | WM_KEYUP | WM_SYSKEYUP => {
+            if state.recording {
+                0
+            } else {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }
 
@@ -400,24 +671,50 @@ unsafe extern "system" fn site_dialog_proc(
         }
         WM_COMMAND => {
             let id = (wparam & 0xFFFF) as i32;
+            if id == ID_CLEAR_HOTKEY {
+                state.hotkey_draft = None;
+                state.recording = false;
+                set_dialog_error(state, "");
+                InvalidateRect(state.hotkey_box, null_mut(), 0);
+                return 0;
+            }
             if id == IDOK {
                 let raw_url = read_hwnd_text(state.url_edit);
                 let raw_name = read_hwnd_text(state.name_edit);
                 if let Some(url) = normalize_site_url(&raw_url) {
+                    if let Some(hk) = state.hotkey_draft.clone() {
+                        if let Some((owner_name, _)) = state
+                            .taken_hotkeys
+                            .iter()
+                            .find(|(_, t)| t.modifiers == hk.modifiers && t.vk == hk.vk)
+                        {
+                            set_dialog_error(
+                                state,
+                                &format!("该热键已被「{}」使用", owner_name),
+                            );
+                            SetFocus(state.hotkey_box);
+                            return 0;
+                        }
+                        if !(state.validate)(&hk) {
+                            set_dialog_error(state, "该热键已被其他程序占用，请更换组合");
+                            SetFocus(state.hotkey_box);
+                            return 0;
+                        }
+                    }
                     let trimmed_name = raw_name.trim();
                     let name = if trimmed_name.is_empty() {
                         infer_site_name(&url)
                     } else {
                         trimmed_name.to_string()
                     };
-                    state.result = Some(SiteDialogResult { name, url });
+                    state.result = Some(SiteDialogResult {
+                        name,
+                        url,
+                        hotkey: state.hotkey_draft.clone(),
+                    });
                     state.done = true;
                 } else {
-                    SetWindowTextW(
-                        state.err_label,
-                        to_wide("请输入有效网址（例如 chatgpt.com 或 https://...）").as_ptr(),
-                    );
-                    InvalidateRect(state.err_label, null_mut(), 1);
+                    set_dialog_error(state, "请输入有效网址（例如 chatgpt.com 或 https://...）");
                     SetFocus(state.url_edit);
                     SendMessageW(state.url_edit, EM_SETSEL, 0, -1);
                 }

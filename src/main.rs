@@ -106,6 +106,7 @@ const WEBVIEW_SWITCH_FADE_MS: u64 = 95;
 const WEBVIEW_SWITCH_NO_ANIM_HOLD_MS: u64 = 38;
 const HOTKEY_ID: i32 = 1;
 const SCREENSHOT_HOTKEY_ID: i32 = 2;
+const SITE_HOTKEY_ID_BASE: i32 = 100;
 const WM_APP_FOREGROUND_CHANGED: u32 = WM_APP + 35;
 const WM_APP_TAB_HOLD_DOWN: u32 = WM_APP + 31;
 const WM_APP_TAB_HOLD_UP: u32 = WM_APP + 32;
@@ -366,6 +367,7 @@ struct AppState {
     external_resize_dirty: bool,
     hotkey_registered: bool,
     screenshot_hotkey_registered: bool,
+    site_hotkey_ids: Vec<i32>,
     screenshot_active: bool,
     spawning: bool,
     /// WebView2 宿主（HostType=webview2 时启用；None 表示旧 Edge 窗口逻辑）
@@ -419,6 +421,7 @@ impl AppState {
             external_resize_dirty: false,
             hotkey_registered: false,
             screenshot_hotkey_registered: false,
+            site_hotkey_ids: Vec::new(),
             screenshot_active: false,
             spawning: false,
             host: None,
@@ -652,6 +655,89 @@ impl AppState {
         }
     }
 
+    fn unregister_site_hotkeys(&mut self) {
+        unsafe {
+            for id in self.site_hotkey_ids.drain(..) {
+                UnregisterHotKey(self.controller_hwnd, id);
+            }
+        }
+    }
+
+    fn register_site_hotkeys(&mut self) -> Vec<String> {
+        self.unregister_site_hotkeys();
+        let mut failed = Vec::new();
+        for (idx, site) in self.cfg.sites.iter().enumerate() {
+            let Some(hk) = &site.hotkey else {
+                continue;
+            };
+            let id = SITE_HOTKEY_ID_BASE + idx as i32;
+            let ok = unsafe {
+                RegisterHotKey(self.controller_hwnd, id, hk.modifiers, hk.vk) != 0
+            };
+            if ok {
+                self.site_hotkey_ids.push(id);
+            } else {
+                failed.push(format!("{} ({})", site.name, hk.display));
+            }
+        }
+        failed
+    }
+
+    fn unregister_all_hotkeys(&mut self) {
+        unsafe {
+            if self.hotkey_registered {
+                UnregisterHotKey(self.controller_hwnd, HOTKEY_ID);
+                self.hotkey_registered = false;
+            }
+            if self.screenshot_hotkey_registered {
+                UnregisterHotKey(self.controller_hwnd, SCREENSHOT_HOTKEY_ID);
+                self.screenshot_hotkey_registered = false;
+            }
+        }
+        self.unregister_site_hotkeys();
+    }
+
+    fn restore_all_hotkeys(&mut self) {
+        if !self.hotkey_registered && !self.register_configured_hotkey() {
+            if let Some(tray) = &self.tray {
+                tray.show_balloon("TopPeek", "全局显隐热键注册失败（可能被其他程序占用）。");
+            }
+        }
+        if !self.screenshot_hotkey_registered && !self.register_screenshot_hotkey() {
+            if let Some(tray) = &self.tray {
+                tray.show_balloon("TopPeek", "截图发送热键注册失败（可能被其他程序占用）。");
+            }
+        }
+        let failed = self.register_site_hotkeys();
+        if !failed.is_empty() {
+            if let Some(tray) = &self.tray {
+                tray.show_balloon(
+                    "TopPeek",
+                    &format!("站点快捷键注册失败（可能被其他程序占用）：{}", failed.join("、")),
+                );
+            }
+        }
+    }
+
+    fn collect_taken_hotkeys(&self, exclude_site: Option<usize>) -> Vec<(String, HotkeySpec)> {
+        let mut taken = Vec::new();
+        if let Some(hk) = &self.cfg.toggle_hotkey {
+            taken.push(("全局显隐热键".to_string(), hk.clone()));
+        }
+        if let Some(hk) = &self.cfg.screenshot_hotkey {
+            taken.push(("截图发送热键".to_string(), hk.clone()));
+        }
+        for (idx, site) in self.cfg.sites.iter().enumerate() {
+            if exclude_site == Some(idx) {
+                continue;
+            }
+            if let Some(hk) = &site.hotkey {
+                taken.push((site.name.clone(), hk.clone()));
+            }
+        }
+        taken
+    }
+
     fn open_settings_dialog(&mut self) {
         if self.modal_open || self.spawning {
             return;
@@ -665,16 +751,7 @@ impl AppState {
 
         // Release the current hotkeys so pressing them while recording cannot
         // toggle the panel, and so the probe can register candidates.
-        unsafe {
-            if self.hotkey_registered {
-                UnregisterHotKey(self.controller_hwnd, HOTKEY_ID);
-                self.hotkey_registered = false;
-            }
-            if self.screenshot_hotkey_registered {
-                UnregisterHotKey(self.controller_hwnd, SCREENSHOT_HOTKEY_ID);
-                self.screenshot_hotkey_registered = false;
-            }
-        }
+        self.unregister_all_hotkeys();
 
         let dpi = self.mon.dpi;
         let win_w = ((620.0 * dpi as f64) / 96.0).round() as i32;
@@ -952,6 +1029,28 @@ impl AppState {
                 }
             }
 
+            let mut site_hotkeys_changed = false;
+            for (idx, new_hk) in res.site_hotkeys.iter().enumerate() {
+                if let Some(site) = self.cfg.sites.get_mut(idx) {
+                    if site.hotkey != *new_hk {
+                        site.hotkey = new_hk.clone();
+                        site_hotkeys_changed = true;
+                    }
+                }
+            }
+            if site_hotkeys_changed {
+                save_ini_sites(&self.cfg_path, &self.cfg.sites);
+                if let Some(tb) = &mut self.tab_bar {
+                    tb.update_data(
+                        &self.cfg.sites,
+                        self.active_site,
+                        self.pinned,
+                        self.mon.dpi,
+                        self.cfg.theme,
+                    );
+                }
+            }
+
             // ---- 主题 ----
             if res.theme != old_theme {
                 self.apply_theme_runtime();
@@ -996,17 +1095,8 @@ impl AppState {
             }
         }
 
-        // 取消对话框时热键已提前释放，这里补回注册。
-        if !self.hotkey_registered && !self.register_configured_hotkey() {
-            if let Some(tray) = &self.tray {
-                tray.show_balloon("TopPeek", "全局显隐热键注册失败（可能被其他程序占用）。");
-            }
-        }
-        if !self.screenshot_hotkey_registered && !self.register_screenshot_hotkey() {
-            if let Some(tray) = &self.tray {
-                tray.show_balloon("TopPeek", "截图发送热键注册失败（可能被其他程序占用）。");
-            }
-        }
+        // 取消或保存后统一恢复/补回所有全局热键注册（总热键 + 截图热键 + 站点热键）。
+        self.restore_all_hotkeys();
         self.modal_open = false;
         self.hot_since = None;
         self.away_since = None;
@@ -1693,6 +1783,24 @@ impl AppState {
             PanelState::Hidden | PanelState::Hiding { .. } => self.start_slide_in(true, true),
             PanelState::Shown | PanelState::Showing { .. } | PanelState::Switching { .. } => {
                 self.start_slide_out()
+            }
+        }
+    }
+
+    fn toggle_or_switch_site_by_hotkey(&mut self, idx: usize) {
+        if idx >= self.cfg.sites.len() || self.modal_open || self.spawning {
+            return;
+        }
+        match self.panel_state {
+            PanelState::Shown | PanelState::Showing { .. } | PanelState::Switching { .. } => {
+                if self.active_site == idx {
+                    self.start_slide_out();
+                } else {
+                    self.switch_site(idx, false);
+                }
+            }
+            PanelState::Hidden | PanelState::Hiding { .. } => {
+                self.switch_site(idx, true);
             }
         }
     }
@@ -2412,6 +2520,7 @@ impl AppState {
                 self.switch_site(reorder.current_idx, false);
             } else if reorder.changed {
                 save_ini_sites(&self.cfg_path, &self.cfg.sites);
+                let _ = self.register_site_hotkeys();
             }
             return;
         }
@@ -2577,10 +2686,24 @@ impl AppState {
                 }
             }
             1 => {
+                self.unregister_all_hotkeys();
+                let taken = self.collect_taken_hotkeys(None);
+                let controller = self.controller_hwnd;
+                let validate = move |hk: &HotkeySpec| unsafe {
+                    if RegisterHotKey(controller, HOTKEY_ID, hk.modifiers, hk.vk) != 0 {
+                        UnregisterHotKey(controller, HOTKEY_ID);
+                        true
+                    } else {
+                        false
+                    }
+                };
                 if let Some(res) = dialog::show_site_dialog(
                     "新增网址",
                     "",
                     "",
+                    None,
+                    &taken,
+                    Box::new(validate),
                     anchor_x,
                     anchor_y,
                     self.mon.dpi,
@@ -2590,6 +2713,7 @@ impl AppState {
                     self.cfg.sites.push(SiteEntry {
                         name: res.name,
                         url: res.url.clone(),
+                        hotkey: res.hotkey,
                     });
                     self.site_urls.push(res.url);
                     self.site_hwnds.push(None);
@@ -2604,17 +2728,35 @@ impl AppState {
                             self.cfg.theme,
                         );
                     }
+                    self.restore_all_hotkeys();
                     self.switch_site(new_idx, false);
+                } else {
+                    self.restore_all_hotkeys();
                 }
             }
             2 => {
                 if let Some(idx) = valid_site_idx {
                     let cur_name = self.cfg.sites[idx].name.clone();
                     let cur_url = self.cfg.sites[idx].url.clone();
+                    let cur_hotkey = self.cfg.sites[idx].hotkey.clone();
+                    self.unregister_all_hotkeys();
+                    let taken = self.collect_taken_hotkeys(Some(idx));
+                    let controller = self.controller_hwnd;
+                    let validate = move |hk: &HotkeySpec| unsafe {
+                        if RegisterHotKey(controller, HOTKEY_ID, hk.modifiers, hk.vk) != 0 {
+                            UnregisterHotKey(controller, HOTKEY_ID);
+                            true
+                        } else {
+                            false
+                        }
+                    };
                     if let Some(res) = dialog::show_site_dialog(
                         "编辑网址",
                         &cur_url,
                         &cur_name,
+                        cur_hotkey.as_ref(),
+                        &taken,
+                        Box::new(validate),
                         anchor_x,
                         anchor_y,
                         self.mon.dpi,
@@ -2623,6 +2765,7 @@ impl AppState {
                         let url_changed = res.url != cur_url;
                         self.cfg.sites[idx].name = res.name;
                         self.cfg.sites[idx].url = res.url.clone();
+                        self.cfg.sites[idx].hotkey = res.hotkey;
                         if idx < self.site_urls.len() {
                             self.site_urls[idx] = res.url;
                         }
@@ -2642,6 +2785,7 @@ impl AppState {
                                 self.cfg.theme,
                             );
                         }
+                        self.restore_all_hotkeys();
                         if url_changed {
                             if self.webview_mode() {
                                 // WebView2：按 URL 差量同步宿主会话，旧 controller 由 sync_sites 回收。
@@ -2667,6 +2811,8 @@ impl AppState {
                                 }
                             }
                         }
+                    } else {
+                        self.restore_all_hotkeys();
                     }
                 }
             }
@@ -2690,6 +2836,7 @@ impl AppState {
                             self.active_site = self.cfg.sites.len() - 1;
                         }
                         save_ini_sites(&self.cfg_path, &self.cfg.sites);
+                        let _ = self.register_site_hotkeys();
                         if let Some(tb) = &mut self.tab_bar {
                             tb.update_data(
                                 &self.cfg.sites,
@@ -3299,6 +3446,7 @@ impl AppState {
         self.refresh_monitor_geometry();
         self.register_configured_hotkey();
         let _ = self.register_screenshot_hotkey();
+        let _ = self.register_site_hotkeys();
         if let Some(host) = &self.host {
             host.set_opacity(self.cfg.opacity_pct);
         }
@@ -3373,12 +3521,14 @@ impl AppState {
             // 配置改回 HostType=edge：立即切回旧宿主。
             self.register_configured_hotkey();
             let _ = self.register_screenshot_hotkey();
+            let _ = self.register_site_hotkeys();
             self.fallback_to_edge_host();
             return;
         }
         self.refresh_monitor_geometry();
         self.register_configured_hotkey();
         let _ = self.register_screenshot_hotkey();
+        let _ = self.register_site_hotkeys();
         self.sync_web_sites();
         if let Some(host) = &mut self.host {
             host.set_download_dir(&self.cfg.download_dir);
@@ -3710,6 +3860,7 @@ impl AppState {
                 self.screenshot_hotkey_registered = false;
             }
         }
+        self.unregister_site_hotkeys();
         self.tray.take();
         self.anim_proxy.take();
         self.tab_switcher.take();
@@ -3781,6 +3932,9 @@ unsafe extern "system" fn controller_wnd_proc(
             match wparam as i32 {
                 HOTKEY_ID => state.toggle_panel(),
                 SCREENSHOT_HOTKEY_ID => state.trigger_screenshot_to_ai(),
+                id if id >= SITE_HOTKEY_ID_BASE => {
+                    state.toggle_or_switch_site_by_hotkey((id - SITE_HOTKEY_ID_BASE) as usize);
+                }
                 _ => {}
             }
             0
@@ -4279,6 +4433,7 @@ unsafe fn run_app() {
         }
         state_ref.register_configured_hotkey();
         let _ = state_ref.register_screenshot_hotkey();
+        let _ = state_ref.register_site_hotkeys();
         state_ref.fg_hook = SetWinEventHook(
             EVENT_SYSTEM_FOREGROUND,
             EVENT_SYSTEM_FOREGROUND,

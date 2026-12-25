@@ -30,6 +30,7 @@ pub enum HorizontalPos {
 pub struct SiteEntry {
     pub name: String,
     pub url: String,
+    pub hotkey: Option<HotkeySpec>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -224,14 +225,17 @@ impl Default for Config {
                 SiteEntry {
                     name: "Muse".to_string(),
                     url: "https://muse.ai".to_string(),
+                    hotkey: None,
                 },
                 SiteEntry {
                     name: "ChatGPT".to_string(),
                     url: "https://chatgpt.com".to_string(),
+                    hotkey: None,
                 },
                 SiteEntry {
                     name: "Gemini".to_string(),
                     url: "https://gemini.google.com".to_string(),
+                    hotkey: None,
                 },
             ],
             hot_zone_px: 2,
@@ -601,6 +605,7 @@ pub fn parse_ini(content: &str) -> Config {
             cfg.sites = vec![SiteEntry {
                 name: infer_site_name(&cfg.fallback_url),
                 url: cfg.fallback_url.clone(),
+                hotkey: None,
             }];
         } else {
             raw_sites.sort_by_key(|(num, line_idx, _)| (num.unwrap_or(i32::MAX), *line_idx));
@@ -787,7 +792,11 @@ pub fn save_ini_sites(path: &Path, sites: &[SiteEntry]) -> bool {
 
     let append_site_lines = |dst: &mut Vec<String>| {
         for (idx, site) in sites.iter().enumerate() {
-            dst.push(format!("{}={}|{}", idx + 1, site.name, site.url));
+            if let Some(hk) = &site.hotkey {
+                dst.push(format!("{}={}|{}|{}", idx + 1, site.name, site.url, hk.display));
+            } else {
+                dst.push(format!("{}={}|{}", idx + 1, site.name, site.url));
+            }
         }
     };
 
@@ -1001,8 +1010,12 @@ fn parse_site_entry(val: &str) -> Option<SiteEntry> {
     if s.is_empty() {
         return None;
     }
-    if let Some((name, url)) = s.split_once('|') {
-        let url = url.trim();
+    if let Some((name, rest)) = s.split_once('|') {
+        let (url, hotkey) = if let Some((u, hk_str)) = rest.split_once('|') {
+            (u.trim(), parse_hotkey(hk_str.trim()))
+        } else {
+            (rest.trim(), None)
+        };
         if url.is_empty() {
             return None;
         }
@@ -1015,11 +1028,13 @@ fn parse_site_entry(val: &str) -> Option<SiteEntry> {
         Some(SiteEntry {
             name: display,
             url: url.to_string(),
+            hotkey,
         })
     } else {
         Some(SiteEntry {
             name: infer_site_name(s),
             url: s.to_string(),
+            hotkey: None,
         })
     }
 }
@@ -1481,14 +1496,17 @@ mod tests {
             SiteEntry {
                 name: "ChatGPT".to_string(),
                 url: "https://chatgpt.com".to_string(),
+                hotkey: None,
             },
             SiteEntry {
                 name: "Claude".to_string(),
                 url: "https://claude.ai".to_string(),
+                hotkey: None,
             },
             SiteEntry {
                 name: "Muse".to_string(),
                 url: "https://muse.ai".to_string(),
+                hotkey: None,
             },
         ];
         assert!(save_ini_sites(&dir, &reordered));
