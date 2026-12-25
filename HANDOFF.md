@@ -1,6 +1,6 @@
 # TopPeek 项目交接文档
 
-> 基线：`v1.6.0`（标签 `v1.6.0`），站点直达快捷键、5% 缩放记忆、外链策略与丝滑增宽动画版本
+> 基线：`v1.6.2`（标签 `v1.6.2`），Windows 安装版、配置目录分流与默认居中触发区域版本
 >
 > 整理日期：2026-12-25
 >
@@ -10,23 +10,25 @@
 
 TopPeek 是一个贴靠屏幕顶部的网页面板。鼠标移入顶部热区后，程序把托管的 WebView2 面板（或回退模式下的 Edge `--app` 窗口）以动画方式带到屏幕中央；鼠标移出、前台切换到其他应用或进入全屏时，面板会自动收回。WebView2 是默认宿主，使用独立数据目录；需要旧版行为时可在设置中切到 Edge 回退模式并重启。
 
-当前最新发布为 `v1.6.0`（2026-12-25）：
+当前最新发布为 `v1.6.2`（2026-12-25）：
 
 - 仓库：<https://github.com/xxf1113/TopPeek>
-- 发布页：<https://github.com/xxf1113/TopPeek/releases/tag/v1.6.0>
-- 标签提交：`3d5bc4d9f1222480f06ac219e7d9af03740b3776`
-- 附注标签对象：`8c890cc77bb3f93525e396940929e1bfa86ed1c9`
+- 发布页：<https://github.com/xxf1113/TopPeek/releases/tag/v1.6.2>
+- 标签提交：`ebccc95`（`v1.6.2`）
+- 附注标签对象：`8c6b6117f563c6b7cbc173e45af8da4c6e9fab2c`
 - 自动化测试：`53 passed`
-- GitHub Actions Release 运行：`51769094361`（成功）
-- CI 生成的 `TopPeek.exe`：1,243,136 字节
-- EXE SHA-256：`a10f0dabaa29beeba47ab8b5c67fc8107e8a8c641d091a341a34a036764c6ffc`
-- CI 生成的 `TopPeek-v1.6.0-windows-x64.zip`：648,739 字节
-- ZIP SHA-256：`80cf3c812b83d04ace6b24f1ca4d219ed087650f7553f7ac090ad2b6eb77ac4d`
-- `SHA256SUMS.txt` SHA-256：`eb27092a239503e6b42400e86b8685a27753017b5254d1c051a9c36944c56761`
+- GitHub Actions Release 运行：`51800401046`（成功，`1m40s`）
+- CI 生成的 `TopPeek-v1.6.2-setup-x64.exe`：2,621,680 字节
+- 安装包 SHA-256：`379de41799cc9081fc82c21fc529244c6851d0f1da4b28384727c34649d73c13`
+- CI 生成的 `TopPeek.exe`：1,245,184 字节
+- EXE SHA-256：`21a1630b5a577808e6fc7649709c0e710e35035fddea990f4e9a70483cd2bf4a`
+- CI 生成的 `TopPeek-v1.6.2-windows-x64.zip`：649,842 字节
+- ZIP SHA-256：`2a9eaff28196badf50f86feb0fa1fba45ad558ebc2c55c4cfb4dcce37d6fa367`
+- `SHA256SUMS.txt` SHA-256：`40d402f60c99a00cd3089ac2816d8f9f21da59edd9c2408e71b6b3e8ef86643d`
 
-Release ZIP 内含 `TopPeek.exe` 和 `README.md`。GitHub Release 另附 `SHA256SUMS.txt`。本机部署目录为 `D:\APP\TopHoverPanel`，旧 EXE 备份在 `D:\APP\TopHoverPanel-backup`。
+Release ZIP 内含 `TopPeek.exe` 和 `README.md`。GitHub Release 另附 `TopPeek-v1.6.2-setup-x64.exe` 安装包与 `SHA256SUMS.txt`。本机部署目录为 `D:\APP\TopHoverPanel`，旧 EXE 备份在 `D:\APP\TopHoverPanel-backup`。
 
-`v1.6.0` 主要变化：新增站点直达全局快捷键（支持顶栏右键编辑弹窗与设置中心「站点快捷键...」双入口配置，重复按下收起）；新增 WebView2 站点级 5% 步进缩放记忆（`[SiteZoom]`，支持 `Ctrl+滚轮` / `Ctrl+±` / `Ctrl+0` 与右键重置）、标签静音（含极简静音角标）、复制当前链接、回到首页与前进后退导航（`Alt+Left/Right`、浏览器键、鼠标侧键）；新增外链打开策略开关（默认面板内弹窗，可切默认浏览器并保留 OAuth 尺寸弹窗，按住 `Ctrl` 强开默认浏览器）；重做宽度缩扩动画为 `AnimProxy` 预建包络画布 + 后台预扩 WebView2 + `ease_out_quart` 缓动与 55% 重叠柔淡出，彻底消除增宽黑影与掉帧；托盘右键新增「重启软件」。更早的 `v1.5.5` 引入了设置分页懒创建、切页无闪、Windows 11 原生打开动画与顶栏右键「在默认浏览器打开」。
+`v1.6.2` 主要变化：默认触发区域 `HotZoneStartPct` / `HotZoneEndPct` 由 `75`–`100`（右上角）改为 `22.5`–`77.5`（跟随默认水平居中、宽度 `55%` 的面板，已有 `config.ini` 不受影响）；同步更新中英文 README，补齐安装版下载说明与默认居中热区文案。此前 `v1.6.1` 新增了 Inno Setup 6 安装版（`installer/TopPeek.iss`）、安装版与便携版配置目录分流（`.installed` 指向 `%LOCALAPPDATA%\TopPeek\`）、提权安装后 `runasoriginaluser` 降权启动、自启路径精确校验与迁移接管，以及安装版脚本目录与相对路径修复。更早的 `v1.6.0` 引入了站点直达全局快捷键、5% 步进缩放记忆、标签静音、复制链接、回首页、前进后退、外链打开策略、`AnimProxy` 预建包络画布宽度动画与托盘「重启软件」。
 
 历史命名说明：`v1.3.4` 起可执行文件由 `TopHoverPanel.exe` 更名为 `TopPeek.exe`，内部窗口类和单实例互斥量仍保留旧名以兼容旧实例。后续 CI 资产文件名以 `TopPeek.exe` 为准，体积和哈希也因图标与版本信息资源而变化。
 
@@ -58,7 +60,8 @@ C:\Users\Administrator\Documents\Codex\2026-12-08\files-pasted-by-the-user-toppe
 | `config.ini` | 本地配置；仓库跟踪了默认示例，本地运行经常把它改成个人站点布局 |
 | `target/release/TopPeek.exe` | 本地编译产物 |
 | `Cargo.toml`、`Cargo.lock` | 包版本与锁定依赖；发布时两处版本需要同步 |
-| `.github/workflows/release.yml` | 标签构建、校验和与 GitHub Release 发布 |
+| `installer/TopPeek.iss` | Inno Setup 6 安装脚本（UTF-8 with BOM）；发布时同步默认宏 `AppVersion` |
+| `.github/workflows/release.yml` | 标签构建、安装包编译、校验和与 GitHub Release 发布 |
 | `README.md`、`README.en.md` | 中文和英文用户文档 |
 | `D:\APP\TopHoverPanel` | 本机运行目录，放置发布 EXE、`config.ini`、`favicons` 与 `scripts` |
 | `D:\APP\TopHoverPanel-backup` | 覆盖部署前的旧 EXE 备份目录 |
@@ -72,13 +75,13 @@ C:\Users\Administrator\Documents\Codex\2026-12-08\files-pasted-by-the-user-toppe
 | 文件 | 核心职责 | 修改时的关注点 |
 |---|---|---|
 | `src/main.rs` | 程序入口、单实例、消息循环、`AppState`、面板状态机、拖拽和调宽、键盘与前台钩子、托盘消息、站点生命周期 | 最主要的调度中心。改动常会同时影响焦点、动画、钩子和配置 |
-| `src/config.rs` | INI 默认值、解析、裁剪、保注释写回、站点规范化（含三段式直达快捷键）、`[SiteZoom]`、外链打开策略、热键解析、旧默认迁移 | 保持字段兼容，写回不能破坏用户注释和未知配置 |
+| `src/config.rs` | INI 默认值、解析、裁剪、保注释写回、安装/便携配置路径分流（`config_path`）、开机自启路径精确校验、站点规范化（含三段式直达快捷键）、`[SiteZoom]`、外链打开策略、热键解析、旧默认迁移 | 保持字段兼容，写回不能破坏用户注释和未知配置；所有写入前确保父目录存在 |
 | `src/tabbar.rs` | 顶栏窗口、GDI+ 分段胶囊、按钮矢量图标、标签重排、左右边缘调宽、拖动区、自适应状态胶囊、`muted_sites` 静音角标和 Tooltip（含站点直达快捷键提示） | 绘制、命中测试、鼠标捕获和控制器消息应一起检查 |
 | `src/tab_switcher.rs` | 长按 Tab 的三列站点切换器、自适应布局、方向键与鼠标选择、双缓冲、品牌图标匹配 | 布局、按键状态和销毁清理容易出回归 |
 | `src/hotzone_editor.rs` | 顶部触发区可视化编辑器、拖拽和划选、高度微调、预设 | 编辑器的几何值最终写入 `HotZone*` 配置 |
 | `src/animator.rs` | 屏幕快照、动画代理窗口、Pop/Slide/Reveal、真实窗口唤醒、快速反向动画，以及宽度缩扩预建包络画布遮罩 | 处理 GDI 资源、`UpdateLayeredWindow` 与 `SetLayeredWindowAttributes` 切换、alpha 预乘与唤醒交接 |
 | `src/edge.rs` | Edge 回退模式的探测、启动、窗口捕获、圆角边框、尺寸、Z 序、VSync、刷新和关闭 | Edge 启动参数、进程与窗口映射、窗口样式集中在这里 |
-| `src/webview_host.rs` | 默认 WebView2 宿主：`PanelHost`、每站点 `SiteSession`、共享环境、主题/UA、下载目录、5% 步进缩放与记忆、静音、回到首页、前进后退、外链策略、内存水位、挂起与唤醒、弹窗与脚本注入 | 会话生命周期、COM 回调、`set_visible`、缩放脚本注入与内存水位最容易互相影响 |
+| `src/webview_host.rs` | 默认 WebView2 宿主：`PanelHost`、每站点 `SiteSession`、共享环境、主题/UA、下载目录、安装版相对路径与配置目录 `scripts/` 扫描、5% 步进缩放与记忆、静音、回到首页、前进后退、外链策略、内存水位、挂起与唤醒、弹窗与脚本注入 | 会话生命周期、COM 回调、`set_visible`、缩放脚本注入与内存水位最容易互相影响 |
 | `src/dialog.rs` | 原生站点新增和编辑弹窗（含自绘直达快捷键录制框与冲突校验）、主题适配、键盘导航 | 弹窗属于模态输入阶段，会暂停自动聚焦和自动收起；录制态须绕过 `IsDialogMessageW` |
 | `src/settings_dialog.rs` | 原生五页设置弹窗、分页懒创建、自绘热键录制框、「站点快捷键...」子弹窗、外链打开方式开关、冲突探测回调、恢复默认/清除 | 录制态要直接路由键盘消息并吞掉 `WM_SYSCHAR`；懒创建页未构建时保存必须沿用原配置 |
 | `src/tray.rs` | 自绘/资源加载托盘图标、系统托盘菜单（含「重启软件」）、宽度和位置菜单 | 菜单命令应回到控制器统一处理 |
@@ -376,9 +379,19 @@ WebView2 模式的站点切换使用独立遮罩：先把目标会话显示出�
 - `AnimProxy` 在 `begin_width_overlay` 内一次性预建覆盖起止区间的包络 32bpp DIB 画布（仅在快速连击导致新包络更大时通过 `rebuild_width_canvas` 重建）；动画每帧零分配、零像素循环，位置/尺寸变化时裁切提交 `UpdateLayeredWindow`，仅改透明度时零上传更新 GPU Alpha。
 - `WidthResizeAnim` 使用 `ease_out_quart`（时长钳位 `150..=180 ms`），尾部 `35 ms` 淡出从 `55%` 进度开始重叠（`ease_out_cubic`），跳过 `(cur_x, cur_w)` 未变化的冗余帧，所有打断路径（收起、切站、重载布局、打开切换器/设置弹窗）均调用 `cancel_width_anim` 清理遮罩。
 
+### 8.11 Windows 安装版与配置目录分流（`v1.6.1`）
+
+- 安装脚本 `installer/TopPeek.iss`（Inno Setup 6，**UTF-8 with BOM**）支持 `/DAppVersion`、`/DAppTag`、`/DSourceExe`、`/DOutputDir` 覆写；`.gitattributes` 已标记 `installer/*.iss linguist-vendored`。
+- 默认 `PrivilegesRequired=lowest`（免 UAC 当前用户安装至 `{autopf}\TopPeek`），`PrivilegesRequiredOverridesAllowed=dialog` 允许切为所有用户安装。
+- 不设置 `AppMutex`（避免升级向导启动前被拦截），改由 `PrepareToInstall` / `InitializeUninstall` 调用 `CloseRunningTopPeek` 向 `TopHoverPanelController` 发送 `WM_CLOSE` 并轮询等待最多 2000ms 优雅退出；`RestartApplications=no`，`[Run]` 带 `runasoriginaluser` 确保提权安装后降权以原桌面用户启动。
+- `ssPostInstall` 写入 `{app}\.installed` 标记文件；若 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\TopPeek` 已存在则自动刷新为新安装路径（迁移接管）。卸载时在 `usUninstall` 显式调用 `RegDeleteValue` 清理自启项，`usPostUninstall` 非静默模式下弹窗（默认 `IDNO`）询问是否删除 `%LOCALAPPDATA%\TopPeek`。
+- `src/config.rs` 的 `config_path()` 解析优先级：`portable.txt`（显式便携）→ `.installed`（安装版，`%LOCALAPPDATA%\TopPeek\config.ini`）→ 同目录 `config.ini` → 可写目录（便携单文件）→ `%LOCALAPPDATA%\TopPeek\config.ini`（只读目录兜底）→ 当前目录 `config.ini`。全部 5 处 `fs::write` 路径写入前调用 `ensure_parent_dir(path)`。
+- `is_autostart_enabled()` 实际读取 `REG_SZ` 宽字符串、去首尾空白与成对引号、统一 `/`→`\`，与 `current_exe()` 做大小写不敏感精确比对。
+- `src/webview_host.rs` 新增 `resolve_relative_base()`：安装模式（配置目录与 EXE 目录不同）下 `user_data_dir` 与 `resolve_download_dir` 的相对路径基于配置目录解析；`script_dirs` 按 `[data_dir_parent/scripts, cfg_dir/scripts, exe_dir/scripts]` 去重并保证 `exe_dir/scripts` 最高优先级。
+
 ## 9. 配置、站点与图标
 
-默认配置文件是与 EXE 同目录的 `config.ini`。当前主要默认值为：
+便携版默认配置文件是与 EXE 同目录的 `config.ini`；安装版（存在 `.installed`）或只读目录默认位于 `%LOCALAPPDATA%\TopPeek\config.ini`（完整解析顺序见 8.11）。当前主要默认值为：
 
 | 配置项 | 默认值 | 说明 |
 |---|---|---|
@@ -390,8 +403,8 @@ WebView2 模式的站点切换使用独立遮罩：先把目标会话显示出�
 | `Theme` | `light` | 支持 `light` 与 `dark` |
 | `OpacityPct` | `100` | 面板不透明度，范围 30–100 |
 | `HotZonePx` | `2` | 主屏顶部触发厚度 |
-| `HotZoneStartPct` | `75` | 热区水平起点 |
-| `HotZoneEndPct` | `100` | 热区水平终点 |
+| `HotZoneStartPct` | `22.5` | 热区水平起点（默认跟随居中 55% 面板） |
+| `HotZoneEndPct` | `77.5` | 热区水平终点（默认跟随居中 55% 面板） |
 | `ShowDelayMs` | `200` | 鼠标停留后弹出延迟 |
 | `HideDelayMs` | `120` | 鼠标离开后隐藏延迟 |
 | `AnimDurationMs` | `160` | 动画时长 |
@@ -503,6 +516,9 @@ WebView2 模式的站点切换使用独立遮罩：先把目标会话显示出�
 21. **GDI `BitBlt` 到 32bpp DIB 后必须补齐 Alpha。** 从不透明屏幕 DDB 拷贝进 `CreateDIBSection` 会把字节 3 留成 `0x00`，提交 `UpdateLayeredWindow(ULW_ALPHA)` 前需把贴入区域 OR `0xFF00_0000`。
 22. **WebView2 5% 缩放必须关闭原生固定档位。** 仅开 `SetIsZoomControlEnabled(1)` 会沿用 Chromium 固定缩放表；需设为 `0` 并通过脚本与加速键自行接管步进。
 23. **宽度缩扩动画禁止逐帧调用 `ctrl.SetBounds`。** 应在第 0ms 后台预扩 WebView2 并由 `AnimProxy` 包络画布遮罩过渡，打断路径必须调用 `cancel_width_anim` 避免遮罩残留。
+24. **Inno Setup 脚本必须保持 UTF-8 with BOM 且不加 `AppMutex`。** 否则中文乱码或覆盖升级时向导会被直接阻塞；应保留 `CloseRunningTopPeek` 与 `runasoriginaluser`。
+25. **安装版 `config.ini` 写入前必须确保父目录存在。** 首次启动时 `%LOCALAPPDATA%\TopPeek` 可能尚未创建，须经 `ensure_parent_dir`。
+26. **版本号必须使用严格三段式 SemVer（`MAJOR.MINOR.PATCH`）。** `Cargo.toml` 和 `src/updater.rs::parse_semver()` 均不接受四段式版本号（如 `1.6.1.1`）。
 
 ## 11. 构建、检查和验收
 
@@ -562,6 +578,9 @@ cargo build --release --locked
 20. 顶栏右键「复制当前链接」「回到首页」「静音此标签 / 取消静音」正常工作；静音角标在重排、编辑 URL、删除站点后位置准确；`Alt+Left/Right` 与鼠标侧键可前进后退。
 21. 外链打开策略切换为「默认浏览器打开」后，普通新窗口外链在默认浏览器打开且 OAuth 尺寸弹窗仍保留面板内；按住 `Ctrl` 点击链接强制用默认浏览器打开。
 22. 快速连击顶栏缩小/增大宽度按钮，全程无黑影、无掉帧、无遮罩残留；托盘「重启软件」可正常退出并拉起新实例。
+23. 全新默认配置（空 `config.ini`）启动时，默认热区为 `22.5%–77.5%`，与默认居中 `55%` 宽面板对齐。
+24. 安装版（`TopPeek-*-setup-x64.exe`）覆盖升级运行中的 TopPeek 时自动优雅退出旧进程、安装后以原桌面用户启动且配置保留在 `%LOCALAPPDATA%\TopPeek\`。
+25. 卸载安装版时清理 `HKCU\...\Run\TopPeek` 自启项，非静默卸载弹窗默认选「否」不误删用户数据。
 
 ## 12. 发布流程
 
@@ -571,11 +590,12 @@ cargo build --release --locked
 
 一次正常发布需要同步：
 
-1. `Cargo.toml` 的包版本。
+1. `Cargo.toml` 的包版本（严格三段式 SemVer）。
 2. `Cargo.lock` 中 `TopPeek` 包的版本。
-3. [CHANGELOG.md](CHANGELOG.md) 顶部精确的 `## vX.Y.Z` 标题。
-4. 功能、平台或体积表述变化时，同步中文和英文 README。
-5. 工作流中存在固定文案时，检查它是否适用于本次版本。
+3. `installer/TopPeek.iss` 中的默认宏 `#define AppVersion "X.Y.Z"`（保持 UTF-8 with BOM）。
+4. [CHANGELOG.md](CHANGELOG.md) 顶部精确的 `## vX.Y.Z` 标题。
+5. 功能、平台或体积表述变化时，同步中文和英文 README。
+6. 工作流中存在固定文案时，检查它是否适用于本次版本。
 
 Release 工作流从 CHANGELOG 中读取与标签一致的 `## vX.Y.Z` 小节作为更新内容。标题不匹配时可能退回 Git 提交记录，导致发布说明不准确。
 
@@ -593,13 +613,14 @@ Release 工作流从 CHANGELOG 中读取与标签一致的 `## vX.Y.Z` 小节作
 8. 下载 CI 实际生成的 EXE、ZIP 和校验文件，核对 ZIP 内容与 SHA-256。
 9. 把官方 Release EXE 覆盖到 `D:\APP\TopHoverPanel`：先把旧 EXE 移到 `D:\APP\TopHoverPanel-backup`，保留 `config.ini` 不动；程序运行时不要强行结束进程，覆盖后提醒用户重启生效。
 
-`.github/workflows/release.yml` 在推送 `v*` 标签或手动触发时运行。它使用 `windows-latest`、Rust stable 和 `x86_64-pc-windows-msvc`，在静态 CRT 环境下构建，并生成：
+`.github/workflows/release.yml` 在推送 `v*` 标签或手动触发时运行。它使用 `windows-latest`、Rust stable 和 `x86_64-pc-windows-msvc`，在静态 CRT 环境下构建，并自动查找/安装 Inno Setup 6（`ISCC.exe`）生成：
 
-- `TopPeek.exe`
-- `TopPeek-vX.Y.Z-windows-x64.zip`
+- `TopPeek-vX.Y.Z-setup-x64.exe`（Windows 安装版，推荐）
+- `TopPeek.exe`（单文件便携版）
+- `TopPeek-vX.Y.Z-windows-x64.zip`（便携版压缩包，内含 EXE 与 README）
 - `SHA256SUMS.txt`
 
-ZIP 内包含 EXE 和 README。已存在的同名 Release 会更新资产和说明；新标签会创建 Release。
+已存在的同名 Release 会更新资产和说明；新标签会创建 Release。
 
 工作流内部目前只执行 `cargo test --locked`，没有把格式化和 Clippy 设成远程门禁。CI 成功不等于所有质量检查已通过；涉及格式、Clippy 或实机行为时仍需本地补做。
 
