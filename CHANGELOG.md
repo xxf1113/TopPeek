@@ -1,5 +1,9 @@
 # 更新日志 (Changelog)
 
+## v1.6.2
+- **默认触发区域改为跟随面板**：默认 `HotZoneStartPct` / `HotZoneEndPct` 由 `75`–`100`（右上角）调整为 `22.5`–`77.5`，与默认水平居中、宽度 `55%` 的面板保持对齐（已有 `config.ini` 不受影响）。
+- **文档更新**：同步更新中英文 README，补充 Windows 安装版（`TopPeek-*-setup-x64.exe`）下载与数据目录说明，以及默认居中触发区域描述。
+
 ## v1.6.1
 - **新增 Windows 安装版（Inno Setup 6）**：GitHub Releases 同步提供 `TopPeek-v1.6.1-setup-x64.exe` 安装包（与单文件便携版并存），默认当前用户免 UAC 安装、支持切换为所有用户安装（安装完成后自动降权以原桌面用户启动），提供开始菜单/桌面快捷方式、可选开机自启、覆盖升级前自动优雅退出旧进程及卸载时可选清理用户数据。
 - **安装版与便携版配置目录分流**：安装版自动将 `config.ini`、`favicons/` 与 `scripts/` 归集至 `%LOCALAPPDATA%\TopPeek\`，避免安装到只读目录（如 `Program Files`）写盘失败且覆盖升级不丢配置；便携版（同目录存在 `portable.txt`、`config.ini` 或可写目录）完全保持原有行为。
