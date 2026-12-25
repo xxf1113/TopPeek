@@ -4,7 +4,7 @@
 
 TopPeek 是一个从 Windows 屏幕顶边滑出的网页面板。写文档、开会或敲代码时，把鼠标贴到屏幕顶边，或按 `Ctrl + Alt + Space`，常用网页就会出现在当前窗口上方。鼠标移开后面板自动收起，手头的工作不被打断。
 
-[下载 Windows x64 单文件版](https://github.com/xxf1113/TopPeek/releases/latest/download/TopPeek.exe) · [最新版与校验文件](https://github.com/xxf1113/TopPeek/releases/latest) · [更新日志](https://github.com/xxf1113/TopPeek/blob/main/CHANGELOG.md) · [English](https://github.com/xxf1113/TopPeek/blob/main/README.en.md)
+[下载 Windows 安装版 / 最新 Release](https://github.com/xxf1113/TopPeek/releases/latest) · [单文件便携版 TopPeek.exe](https://github.com/xxf1113/TopPeek/releases/latest/download/TopPeek.exe) · [更新日志](https://github.com/xxf1113/TopPeek/blob/main/CHANGELOG.md) · [English](https://github.com/xxf1113/TopPeek/blob/main/README.en.md)
 <img width="1434" height="1094" alt="image" src="https://github.com/user-attachments/assets/a473d74b-5a84-4ce9-842c-b65a18e92b2d" />
 <img width="978" height="373" alt="file-20261223161756118" src="https://github.com/user-attachments/assets/0c724847-9d50-4620-b3ea-dcde91076e0e" />
 #### 长按tab
@@ -26,8 +26,8 @@ TopPeek 是一个从 Windows 屏幕顶边滑出的网页面板。写文档、开
 
 ## 第一次使用
 
-1. **运行程序**：下载 `TopPeek.exe`，放进一个有写入权限的固定文件夹，双击运行。程序常驻系统托盘，首次运行会在同目录生成 `config.ini`。
-2. **展开面板**：把鼠标贴到**主显示器顶边**（默认是顶边最右侧的四分之一区域），停留约 200 毫秒；也可以直接按 `Ctrl + Alt + Space`。
+1. **安装或运行程序**：推荐在 [Releases](https://github.com/xxf1113/TopPeek/releases/latest) 下载 `TopPeek-*-setup-x64.exe` 安装版（默认免管理员权限安装，配置与数据保存在 `%LOCALAPPDATA%\TopPeek\`）；也可以直接下载单文件便携版 `TopPeek.exe`，放进有写入权限的固定文件夹双击运行（首次运行会在同目录生成 `config.ini`）。
+2. **展开面板**：把鼠标贴到**主显示器顶边**（默认跟随面板水平居中，即 `22.5%–77.5%` 区域），停留约 200 毫秒；也可以直接按 `Ctrl + Alt + Space`。
 3. **安排站点**：在顶栏右键 →「新增网址」，加入常用的 AI 网站、待办清单或文档站。拖动标签可以调整顺序，右键已有标签可以编辑或删除。
 4. **收起面板**：鼠标移开约 120 毫秒后自动收起。想对照原文慢慢看，先点图钉固定；需要立即收起时按 `Esc` 或点顶栏右侧的收起按钮。
 

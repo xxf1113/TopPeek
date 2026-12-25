@@ -6,12 +6,12 @@
 
 TopPeek slides down from the top edge of your screen. Put the pointer on the top edge (or press `Ctrl + Alt + Space`) to reveal your favorite sites above the current window. Move the pointer away and the panel hides automatically, leaving your work in place.
 
-[Download Windows x64](https://github.com/xxf1113/TopPeek/releases/latest/download/TopPeek.exe) · [Latest release and checksums](https://github.com/xxf1113/TopPeek/releases/latest) · [Changelog](https://github.com/xxf1113/TopPeek/blob/main/CHANGELOG.md)
+[Download Installer / Latest Release](https://github.com/xxf1113/TopPeek/releases/latest) · [Portable TopPeek.exe](https://github.com/xxf1113/TopPeek/releases/latest/download/TopPeek.exe) · [Changelog](https://github.com/xxf1113/TopPeek/blob/main/CHANGELOG.md)
 
 ## Highlights
 
 - **Bring your own sites**: ChatGPT, Gemini, DeepSeek, Todoist, documentation sites, or anything else you open in a browser. TopPeek shows the real web pages and uses your existing site logins; no model API key is required.
-- **Hover or hotkey**: Move the pointer to the top edge of the primary monitor (the rightmost quarter by default), or press `Ctrl + Alt + Space` to toggle the panel.
+- **Hover or hotkey**: Move the pointer to the top edge of the primary monitor (centered to match the default 55% panel, 22.5%–77.5%), or press `Ctrl + Alt + Space` to toggle the panel.
 - **Screenshot to AI**: Press `Ctrl + Alt + A`, drag a screen region, and TopPeek expands the configured target site and attempts to paste the image into its input box. It never presses Enter for you.
 - **Site switching**: Click tabs or use short `Tab` / `Shift + Tab`. Hold `Tab` for about 180 ms to open the three-column site switcher.
 - **Pin, move, resize, fade**: Pin the panel to keep it open, drag the top bar to move it horizontally, drag its side edges to resize, and scroll over the top bar to adjust panel opacity in 5% steps (30–100%).
@@ -22,8 +22,8 @@ TopPeek slides down from the top edge of your screen. Put the pointer on the top
 
 ## First Run
 
-1. Put `TopPeek.exe` in a permanent writable folder and run it. It lives in the system tray and creates `config.ini` next to itself on first launch.
-2. Move the pointer to the top edge of the primary monitor (rightmost quarter by default), or press `Ctrl + Alt + Space`.
+1. **Install or run**: Download the `TopPeek-*-setup-x64.exe` installer from [Releases](https://github.com/xxf1113/TopPeek/releases/latest) (recommended; installs per-user without UAC by default and stores config/data in `%LOCALAPPDATA%\TopPeek\`), or download the portable `TopPeek.exe` into a permanent writable folder (creates `config.ini` next to itself on first launch).
+2. Move the pointer to the top edge of the primary monitor (centered 22.5%–77.5% by default), or press `Ctrl + Alt + Space`.
 3. Right-click the top bar and choose **Add URL...** to add your sites. Drag tabs to reorder, or right-click a tab to edit/delete it.
 4. Move the pointer away to auto-hide, or pin the panel to keep it visible. Press `Esc` or click the hide button to close it immediately.
 
