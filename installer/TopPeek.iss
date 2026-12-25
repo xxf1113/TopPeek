@@ -1,7 +1,7 @@
 ﻿; TopPeek Windows 安装脚本（Inno Setup 6）
 
 #ifndef AppVersion
-  #define AppVersion "1.5.5"
+  #define AppVersion "1.6.0"
 #endif
 #ifndef AppTag
   #define AppTag "v" + AppVersion
@@ -35,7 +35,6 @@ LicenseFile=..\LICENSE
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
-AppMutex=Local\TopHoverPanel_SingleInstance_v1
 CloseApplications=yes
 RestartApplications=yes
 
@@ -58,7 +57,6 @@ Name: "{autodesktop}\TopPeek"; Filename: "{app}\TopPeek.exe"; Tasks: desktopicon
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "TopPeek"; ValueData: """{app}\TopPeek.exe"""; Tasks: autostart; Flags: uninsdeletevalue
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "TopPeek"; Flags: uninsdeletevalue dontcreatekey
 
 [UninstallDelete]
 Type: files; Name: "{app}\.installed"
@@ -107,6 +105,8 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   DataDir: String;
 begin
+  if CurUninstallStep = usUninstall then
+    RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'TopPeek');
   if (CurUninstallStep = usPostUninstall) and (not UninstallSilent) then
   begin
     DataDir := ExpandConstant('{localappdata}\TopPeek');
