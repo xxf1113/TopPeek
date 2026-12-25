@@ -278,10 +278,60 @@ impl Default for Config {
     }
 }
 
+fn local_app_data_dir() -> Option<PathBuf> {
+    let v = std::env::var_os("LOCALAPPDATA")?;
+    if v.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(v).join("TopPeek"))
+}
+
+fn dir_is_writable(dir: &Path) -> bool {
+    let probe = dir.join(format!(".toppeek_write_probe_{}", std::process::id()));
+    let ok = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+        .is_ok();
+    if ok {
+        let _ = fs::remove_file(&probe);
+    }
+    ok
+}
+
+fn ensure_parent_dir(path: &Path) {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = fs::create_dir_all(parent);
+        }
+    }
+}
+
 pub fn config_path() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            return dir.join("config.ini");
+        if let Some(exe_dir) = exe.parent() {
+            // 1. 显式便携模式
+            if exe_dir.join("portable.txt").exists() {
+                return exe_dir.join("config.ini");
+            }
+            // 2. 安装版模式
+            if exe_dir.join(".installed").exists() {
+                if let Some(dir) = local_app_data_dir() {
+                    return dir.join("config.ini");
+                }
+            }
+            // 3. 兼容现有便携 / 开发目录
+            if exe_dir.join("config.ini").exists() {
+                return exe_dir.join("config.ini");
+            }
+            // 4. 单文件放可写目录时保持便携体验
+            if dir_is_writable(exe_dir) {
+                return exe_dir.join("config.ini");
+            }
+            // 5. 只读目录兜底
+            if let Some(dir) = local_app_data_dir() {
+                return dir.join("config.ini");
+            }
         }
     }
     PathBuf::from("config.ini")
@@ -408,6 +458,7 @@ pub fn load_or_create_config(path: &Path) -> Config {
             cfg
         }
         Err(_) => {
+            ensure_parent_dir(path);
             let _ = fs::write(path, DEFAULT_CONFIG_INI);
             parse_ini(DEFAULT_CONFIG_INI)
         }
@@ -805,6 +856,7 @@ pub fn update_ini_key(
     if had_trailing_newline {
         out.push_str(eol);
     }
+    ensure_parent_dir(path);
     fs::write(path, out).is_ok()
 }
 
@@ -889,6 +941,7 @@ pub fn save_ini_sites(path: &Path, sites: &[SiteEntry]) -> bool {
     if had_trailing_newline {
         out.push_str(eol);
     }
+    ensure_parent_dir(path);
     fs::write(path, out).is_ok()
 }
 
@@ -995,6 +1048,7 @@ pub fn save_ini_screenshot_prompts(path: &Path, prompts: &[ScreenshotPrompt]) ->
     if had_trailing_newline {
         out.push_str(eol);
     }
+    ensure_parent_dir(path);
     fs::write(path, out).is_ok()
 }
 
@@ -1070,6 +1124,7 @@ pub fn save_ini_site_zoom(
     if had_trailing_newline {
         out.push_str(eol);
     }
+    ensure_parent_dir(path);
     fs::write(path, out).is_ok()
 }
 

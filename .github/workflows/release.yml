@@ -73,11 +73,49 @@ jobs:
           $distExe = "dist\TopPeek.exe"
           $zipName = "TopPeek-$tag-windows-x64.zip"
           $distZip = "dist\$zipName"
+          $setupName = "TopPeek-$tag-setup-x64.exe"
+          $distSetup = "dist\$setupName"
 
           Copy-Item -Path $exePath -Destination $distExe -Force
           Compress-Archive -Path $distExe, "README.md" -DestinationPath $distZip -Force
 
-          $sums = foreach ($file in @($distExe, $distZip)) {
+          $iscc = @(
+            'C:\Program Files (x86)\Inno Setup 6\ISCC.exe',
+            'C:\Program Files\Inno Setup 6\ISCC.exe'
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+            if ($cmd) { $iscc = $cmd.Source }
+          }
+          if (-not $iscc) {
+            Write-Host "Inno Setup 6 not found, installing via Chocolatey..."
+            choco install innosetup -y
+            if ($LASTEXITCODE -ne 0) {
+              throw "Failed to install Inno Setup 6"
+            }
+            $iscc = @(
+              'C:\Program Files (x86)\Inno Setup 6\ISCC.exe',
+              'C:\Program Files\Inno Setup 6\ISCC.exe'
+            ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+            if (-not $iscc) {
+              $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+              if ($cmd) { $iscc = $cmd.Source }
+            }
+          }
+          if (-not $iscc) {
+            throw "ISCC.exe not found"
+          }
+
+          $appVersion = ($tag.TrimStart('v') -split '-', 2)[0]
+          $absExe = (Resolve-Path $exePath).Path
+          $absDist = (Resolve-Path "dist").Path
+          Write-Host "Building installer with $iscc (AppVersion=$appVersion, AppTag=$tag)..."
+          & $iscc "/DAppVersion=$appVersion" "/DAppTag=$tag" "/DSourceExe=$absExe" "/DOutputDir=$absDist" "installer\TopPeek.iss"
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path $distSetup)) {
+            throw "Failed to build installer at $distSetup"
+          }
+
+          $sums = foreach ($file in @($distSetup, $distExe, $distZip)) {
             $hash = (Get-FileHash -Path $file -Algorithm SHA256).Hash.ToLowerInvariant()
             $leaf = Split-Path -Path $file -Leaf
             "$hash  $leaf"
@@ -143,11 +181,12 @@ jobs:
           > **提示**：首次双击运行 `TopPeek.exe` 时会自动在同目录生成默认 `config.ini`，可直接按需修改或通过托盘菜单「重新加载配置」热更新。
 
           ### 下载说明
-          - `__ZIP_NAME__`：包含 `TopPeek.exe` 与 `README.md` 的压缩包
+          - `__SETUP_NAME__`：Windows 安装版（推荐，支持开始菜单、桌面快捷方式与开机自启；配置与数据位于 `%LOCALAPPDATA%\TopPeek`）
+          - `__ZIP_NAME__`：便携版压缩包（包含 `TopPeek.exe` 与 `README.md`）
           - `TopPeek.exe`：单文件便携版（Windows x64）
           - `SHA256SUMS.txt`：文件 SHA-256 校验值
           '@
-          $notes = $notes.Replace('__TAG__', $tag).Replace('__ZIP_NAME__', $zipName).Replace('__CHANGELOG__', $changelogBlock)
+          $notes = $notes.Replace('__TAG__', $tag).Replace('__SETUP_NAME__', $setupName).Replace('__ZIP_NAME__', $zipName).Replace('__CHANGELOG__', $changelogBlock)
           $notes | Set-Content -Path "dist\RELEASE_NOTES.md" -Encoding UTF8
 
       - name: Create or update GitHub Release
@@ -156,6 +195,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = $env:RELEASE_TAG
+          $setupPath = "dist\TopPeek-$tag-setup-x64.exe"
           $zipPath = "dist\TopPeek-$tag-windows-x64.zip"
           $exePath = "dist\TopPeek.exe"
           $sumsPath = "dist\SHA256SUMS.txt"
@@ -168,11 +208,11 @@ jobs:
           $ErrorActionPreference = $prevPref
 
           if ($exists) {
-            gh release upload $tag $exePath $zipPath $sumsPath --clobber
+            gh release upload $tag $setupPath $exePath $zipPath $sumsPath --clobber
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             gh release edit $tag --title "TopPeek $tag" --notes-file $notesPath
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } else {
-            gh release create $tag $exePath $zipPath $sumsPath --title "TopPeek $tag" --notes-file $notesPath
+            gh release create $tag $setupPath $exePath $zipPath $sumsPath --title "TopPeek $tag" --notes-file $notesPath
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
