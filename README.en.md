@@ -132,8 +132,8 @@ OpacityPct=100
 
 [Trigger]
 HotZonePx=2
-HotZoneStartPct=75
-HotZoneEndPct=100
+HotZoneStartPct=22.5
+HotZoneEndPct=77.5
 ShowDelayMs=200
 HideDelayMs=120
 AnimDurationMs=160

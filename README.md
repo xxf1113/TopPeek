@@ -15,7 +15,7 @@ TopPeek 是一个从 Windows 屏幕顶边滑出的网页面板。写文档、开
 ## TopPeek 能做什么
 
 - **问 AI、记待办、查资料**：把 ChatGPT、Gemini、DeepSeek、Todoist、文档站等常用网页放在一起，不用在多个浏览器窗口间来回切换。TopPeek 直接打开网站页面，不需要给它配置模型 API Key。
-- **全局热键呼出**：默认按 `Ctrl + Alt + Space` 随时展开或收起面板；也可以把鼠标贴到主显示器顶边右侧热区触发。
+- **全局热键呼出**：默认按 `Ctrl + Alt + Space` 随时展开或收起面板；也可以把鼠标贴到主显示器顶边热区触发（默认跟随面板水平居中，宽度 `55%`，即 `22.5%–77.5%`）。
 - **截图直接发给 AI**：默认按 `Ctrl + Alt + A` 框选屏幕区域，TopPeek 会展开指定站点，并尝试把截图粘贴进网页输入框，不会自动按回车发送。
 - **多站点切换**：点击标签、短按 `Tab` / `Shift + Tab` 切换站点；长按 `Tab` 弹出三列磁贴切换器，适合收藏了较多站点时快速定位。
 - **固定与缩放**：点击图钉把面板固定在屏幕上；拖动顶栏空白处调整水平位置，拖动左右边缘调整宽度；在顶栏滚动滚轮还能调节面板不透明度。
@@ -139,8 +139,8 @@ OpacityPct=100
 
 [Trigger]
 HotZonePx=2
-HotZoneStartPct=75
-HotZoneEndPct=100
+HotZoneStartPct=22.5
+HotZoneEndPct=77.5
 ShowDelayMs=200
 HideDelayMs=120
 AnimDurationMs=160
