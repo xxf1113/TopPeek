@@ -20,7 +20,7 @@ mod webview_host;
 
 use crate::webview_host::{
     PanelHost, WM_APP_HOST_DPI, WM_APP_HOST_ENV_FAILED, WM_APP_HOST_ESC, WM_APP_HOST_FAVICON,
-    WM_APP_HOST_SCREENSHOT_FALLBACK, WM_APP_HOST_TAB,
+    WM_APP_HOST_SCREENSHOT_FALLBACK, WM_APP_HOST_TAB, WM_APP_HOST_ZOOM,
 };
 use animator::{
     animation_frame, animation_progress, capture_screen_rect, slide_distance, wake_threshold,
@@ -28,9 +28,9 @@ use animator::{
 };
 use config::{
     config_path, format_dimension, format_horizontal_pos, format_pct_value, format_theme,
-    load_or_create_config, normalize_hot_zone, save_ini_screenshot_prompts, save_ini_sites,
-    update_ini_key, AnimStyle, Config, Dimension, HorizontalPos, HostType, HotkeySpec, SiteEntry,
-    Theme,
+    load_or_create_config, normalize_hot_zone, save_ini_screenshot_prompts, save_ini_site_zoom,
+    save_ini_sites, update_ini_key, AnimStyle, Config, Dimension, HorizontalPos, HostType,
+    HotkeySpec, SiteEntry, Theme,
 };
 use edge::{
     activate_edge_window, apply_edge_window_theme, close_edge_window, find_edge_exe,
@@ -62,10 +62,17 @@ use tray::{
 use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM,
+    CloseHandle, GetLastError, GlobalFree, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT,
+    WPARAM,
 };
 use windows_sys::Win32::Graphics::GdiPlus::{GdiplusShutdown, GdiplusStartup, GdiplusStartupInput};
+use windows_sys::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Memory::{
+    GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE,
+};
 use windows_sys::Win32::System::Threading::{CreateMutexW, Sleep};
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows_sys::Win32::UI::Controls::{
@@ -123,6 +130,37 @@ static TAB_IS_HELD: AtomicBool = AtomicBool::new(false);
 static TAB_FORWARD: AtomicBool = AtomicBool::new(true);
 static TAB_SWITCHER_OPEN: AtomicBool = AtomicBool::new(false);
 static TAB_HOLD_DONE: AtomicBool = AtomicBool::new(false);
+
+fn copy_text_to_clipboard(hwnd: HWND, text: &str) -> bool {
+    const CF_UNICODETEXT: u32 = 13;
+    let wide = to_wide(text);
+    let bytes = wide.len() * std::mem::size_of::<u16>();
+    unsafe {
+        if OpenClipboard(hwnd) == 0 {
+            return false;
+        }
+        let hmem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if hmem.is_null() {
+            CloseClipboard();
+            return false;
+        }
+        let ptr = GlobalLock(hmem) as *mut u16;
+        if ptr.is_null() {
+            GlobalFree(hmem);
+            CloseClipboard();
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
+        GlobalUnlock(hmem);
+        EmptyClipboard();
+        let ok = !SetClipboardData(CF_UNICODETEXT, hmem).is_null();
+        if !ok {
+            GlobalFree(hmem);
+        }
+        CloseClipboard();
+        ok
+    }
+}
 
 fn is_left_mouse_down() -> bool {
     unsafe { (GetAsyncKeyState(VK_LBUTTON as i32) as u16 & 0x8000) != 0 }
@@ -2521,6 +2559,13 @@ impl AppState {
             } else if reorder.changed {
                 save_ini_sites(&self.cfg_path, &self.cfg.sites);
                 let _ = self.register_site_hotkeys();
+                if self.webview_mode() {
+                    self.sync_web_sites();
+                    if let Some(host) = &mut self.host {
+                        host.set_active(self.active_site);
+                    }
+                    self.sync_muted_badges();
+                }
             }
             return;
         }
@@ -2551,6 +2596,13 @@ impl AppState {
                 reorder.current_idx = target;
                 reorder.changed = true;
                 self.tab_reorder = Some(reorder);
+                if self.webview_mode() {
+                    self.sync_web_sites();
+                    if let Some(host) = &mut self.host {
+                        host.set_active(self.active_site);
+                    }
+                    self.sync_muted_badges();
+                }
                 if let Some(tb) = &mut self.tab_bar {
                     tb.set_dragging_site(Some(target));
                     tb.update_data(
@@ -2611,8 +2663,41 @@ impl AppState {
             AppendMenuW(menu, MF_STRING, 1, to_wide("新增网址...").as_ptr());
             if let Some(idx) = valid_site_idx {
                 let site = &self.cfg.sites[idx];
+                let webview_flags = if self.webview_mode() { 0 } else { MF_GRAYED };
                 AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
                 AppendMenuW(menu, MF_STRING, 5, to_wide("在默认浏览器打开").as_ptr());
+                AppendMenuW(menu, MF_STRING, 6, to_wide("复制当前链接").as_ptr());
+                AppendMenuW(
+                    menu,
+                    MF_STRING | webview_flags,
+                    7,
+                    to_wide("回到首页").as_ptr(),
+                );
+                let is_muted = self
+                    .host
+                    .as_ref()
+                    .map(|h| h.site_is_muted(idx))
+                    .unwrap_or(false);
+                let mute_label = if is_muted {
+                    "取消静音"
+                } else {
+                    "静音此标签"
+                };
+                AppendMenuW(
+                    menu,
+                    MF_STRING | webview_flags,
+                    8,
+                    to_wide(mute_label).as_ptr(),
+                );
+                if self.webview_mode()
+                    && self
+                        .host
+                        .as_ref()
+                        .is_some_and(|h| h.site_zoom_pct(idx) != 100)
+                {
+                    AppendMenuW(menu, MF_STRING, 9, to_wide("重置缩放 (100%)").as_ptr());
+                }
+                AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
                 AppendMenuW(
                     menu,
                     MF_STRING,
@@ -2683,6 +2768,49 @@ impl AppState {
             5 => {
                 if let Some(idx) = valid_site_idx {
                     opened_external = self.open_site_in_default_browser(idx);
+                }
+            }
+            6 => {
+                if let Some(idx) = valid_site_idx {
+                    if let Some(url) = self.resolve_site_http_url(idx) {
+                        if copy_text_to_clipboard(self.controller_hwnd, &url) {
+                            if let Some(tb) = &mut self.tab_bar {
+                                tb.show_status_hint("已复制链接");
+                            }
+                        }
+                    }
+                }
+            }
+            7 => {
+                if let Some(idx) = valid_site_idx {
+                    if let Some(host) = &self.host {
+                        let _ = host.navigate_site_home(idx);
+                    }
+                }
+            }
+            8 => {
+                if let Some(idx) = valid_site_idx {
+                    let toggled = self
+                        .host
+                        .as_ref()
+                        .and_then(|h| h.toggle_site_mute(idx));
+                    if toggled.is_some() {
+                        self.sync_muted_badges();
+                    }
+                }
+            }
+            9 => {
+                if let Some(idx) = valid_site_idx {
+                    if let Some(host) = &self.host {
+                        host.reset_site_zoom(idx);
+                    }
+                    if let Some(site) = self.cfg.sites.get(idx) {
+                        self.cfg.site_zoom.remove(&site.url);
+                        let _ = save_ini_site_zoom(&self.cfg_path, &self.cfg.site_zoom);
+                    }
+                    if let Some(tb) = &mut self.tab_bar {
+                        tb.show_status_hint("缩放 100%");
+                    }
                 }
             }
             1 => {
@@ -2795,6 +2923,7 @@ impl AppState {
                                         host.set_active(idx);
                                     }
                                 }
+                                self.sync_muted_badges();
                             } else if idx == self.active_site {
                                 if let Some(new_hwnd) = self.ensure_site_window(idx) {
                                     let insets = self.current_insets();
@@ -2851,6 +2980,7 @@ impl AppState {
                             if let Some(host) = &mut self.host {
                                 host.set_active(self.active_site);
                             }
+                            self.sync_muted_badges();
                         } else if deleting_active {
                             if let Some(new_hwnd) = self.ensure_site_window(self.active_site) {
                                 let insets = self.current_insets();
@@ -3792,7 +3922,13 @@ impl AppState {
         }
     }
 
-    fn open_site_in_default_browser(&self, idx: usize) -> bool {
+    fn sync_muted_badges(&mut self) {
+        if let (Some(host), Some(tb)) = (&self.host, &mut self.tab_bar) {
+            tb.set_muted_sites(&host.muted_flags());
+        }
+    }
+
+    fn resolve_site_http_url(&self, idx: usize) -> Option<String> {
         let live = if self.webview_mode() {
             self.host.as_ref().and_then(|h| h.site_current_url(idx))
         } else {
@@ -3804,10 +3940,18 @@ impl AppState {
         let bytes = url.as_bytes();
         let is_http = (bytes.len() > 7 && bytes[..7].eq_ignore_ascii_case(b"http://"))
             || (bytes.len() > 8 && bytes[..8].eq_ignore_ascii_case(b"https://"));
-        if !is_http {
+        if is_http {
+            Some(url)
+        } else {
             crate::trace(&format!("顶栏右键: 跳过无效站点 URL #{idx}: {url}"));
-            return false;
+            None
         }
+    }
+
+    fn open_site_in_default_browser(&self, idx: usize) -> bool {
+        let Some(url) = self.resolve_site_http_url(idx) else {
+            return false;
+        };
         unsafe {
             ShellExecuteW(
                 null_mut(),
@@ -4130,6 +4274,20 @@ unsafe extern "system" fn controller_wnd_proc(
                     "TopPeek",
                     "未能自动注入图片，截图已复制到剪贴板，请按 Ctrl+V 粘贴",
                 );
+            }
+            0
+        }
+        WM_APP_HOST_ZOOM => {
+            if let Some((url, pct)) = state.host.as_ref().and_then(|h| h.take_zoom_event()) {
+                if pct == 100 {
+                    state.cfg.site_zoom.remove(&url);
+                } else {
+                    state.cfg.site_zoom.insert(url, pct);
+                }
+                let _ = save_ini_site_zoom(&state.cfg_path, &state.cfg.site_zoom);
+                if let Some(tb) = &mut state.tab_bar {
+                    tb.show_status_hint(&format!("缩放 {pct}%"));
+                }
             }
             0
         }

@@ -15,6 +15,7 @@ use crate::config::{Config, SiteEntry, Theme};
 use crate::monitor::{MonitorInfo, PanelGeometry};
 use crate::userscript::{load_with_synced_scripts, UserScript};
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -28,6 +29,7 @@ use webview2_com::{
     ExecuteScriptCompletedHandler, FaviconChangedEventHandler, GetFaviconCompletedHandler,
     NavigationCompletedEventHandler, NavigationStartingEventHandler, NewWindowRequestedEventHandler,
     TrySuspendCompletedHandler, WebMessageReceivedEventHandler, WindowCloseRequestedEventHandler,
+    ZoomFactorChangedEventHandler,
 };
 use windows::core::{Interface, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{BOOL as WinBool, HWND as WinHWND, RECT as WinRect};
@@ -52,7 +54,8 @@ use windows_sys::Win32::Networking::WinHttp::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_TAB,
+    GetAsyncKeyState, VK_CONTROL, VK_ESCAPE, VK_LEFT, VK_LWIN, VK_MENU, VK_RIGHT, VK_RWIN,
+    VK_SHIFT, VK_TAB,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindow, GetWindowLongPtrW,
@@ -60,7 +63,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow, CREATESTRUCTW,
     GWLP_USERDATA, GW_OWNER, HWND_TOPMOST, IDC_ARROW, LWA_ALPHA, SWP_NOACTIVATE, SWP_NOZORDER,
     SW_HIDE, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, WM_APP, WM_CLOSE, WM_CREATE, WM_DESTROY,
-    WM_DISPLAYCHANGE, WM_ERASEBKGND, WM_NCDESTROY, WM_PAINT, WM_SIZE, WNDCLASSEXW, WS_CAPTION,
+    WM_DISPLAYCHANGE, WM_ERASEBKGND, WM_NCDESTROY, WM_PAINT, WM_SIZE, WM_XBUTTONUP, WNDCLASSEXW,
+    WS_CAPTION,
     WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
     WS_VISIBLE,
 };
@@ -72,6 +76,7 @@ pub const WM_APP_HOST_ESC: u32 = WM_APP + 42;
 pub const WM_APP_HOST_DPI: u32 = WM_APP + 43;
 pub const WM_APP_HOST_FAVICON: u32 = WM_APP + 45;
 pub const WM_APP_HOST_SCREENSHOT_FALLBACK: u32 = WM_APP + 46;
+pub const WM_APP_HOST_ZOOM: u32 = WM_APP + 47;
 
 #[derive(Clone)]
 pub struct ScriptMenuItem {
@@ -412,6 +417,8 @@ struct SiteSession {
     last_active_at: Instant,
     suspended: bool,
     suspending: bool,
+    zoom_pct: u16,
+    muted: bool,
 }
 
 const BG_SUSPEND_IDLE_SECS: u64 = 180;
@@ -492,6 +499,8 @@ struct HostCore {
     pending_screenshot: Option<PendingScreenshot>,
     pending_fallback_dib: Option<Vec<u8>>,
     last_memory_sweep: Instant,
+    site_zooms: HashMap<String, u16>,
+    last_zoom_event: Option<(String, u16)>,
 }
 
 impl HostCore {
@@ -794,17 +803,22 @@ impl HostCore {
             .iter()
             .map(|site| match old.iter().position(|s| s.url == site.url) {
                 Some(pos) => old.remove(pos),
-                None => SiteSession {
-                    url: site.url.clone(),
-                    controller: None,
-                    webview: None,
-                    pending: false,
-                    nav_completed: false,
-                    script_menus: Vec::new(),
-                    last_active_at: Instant::now(),
-                    suspended: false,
-                    suspending: false,
-                },
+                None => {
+                    let zoom_pct = self.site_zooms.get(&site.url).copied().unwrap_or(100);
+                    SiteSession {
+                        url: site.url.clone(),
+                        controller: None,
+                        webview: None,
+                        pending: false,
+                        nav_completed: false,
+                        script_menus: Vec::new(),
+                        last_active_at: Instant::now(),
+                        suspended: false,
+                        suspending: false,
+                        zoom_pct,
+                        muted: false,
+                    }
+                }
             })
             .collect();
         // 被移除站点的会话由调用方负责关闭（这里借道返回值之外的 old）。
@@ -1129,6 +1143,8 @@ impl PanelHost {
                 pending_screenshot: None,
                 pending_fallback_dib: None,
                 last_memory_sweep: Instant::now(),
+                site_zooms: cfg.site_zoom.clone(),
+                last_zoom_event: None,
             }));
 
             let hwnd = CreateWindowExW(
@@ -1619,6 +1635,126 @@ impl PanelHost {
     pub fn env_failure_text(&self) -> Option<String> {
         self.core.borrow().env_failed.clone()
     }
+
+    pub fn take_zoom_event(&self) -> Option<(String, u16)> {
+        self.core.borrow_mut().last_zoom_event.take()
+    }
+
+    pub fn site_zoom_pct(&self, idx: usize) -> u16 {
+        self.core
+            .borrow()
+            .sessions
+            .get(idx)
+            .map(|s| s.zoom_pct)
+            .unwrap_or(100)
+    }
+
+    pub fn reset_site_zoom(&self, idx: usize) {
+        let controller = {
+            let mut core = self.core.borrow_mut();
+            let Some(session) = core.sessions.get_mut(idx) else {
+                return;
+            };
+            let url = session.url.clone();
+            session.zoom_pct = 100;
+            let ctrl = session.controller.clone();
+            core.site_zooms.remove(&url);
+            ctrl
+        };
+        if let Some(ctrl) = controller {
+            unsafe {
+                let _ = ctrl.SetZoomFactor(1.0);
+            }
+        }
+    }
+
+    pub fn site_is_muted(&self, idx: usize) -> bool {
+        self.core
+            .borrow()
+            .sessions
+            .get(idx)
+            .map(|s| s.muted)
+            .unwrap_or(false)
+    }
+
+    pub fn muted_flags(&self) -> Vec<bool> {
+        self.core.borrow().sessions.iter().map(|s| s.muted).collect()
+    }
+
+    pub fn toggle_site_mute(&self, idx: usize) -> Option<bool> {
+        let (webview, new_muted) = {
+            let mut core = self.core.borrow_mut();
+            let session = core.sessions.get_mut(idx)?;
+            session.muted = !session.muted;
+            (session.webview.clone(), session.muted)
+        };
+        if let Some(wv) = webview {
+            if let Ok(core8) = wv.cast::<ICoreWebView2_8>() {
+                unsafe {
+                    let _ = core8.SetIsMuted(WinBool(i32::from(new_muted)));
+                }
+            }
+        }
+        Some(new_muted)
+    }
+
+    pub fn navigate_site_home(&self, idx: usize) -> bool {
+        let (webview, url, was_suspended) = {
+            let mut core = self.core.borrow_mut();
+            let Some(session) = core.sessions.get_mut(idx) else {
+                return false;
+            };
+            let was_suspended = session.suspended;
+            session.suspended = false;
+            session.suspending = false;
+            (session.webview.clone(), session.url.clone(), was_suspended)
+        };
+        let Some(wv) = webview else {
+            return false;
+        };
+        if was_suspended {
+            if let Ok(core3) = wv.cast::<ICoreWebView2_3>() {
+                unsafe {
+                    let _ = core3.Resume();
+                }
+            }
+        }
+        unsafe { wv.Navigate(&HSTRING::from(url.as_str())).is_ok() }
+    }
+
+    #[allow(dead_code)]
+    pub fn go_back_active(&self) -> bool {
+        let webview = {
+            let core = self.core.borrow();
+            core.sessions.get(core.active).and_then(|s| s.webview.clone())
+        };
+        let Some(wv) = webview else {
+            return false;
+        };
+        let mut can = WinBool(0);
+        if unsafe { wv.CanGoBack(&mut can) }.is_ok() && can.as_bool() {
+            unsafe { wv.GoBack().is_ok() }
+        } else {
+            false
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn go_forward_active(&self) -> bool {
+        let webview = {
+            let core = self.core.borrow();
+            core.sessions.get(core.active).and_then(|s| s.webview.clone())
+        };
+        let Some(wv) = webview else {
+            return false;
+        };
+        let mut can = WinBool(0);
+        if unsafe { wv.CanGoForward(&mut can) }.is_ok() && can.as_bool() {
+            unsafe { wv.GoForward().is_ok() }
+        } else {
+            false
+        }
+    }
 }
 
 impl Drop for PanelHost {
@@ -1728,12 +1864,16 @@ fn start_controller(rc: &Rc<RefCell<HostCore>>, url: String) {
             configure_page(&controller, &webview, &rc_cb, &url_cb);
 
             let mut matched = false;
+            let mut restore_zoom = 100u16;
+            let mut restore_muted = false;
             {
                 let mut core = rc_cb.borrow_mut();
                 if let Some(session) = core.sessions.iter_mut().find(|s| s.url == url_cb) {
                     session.pending = false;
                     session.controller = Some(controller.clone());
                     session.webview = Some(webview.clone());
+                    restore_zoom = session.zoom_pct;
+                    restore_muted = session.muted;
                     matched = true;
                 }
                 if matched {
@@ -1744,6 +1884,69 @@ fn start_controller(rc: &Rc<RefCell<HostCore>>, url: String) {
                 // 会话在等待期间已被差量移除：直接关闭。
                 let _ = unsafe { controller.Close() };
                 return Ok(());
+            }
+            if restore_zoom != 100 {
+                unsafe {
+                    let _ = controller.SetZoomFactor(restore_zoom as f64 / 100.0);
+                }
+            }
+            if restore_muted {
+                if let Ok(core8) = webview.cast::<ICoreWebView2_8>() {
+                    unsafe {
+                        let _ = core8.SetIsMuted(WinBool(1));
+                    }
+                }
+            }
+            let rc_zoom = rc_cb.clone();
+            let url_zoom = url_cb.clone();
+            let mut zoom_token = EventRegistrationToken::default();
+            let zoom_handler = ZoomFactorChangedEventHandler::create(Box::new(
+                move |sender: Option<ICoreWebView2Controller>, _args| {
+                    let Some(ctrl) = sender else {
+                        return Ok(());
+                    };
+                    let mut factor = 1.0f64;
+                    if unsafe { ctrl.ZoomFactor(&mut factor) }.is_err() {
+                        return Ok(());
+                    }
+                    let pct = (factor * 100.0).round().clamp(50.0, 200.0) as u16;
+                    let mut post_ctrl: Option<HWND> = None;
+                    {
+                        let mut core = rc_zoom.borrow_mut();
+                        let changed = core
+                            .sessions
+                            .iter_mut()
+                            .find(|s| s.url == url_zoom)
+                            .map(|s| {
+                                if s.zoom_pct != pct {
+                                    s.zoom_pct = pct;
+                                    true
+                                } else {
+                                    false
+                                }
+                            })
+                            .unwrap_or(false);
+                        if changed {
+                            if pct == 100 {
+                                core.site_zooms.remove(&url_zoom);
+                            } else {
+                                core.site_zooms.insert(url_zoom.clone(), pct);
+                            }
+                            core.last_zoom_event = Some((url_zoom.clone(), pct));
+                            post_ctrl = Some(core.controller_hwnd);
+                        }
+                    }
+                    if let Some(ctrl_hwnd) = post_ctrl {
+                        unsafe {
+                            PostMessageW(ctrl_hwnd, WM_APP_HOST_ZOOM, 0, pct as isize);
+                        }
+                    }
+                    Ok(())
+                },
+            ));
+            if unsafe { controller.add_ZoomFactorChanged(&zoom_handler, &mut zoom_token) }.is_err()
+            {
+                crate::trace("WebView2: add_ZoomFactorChanged 注册失败");
             }
             let _ = unsafe { webview.Navigate(&HSTRING::from(url_cb.as_str())) };
             Ok(())
@@ -1787,7 +1990,7 @@ fn apply_page_appearance(
         if let Ok(settings) = webview.Settings() {
             let _ = settings.SetAreDefaultContextMenusEnabled(WinBool(1));
             let _ = settings.SetIsStatusBarEnabled(WinBool(0));
-            let _ = settings.SetIsZoomControlEnabled(WinBool(0));
+            let _ = settings.SetIsZoomControlEnabled(WinBool(1));
             if let Ok(settings2) = settings.cast::<ICoreWebView2Settings2>() {
                 let _ = settings2.SetUserAgent(PCWSTR(HSTRING::from(ua).as_ptr()));
             }
@@ -2134,47 +2337,79 @@ fn configure_page(
         crate::trace("WebView2: add_NewWindowRequested 注册失败");
     }
 
-    // 快捷键兜底：WH_KEYBOARD_LL 未吞掉时，Tab/Esc 交给主状态处理（Tab 切站、Esc 收起）。
+    // 快捷键兜底：Tab/Esc 交给主状态处理；Alt+Left/Right 与鼠标/键盘浏览器前进后退键直接导航。
     let ctrl_hwnd = rc.borrow().controller_hwnd;
+    let accel_webview = webview.clone();
     let mut token2 = EventRegistrationToken::default();
     let accel_handler = AcceleratorKeyPressedEventHandler::create(Box::new(
         move |_sender, args: Option<ICoreWebView2AcceleratorKeyPressedEventArgs>| {
             let Some(args) = args else {
                 return Ok(());
             };
-            // 只处理 KEY_DOWN：KEY_UP / SYSTEM_KEY_DOWN / SYSTEM_KEY_UP 直接放过，
-            // 否则一次按键会转发两次（短按变成连切两站）。
             let mut kind: COREWEBVIEW2_KEY_EVENT_KIND = COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN;
-            if unsafe { args.KeyEventKind(&mut kind) }.is_err()
-                || kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
-            {
+            if unsafe { args.KeyEventKind(&mut kind) }.is_err() {
                 return Ok(());
             }
             let mut vk = 0u32;
             if unsafe { args.VirtualKey(&mut vk) }.is_err() {
                 return Ok(());
             }
-            if vk != VK_TAB as u32 && vk != VK_ESCAPE as u32 {
-                return Ok(());
-            }
-            unsafe {
-                let modifier_mask =
-                    |vk_code: i32| -> bool { (GetAsyncKeyState(vk_code) as u16 & 0x8000) != 0 };
-                if modifier_mask(VK_CONTROL as i32)
-                    || modifier_mask(VK_MENU as i32)
-                    || modifier_mask(VK_SHIFT as i32)
-                    || modifier_mask(VK_LWIN as i32)
-                    || modifier_mask(VK_RWIN as i32)
-                {
-                    return Ok(());
+            let modifier_mask =
+                |vk_code: i32| -> bool { unsafe { (GetAsyncKeyState(vk_code) as u16 & 0x8000) != 0 } };
+            // 只处理 KEY_DOWN / SYSTEM_KEY_DOWN：避免一次按键转发两次（短按变成连切两站）。
+            if kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN {
+                if vk == VK_TAB as u32 || vk == VK_ESCAPE as u32 {
+                    if modifier_mask(VK_CONTROL as i32)
+                        || modifier_mask(VK_MENU as i32)
+                        || modifier_mask(VK_SHIFT as i32)
+                        || modifier_mask(VK_LWIN as i32)
+                        || modifier_mask(VK_RWIN as i32)
+                    {
+                        return Ok(());
+                    }
+                    let msg = if vk == VK_TAB as u32 {
+                        WM_APP_HOST_TAB
+                    } else {
+                        WM_APP_HOST_ESC
+                    };
+                    unsafe {
+                        let _ = args.SetHandled(WinBool(1));
+                        PostMessageW(ctrl_hwnd, msg, 0, 0);
+                    }
+                } else if vk == 0xA6 || vk == 0xA7 {
+                    let mut can = WinBool(0);
+                    unsafe {
+                        if vk == 0xA6 {
+                            if accel_webview.CanGoBack(&mut can).is_ok() && can.as_bool() {
+                                let _ = accel_webview.GoBack();
+                                let _ = args.SetHandled(WinBool(1));
+                            }
+                        } else if accel_webview.CanGoForward(&mut can).is_ok() && can.as_bool() {
+                            let _ = accel_webview.GoForward();
+                            let _ = args.SetHandled(WinBool(1));
+                        }
+                    }
                 }
-                let msg = if vk == VK_TAB as u32 {
-                    WM_APP_HOST_TAB
-                } else {
-                    WM_APP_HOST_ESC
-                };
-                let _ = args.SetHandled(WinBool(1));
-                PostMessageW(ctrl_hwnd, msg, 0, 0);
+            } else if kind == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN
+                && (vk == VK_LEFT as u32 || vk == VK_RIGHT as u32)
+                && modifier_mask(VK_MENU as i32)
+                && !modifier_mask(VK_CONTROL as i32)
+                && !modifier_mask(VK_SHIFT as i32)
+                && !modifier_mask(VK_LWIN as i32)
+                && !modifier_mask(VK_RWIN as i32)
+            {
+                let mut can = WinBool(0);
+                unsafe {
+                    if vk == VK_LEFT as u32 {
+                        if accel_webview.CanGoBack(&mut can).is_ok() && can.as_bool() {
+                            let _ = accel_webview.GoBack();
+                            let _ = args.SetHandled(WinBool(1));
+                        }
+                    } else if accel_webview.CanGoForward(&mut can).is_ok() && can.as_bool() {
+                        let _ = accel_webview.GoForward();
+                        let _ = args.SetHandled(WinBool(1));
+                    }
+                }
             }
             Ok(())
         },
@@ -2761,6 +2996,31 @@ unsafe extern "system" fn popup_wnd_proc(
             }
             0
         }
+        WM_XBUTTONUP => {
+            let rc_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<HostCore>;
+            if !rc_ptr.is_null() {
+                if let Ok(core) = (&*rc_ptr).try_borrow() {
+                    let button = ((wparam >> 16) & 0xFFFF) as u32;
+                    if let Some(webview) =
+                        core.sessions.get(core.active).and_then(|s| s.webview.clone())
+                    {
+                        let mut can = WinBool(0);
+                        if button == 1
+                            && webview.CanGoBack(&mut can).is_ok()
+                            && can.as_bool()
+                        {
+                            let _ = webview.GoBack();
+                        } else if button == 2
+                            && webview.CanGoForward(&mut can).is_ok()
+                            && can.as_bool()
+                        {
+                            let _ = webview.GoForward();
+                        }
+                    }
+                }
+            }
+            0
+        }
         WM_NCDESTROY => {
             let rc_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut RefCell<HostCore>;
             if !rc_ptr.is_null() {
@@ -2827,6 +3087,31 @@ unsafe extern "system" fn panel_wnd_proc(
                     .unwrap_or(std::ptr::null_mut());
                 if !ctrl.is_null() {
                     PostMessageW(ctrl, WM_APP_HOST_DPI, 0, 0);
+                }
+            }
+            0
+        }
+        WM_XBUTTONUP => {
+            let rc_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<HostCore>;
+            if !rc_ptr.is_null() {
+                if let Ok(core) = (&*rc_ptr).try_borrow() {
+                    let button = ((wparam >> 16) & 0xFFFF) as u32;
+                    if let Some(webview) =
+                        core.sessions.get(core.active).and_then(|s| s.webview.clone())
+                    {
+                        let mut can = WinBool(0);
+                        if button == 1
+                            && webview.CanGoBack(&mut can).is_ok()
+                            && can.as_bool()
+                        {
+                            let _ = webview.GoBack();
+                        } else if button == 2
+                            && webview.CanGoForward(&mut can).is_ok()
+                            && can.as_bool()
+                        {
+                            let _ = webview.GoForward();
+                        }
+                    }
                 }
             }
             0

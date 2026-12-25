@@ -122,6 +122,8 @@ pub struct Config {
     /// [Behavior] UserDataDir：自定义 WebView2 用户数据目录（留空=默认；相对路径基于 EXE 目录）
     pub user_data_dir: String,
     pub download_dir: String,
+    /// [SiteZoom] 站点级缩放记忆：键为站点 URL，值为百分比（50..=200；100 不持久化）
+    pub site_zoom: std::collections::HashMap<String, u16>,
 }
 
 const DEFAULT_HIDE_DELAY_MS: u32 = 120;
@@ -261,6 +263,7 @@ impl Default for Config {
             portable: false,
             user_data_dir: String::new(),
             download_dir: String::new(),
+            site_zoom: std::collections::HashMap::new(),
         }
     }
 }
@@ -409,6 +412,7 @@ pub fn parse_ini(content: &str) -> Config {
     let mut raw_prompts: Vec<(Option<i32>, usize, ScreenshotPrompt)> = Vec::new();
     let mut saw_prompts_section = false;
     let mut saw_pos_x = false;
+    let mut raw_zooms: Vec<(String, u16)> = Vec::new();
 
     let clean = content.strip_prefix('\u{feff}').unwrap_or(content);
 
@@ -492,6 +496,18 @@ pub fn parse_ini(content: &str) -> Config {
                                 prompt: unescape_prompt_value(prompt),
                             },
                         ));
+                    }
+                }
+            }
+            "sitezoom" => {
+                if let Some((pct_str, url)) = val.split_once('|') {
+                    let url = url.trim();
+                    if !url.is_empty() {
+                        if let Ok(pct) = pct_str.trim().parse::<u16>() {
+                            if (50..=200).contains(&pct) && pct != 100 {
+                                raw_zooms.push((url.to_string(), pct));
+                            }
+                        }
                     }
                 }
             }
@@ -615,6 +631,9 @@ pub fn parse_ini(content: &str) -> Config {
     if saw_prompts_section {
         raw_prompts.sort_by_key(|(num, line_idx, _)| (num.unwrap_or(i32::MAX), *line_idx));
         cfg.screenshot_prompts = raw_prompts.into_iter().map(|(_, _, prompt)| prompt).collect();
+    }
+    for (url, pct) in raw_zooms {
+        cfg.site_zoom.insert(url, pct);
     }
 
     cfg
@@ -942,6 +961,81 @@ pub fn save_ini_screenshot_prompts(path: &Path, prompts: &[ScreenshotPrompt]) ->
         }
         new_lines.push("[ScreenshotPrompts]".to_string());
         append_prompt_lines(&mut new_lines);
+    }
+
+    let mut out = String::new();
+    if has_bom {
+        out.push('\u{feff}');
+    }
+    out.push_str(&new_lines.join(eol));
+    if had_trailing_newline {
+        out.push_str(eol);
+    }
+    fs::write(path, out).is_ok()
+}
+
+pub fn save_ini_site_zoom(
+    path: &Path,
+    zooms: &std::collections::HashMap<String, u16>,
+) -> bool {
+    let raw = fs::read_to_string(path).unwrap_or_else(|_| DEFAULT_CONFIG_INI.to_string());
+    let eol = if raw.contains("\r\n") { "\r\n" } else { "\n" };
+    let clean = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+    let has_bom = raw.starts_with('\u{feff}');
+    let had_trailing_newline = clean.ends_with('\n');
+
+    let old_lines: Vec<String> = clean.lines().map(|l| l.to_string()).collect();
+    let mut new_lines: Vec<String> = Vec::with_capacity(old_lines.len() + zooms.len() + 2);
+    let mut current_section = String::new();
+    let mut saw_zoom = false;
+    let mut wrote_zoom = false;
+
+    let mut items: Vec<(&String, &u16)> = zooms
+        .iter()
+        .filter(|(url, pct)| !url.trim().is_empty() && (50..=200).contains(*pct) && **pct != 100)
+        .collect();
+    items.sort_by(|a, b| a.0.cmp(b.0));
+    let append_zoom_lines = |dst: &mut Vec<String>| {
+        for (idx, (url, pct)) in items.iter().enumerate() {
+            dst.push(format!("{}={}|{}", idx + 1, pct, url));
+        }
+    };
+
+    for line in old_lines {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            if current_section == "sitezoom" && !wrote_zoom {
+                append_zoom_lines(&mut new_lines);
+                wrote_zoom = true;
+            }
+            current_section = trimmed[1..trimmed.len() - 1].trim().to_ascii_lowercase();
+            if current_section == "sitezoom" {
+                saw_zoom = true;
+            }
+            new_lines.push(line);
+            continue;
+        }
+
+        if current_section == "sitezoom" {
+            if trimmed.is_empty() || trimmed.starts_with(';') || trimmed.starts_with('#') {
+                if !wrote_zoom {
+                    new_lines.push(line);
+                }
+            }
+            continue;
+        }
+
+        new_lines.push(line);
+    }
+
+    if saw_zoom && !wrote_zoom {
+        append_zoom_lines(&mut new_lines);
+    } else if !saw_zoom && !items.is_empty() {
+        if !new_lines.last().is_some_and(|l| l.is_empty()) {
+            new_lines.push(String::new());
+        }
+        new_lines.push("[SiteZoom]".to_string());
+        append_zoom_lines(&mut new_lines);
     }
 
     let mut out = String::new();

@@ -190,7 +190,8 @@ struct TabBarState {
     buttons: Vec<ButtonRect>,
     width: i32,
     height: i32,
-    opacity_hint: Option<u8>,
+    status_hint: Option<String>,
+    muted_sites: Vec<bool>,
 }
 
 pub struct TabBar {
@@ -259,7 +260,8 @@ impl TabBar {
                 buttons: Vec::new(),
                 width: 600,
                 height: 40,
-                opacity_hint: None,
+                status_hint: None,
+                muted_sites: Vec::new(),
             });
             let state_ptr = Box::into_raw(state);
 
@@ -558,13 +560,27 @@ impl TabBar {
         }
     }
 
-    pub fn show_opacity_hint(&mut self, pct: u8) {
+    pub fn show_status_hint(&mut self, text: &str) {
         unsafe {
             let state = &mut *self.state_ptr;
-            state.opacity_hint = Some(pct);
-            SetTimer(self.hwnd, TIMER_OPACITY_HINT, 1000, None);
+            state.status_hint = Some(text.to_string());
+            SetTimer(self.hwnd, TIMER_OPACITY_HINT, 1200, None);
             InvalidateRect(self.hwnd, null_mut(), 0);
             self.paint_now();
+        }
+    }
+
+    pub fn show_opacity_hint(&mut self, pct: u8) {
+        self.show_status_hint(&format!("透明度 {pct}%"));
+    }
+
+    pub fn set_muted_sites(&mut self, muted: &[bool]) {
+        unsafe {
+            let state = &mut *self.state_ptr;
+            if state.muted_sites.as_slice() != muted {
+                state.muted_sites = muted.to_vec();
+                InvalidateRect(self.hwnd, null_mut(), 0);
+            }
         }
     }
 
@@ -1100,7 +1116,7 @@ unsafe extern "system" fn tabbar_wnd_proc(
         }
         WM_TIMER if wparam == TIMER_OPACITY_HINT => {
             KillTimer(hwnd, TIMER_OPACITY_HINT);
-            state.opacity_hint = None;
+            state.status_hint = None;
             InvalidateRect(hwnd, null_mut(), 0);
             0
         }
@@ -1444,6 +1460,31 @@ unsafe fn paint_tabbar_into_dc(mem_dc: HDC, w: i32, h: i32, state: &TabBarState)
                             },
                         );
                     }
+                    if state.muted_sites.get(idx).copied().unwrap_or(false) {
+                        // 极简静音角标：右上角内缩，柔和红圆点 + 极细白色斜杠
+                        let d = scale(9, state.dpi).max(6) as f32;
+                        let cx = btn.rect.right as f32 - d * 0.72;
+                        let cy = btn.rect.top as f32 + d * 0.72;
+                        let dot = RECT {
+                            left: (cx - d / 2.0).round() as i32,
+                            top: (cy - d / 2.0).round() as i32,
+                            right: (cx + d / 2.0).round() as i32,
+                            bottom: (cy + d / 2.0).round() as i32,
+                        };
+                        let dot_col = match state.theme {
+                            Theme::Light => 0xE8C8423A,
+                            Theme::Dark => 0xE8D05A50,
+                        };
+                        gdip_round_rect(g, &dot, d / 2.0, Some(dot_col), None);
+                        let mut pen: *mut GpPen = null_mut();
+                        if GdipCreatePen1(0xFFFFFFFF, (d * 0.14).max(1.0), UnitPixel, &mut pen) == 0
+                            && !pen.is_null()
+                        {
+                            let r = d * 0.24;
+                            GdipDrawLine(g, pen, cx - r, cy + r, cx + r, cy - r);
+                            GdipDeletePen(pen);
+                        }
+                    }
                 }
                 HitTarget::Pin => {
                     let bg = if state.pinned {
@@ -1616,7 +1657,7 @@ unsafe fn paint_tabbar_into_dc(mem_dc: HDC, w: i32, h: i32, state: &TabBarState)
         GdipDeleteGraphics(g);
     }
 
-    if let Some(pct) = state.opacity_hint {
+    if let Some(hint) = &state.status_hint {
         let right_group_left = state
             .buttons
             .iter()
@@ -1634,12 +1675,30 @@ unsafe fn paint_tabbar_into_dc(mem_dc: HDC, w: i32, h: i32, state: &TabBarState)
             .map(|b| b.rect.left)
             .min()
             .unwrap_or(w - scale(10, state.dpi));
-        let pill_w = scale(44, state.dpi)
-            .min((right_group_left - scale(10, state.dpi)).max(0));
+        let max_pill_w = (right_group_left - scale(10, state.dpi)).max(0);
+        let pill_h = scale(20, state.dpi)
+            .min((h - scale(4, state.dpi)).max(scale(14, state.dpi)));
+        let pill_top = (h - pill_h) / 2;
+        let pill_font = create_tab_font(state.dpi, true);
+        let old_font = SelectObject(mem_dc, pill_font);
+        SetBkMode(mem_dc, TRANSPARENT as i32);
+        let mut text = to_wide(hint);
+        let mut measure = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        DrawTextW(
+            mem_dc,
+            text.as_mut_ptr(),
+            -1,
+            &mut measure,
+            DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX,
+        );
+        let text_w = measure.right - measure.left;
+        let pill_w = (text_w + scale(16, state.dpi)).min(max_pill_w);
         if pill_w >= scale(24, state.dpi) {
-            let pill_h = scale(20, state.dpi)
-                .min((h - scale(4, state.dpi)).max(scale(14, state.dpi)));
-            let pill_top = (h - pill_h) / 2;
             let pill = RECT {
                 left: right_group_left - scale(6, state.dpi) - pill_w,
                 top: pill_top,
@@ -1656,22 +1715,18 @@ unsafe fn paint_tabbar_into_dc(mem_dc: HDC, w: i32, h: i32, state: &TabBarState)
                 gdip_round_rect(g, &pill, pill_h as f32 / 2.0, Some(bg), None);
                 GdipDeleteGraphics(g);
             }
-            let pill_font = create_tab_font(state.dpi, true);
-            let old_font = SelectObject(mem_dc, pill_font);
-            SetBkMode(mem_dc, TRANSPARENT as i32);
             SetTextColor(mem_dc, fg);
-            let mut text = to_wide(&format!("{pct}%"));
             let mut text_rect = pill;
             DrawTextW(
                 mem_dc,
                 text.as_mut_ptr(),
                 -1,
                 &mut text_rect,
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
             );
-            SelectObject(mem_dc, old_font);
-            DeleteObject(pill_font);
         }
+        SelectObject(mem_dc, old_font);
+        DeleteObject(pill_font);
     }
 }
 
