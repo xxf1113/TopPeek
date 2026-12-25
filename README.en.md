@@ -207,3 +207,7 @@ cargo build --release --locked --target x86_64-pc-windows-msvc
 ```
 
 Output: `target\x86_64-pc-windows-msvc\release\TopPeek.exe`. Release builds statically link the CRT and WebView2Loader, so no separate `WebView2Loader.dll` is needed; page rendering still requires WebView2 Runtime or the Edge fallback host.
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).

@@ -217,3 +217,7 @@ cargo build --release --locked --target x86_64-pc-windows-msvc
 输出：`target\x86_64-pc-windows-msvc\release\TopPeek.exe`。发布版静态链接 CRT 和 WebView2Loader，不需要单独分发 `WebView2Loader.dll`；网页渲染仍需要 WebView2 Runtime 或回退使用 Edge。
 
 **社区友链**：[LinuxDo](https://linux.do/)
+
+## 开源协议
+
+本项目基于 [MIT License](LICENSE) 开源。
