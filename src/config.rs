@@ -344,8 +344,20 @@ fn registry_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// 检查当前用户的 Run 注册表项中是否存在非空的 TopPeek 启动命令。
+fn normalize_win_path(s: &str) -> String {
+    let trimmed = s.trim();
+    let unquoted = trimmed
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .unwrap_or(trimmed);
+    unquoted.trim().replace('/', "\\")
+}
+
+/// 检查当前用户的 Run 注册表项中是否存在指向当前 TopPeek.exe 的启动命令。
 pub fn is_autostart_enabled() -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
     let subkey = registry_wide(AUTOSTART_SUBKEY);
     let value_name = registry_wide(AUTOSTART_VALUE);
     let mut hkey: HKEY = std::ptr::null_mut();
@@ -373,10 +385,38 @@ pub fn is_autostart_enabled() -> bool {
             &mut bytes,
         )
     };
+    let matches = if queried == 0 && value_type == REG_SZ && bytes >= 2 {
+        let len = (bytes as usize + 1) / 2;
+        let mut buf = vec![0u16; len];
+        let mut read_bytes = (len * 2) as u32;
+        let read_status = unsafe {
+            RegQueryValueExW(
+                hkey,
+                value_name.as_ptr(),
+                std::ptr::null(),
+                &mut value_type,
+                buf.as_mut_ptr().cast(),
+                &mut read_bytes,
+            )
+        };
+        if read_status == 0 && value_type == REG_SZ {
+            let actual_units = (read_bytes as usize) / 2;
+            let slice = &buf[..actual_units.min(buf.len())];
+            let end = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
+            let reg_path = String::from_utf16_lossy(&slice[..end]);
+            let reg_norm = normalize_win_path(&reg_path);
+            let exe_norm = normalize_win_path(&exe.to_string_lossy());
+            !reg_norm.is_empty() && reg_norm.eq_ignore_ascii_case(&exe_norm)
+        } else {
+            false
+        }
+    } else {
+        false
+    };
     unsafe {
         RegCloseKey(hkey);
     }
-    queried == 0 && value_type == REG_SZ && bytes > 2
+    matches
 }
 
 /// 写入或删除当前用户的开机自启动项。

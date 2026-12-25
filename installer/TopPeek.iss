@@ -36,7 +36,7 @@ Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
 CloseApplications=yes
-RestartApplications=yes
+RestartApplications=no
 
 [Languages]
 #if FileExists(AddBackslash(CompilerPath) + "Languages\ChineseSimplified.isl")
@@ -62,7 +62,7 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 Type: files; Name: "{app}\.installed"
 
 [Run]
-Filename: "{app}\TopPeek.exe"; Description: "{cm:LaunchProgram,TopPeek}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\TopPeek.exe"; Description: "{cm:LaunchProgram,TopPeek}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [Code]
 procedure CloseRunningTopPeek;
@@ -98,7 +98,11 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
+  begin
     SaveStringToFile(ExpandConstant('{app}\.installed'), 'installed', False);
+    if RegValueExists(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'TopPeek') then
+      RegWriteStringValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'TopPeek', '"' + ExpandConstant('{app}\TopPeek.exe') + '"');
+  end;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

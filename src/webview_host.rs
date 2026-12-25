@@ -931,8 +931,20 @@ pub(crate) unsafe fn take_pwstr(p: PWSTR) -> String {
     text
 }
 
+/// 相对路径基准目录：安装模式（配置目录与 EXE 目录不同）优先使用配置目录，
+/// 避免安装到只读目录（如 `Program Files`）后落盘失败；便携模式两者相同，行为不变。
+fn resolve_relative_base(exe_dir: Option<&Path>) -> Option<PathBuf> {
+    let cfg_path = crate::config::config_path();
+    let cfg_dir = cfg_path.parent().filter(|p| !p.as_os_str().is_empty());
+    match (cfg_dir, exe_dir) {
+        (Some(cfg_d), Some(exe_d)) if cfg_d != exe_d => Some(cfg_d.to_path_buf()),
+        (Some(cfg_d), None) => Some(cfg_d.to_path_buf()),
+        _ => exe_dir.map(Path::to_path_buf),
+    }
+}
+
 /// 用户数据目录：UserDataDir 优先；其次便携模式（配置或 EXE 同目录 `portable.txt`）用 EXE 同目录；
-/// 默认 `%LOCALAPPDATA%\TopPeek\WebView2Data`。相对路径基于 EXE 目录。
+/// 默认 `%LOCALAPPDATA%\TopPeek\WebView2Data`。相对路径在安装模式下基于配置目录，便携模式下基于 EXE 目录。
 pub fn user_data_dir(portable: bool, exe_dir: Option<&Path>, override_dir: &str) -> PathBuf {
     let override_dir = override_dir.trim();
     if !override_dir.is_empty() {
@@ -940,7 +952,7 @@ pub fn user_data_dir(portable: bool, exe_dir: Option<&Path>, override_dir: &str)
         return if p.is_absolute() {
             p
         } else {
-            exe_dir.map(|d| d.join(&p)).unwrap_or(p)
+            resolve_relative_base(exe_dir).map(|d| d.join(&p)).unwrap_or(p)
         };
     }
     if portable {
@@ -964,7 +976,9 @@ pub fn resolve_download_dir(exe_dir: Option<&Path>, override_dir: &str) -> Optio
         return Some(if path.is_absolute() {
             path
         } else {
-            exe_dir.map(|dir| dir.join(&path)).unwrap_or(path)
+            resolve_relative_base(exe_dir)
+                .map(|dir| dir.join(&path))
+                .unwrap_or(path)
         });
     }
     // Profile 会保留上次写入的目录。清空设置时写回系统路径，而不是跳过或传空串。
@@ -1184,14 +1198,29 @@ impl PanelHost {
             }
             let data_wide = wide(&data_dir.to_string_lossy());
 
-            // 用户脚本：默认 <数据目录同级>\scripts（%LOCALAPPDATA%\TopPeek\scripts），
-            // EXE 同级 scripts 优先级更高，可覆盖同名脚本。
+            // 用户脚本：依次扫描 <数据目录同级>\scripts、<配置目录>\scripts（安装版 %LOCALAPPDATA%\TopPeek\scripts）、
+            // EXE 同级 scripts（优先级最高，可覆盖同名脚本），按路径去重并保证 exe_dir/scripts 最后覆盖。
             let mut script_dirs: Vec<PathBuf> = Vec::new();
+            let mut push_dir = |dir: PathBuf| {
+                script_dirs.retain(|existing| {
+                    !existing
+                        .to_string_lossy()
+                        .eq_ignore_ascii_case(&dir.to_string_lossy())
+                });
+                script_dirs.push(dir);
+            };
             if let Some(parent) = data_dir.parent() {
-                script_dirs.push(parent.join("scripts"));
+                push_dir(parent.join("scripts"));
+            }
+            let cfg_path = crate::config::config_path();
+            if cfg_path
+                .parent()
+                .is_some_and(|p| !p.as_os_str().is_empty())
+            {
+                push_dir(cfg_path.with_file_name("scripts"));
             }
             if let Some(dir) = exe_dir {
-                script_dirs.push(dir.join("scripts"));
+                push_dir(dir.join("scripts"));
             }
             let sync_dir = crate::dav_sync::script_dir();
             let cache = sync_dir.with_file_name(".requires");
