@@ -1309,59 +1309,24 @@ impl PanelHost {
         start_pending_controllers(&self.core);
     }
 
-    /// 宽度缩放动画的轻量帧更新：
-    /// - 中间帧（`sync_all == false`）保持活动 WebView2 controller 尺寸恒定为 `(base_x, base_w)`，
-    ///   仅平移其相对父窗口的水平偏移 `base_x - x`，避免 Chromium 逐帧重建 DComp 交换链导致
-    ///   增大宽度时露出黑影/黑边；并立即 `UpdateWindow` 用主题底色填满新露出的两侧留白。
-    /// - 结束帧（`sync_all == true`）一次性更新 `web_bounds` 并同步所有会话到目标宽度。
-    #[allow(clippy::too_many_arguments)]
-    pub fn set_anim_width(
-        &mut self,
-        x: i32,
-        y: i32,
-        w: i32,
-        h: i32,
-        tab_bar_h: i32,
-        base_x: i32,
-        base_w: i32,
-        sync_all: bool,
-    ) {
-        if sync_all {
-            let bounds = RECT {
-                left: WEB_INSET_PX,
-                top: tab_bar_h,
-                right: (w - WEB_INSET_PX).max(WEB_INSET_PX + 1),
-                bottom: (h - WEB_INSET_PX).max(tab_bar_h + 1),
-            };
-            {
-                let mut core = self.core.borrow_mut();
-                core.web_bounds = bounds;
-                core.apply_bounds_all();
-            }
-            unsafe {
-                SetWindowPos(
-                    self.hwnd,
-                    std::ptr::null_mut(),
-                    x,
-                    y,
-                    w,
-                    h,
-                    SWP_NOACTIVATE | SWP_NOZORDER,
-                );
-                InvalidateRect(self.hwnd, std::ptr::null(), 0);
-                UpdateWindow(self.hwnd);
-            }
-            return;
-        }
-
-        let offset_x = base_x - x;
-        let web_w = (base_w - WEB_INSET_PX * 2).max(1);
-        let active_ctrl = {
-            let core = self.core.borrow();
-            core.sessions
-                .get(core.active)
-                .and_then(|s| s.controller.clone())
+    /// 在宽度动画第 0ms 立即将所有 WebView2 会话预扩至目标宽度，让 Chromium 在遮罩后方
+    /// 并行完成重排与光栅化，避免逐帧 SetBounds 造成的 SwapChain 撕裂与黑影。
+    pub fn prepare_width_target(&mut self, target_w: i32, h: i32, tab_bar_h: i32) {
+        let bounds = RECT {
+            left: WEB_INSET_PX,
+            top: tab_bar_h,
+            right: (target_w - WEB_INSET_PX).max(WEB_INSET_PX + 1),
+            bottom: (h - WEB_INSET_PX).max(tab_bar_h + 1),
         };
+        let mut core = self.core.borrow_mut();
+        core.web_bounds = bounds;
+        core.apply_bounds_all();
+    }
+
+    /// 宽度缩放动画帧更新：
+    /// - 中间帧（`sync_all == false`）只更新父窗口轮廓，不再逐帧调用 `ctrl.SetBounds`；
+    /// - 结束帧（`sync_all == true`）确保父窗口落到最终 `(x, y, w, h)` 并 `InvalidateRect` + `UpdateWindow`。
+    pub fn set_anim_width(&mut self, x: i32, y: i32, w: i32, h: i32, sync_all: bool) {
         unsafe {
             SetWindowPos(
                 self.hwnd,
@@ -1372,29 +1337,10 @@ impl PanelHost {
                 h,
                 SWP_NOACTIVATE | SWP_NOZORDER,
             );
-        }
-        if let Some(ctrl) = active_ctrl {
-            let target_rect = WinRect {
-                left: WEB_INSET_PX + offset_x,
-                top: tab_bar_h,
-                right: WEB_INSET_PX + offset_x + web_w,
-                bottom: (h - WEB_INSET_PX).max(tab_bar_h + 1),
-            };
-            unsafe {
-                let mut cur = WinRect::default();
-                let changed = ctrl.Bounds(&mut cur).is_err()
-                    || cur.left != target_rect.left
-                    || cur.top != target_rect.top
-                    || cur.right != target_rect.right
-                    || cur.bottom != target_rect.bottom;
-                if changed {
-                    let _ = ctrl.SetBounds(target_rect);
-                }
+            if sync_all {
+                InvalidateRect(self.hwnd, std::ptr::null(), 1);
+                UpdateWindow(self.hwnd);
             }
-        }
-        unsafe {
-            InvalidateRect(self.hwnd, std::ptr::null(), 1);
-            UpdateWindow(self.hwnd);
         }
     }
 

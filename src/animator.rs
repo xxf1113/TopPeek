@@ -2,24 +2,27 @@ use crate::config::AnimStyle;
 use crate::monitor::{ease_out_cubic, PanelGeometry};
 use crate::tabbar::to_wide;
 use std::ptr::null_mut;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_NCRENDERING_POLICY,
     DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
-    EndPaint, GetDC, InvalidateRect, ReleaseDC, SelectObject, SetBrushOrgEx, SetStretchBltMode,
-    StretchBlt, UpdateWindow, HALFTONE, HBITMAP, HDC, HGDIOBJ, PAINTSTRUCT, SRCCOPY,
+    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection, DeleteDC,
+    DeleteObject, EndPaint, GetDC, InvalidateRect, ReleaseDC, SelectObject, SetBrushOrgEx,
+    SetStretchBltMode, StretchBlt, UpdateWindow, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HALFTONE, HBITMAP, HDC, HGDIOBJ,
+    PAINTSTRUCT, SRCCOPY,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW,
     RegisterClassExW, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    CREATESTRUCTW, GWLP_USERDATA, HTTRANSPARENT, HWND_TOPMOST, LWA_ALPHA, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, WM_CREATE,
-    WM_ERASEBKGND, WM_NCHITTEST, WM_PAINT, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    UpdateLayeredWindow, CREATESTRUCTW, GWL_EXSTYLE, GWLP_USERDATA, HTTRANSPARENT, HWND_TOPMOST,
+    LWA_ALPHA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SW_HIDE, ULW_ALPHA, WM_CREATE, WM_ERASEBKGND, WM_NCHITTEST, WM_PAINT,
+    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const OPAQUE_PROGRESS: f32 = 0.8;
@@ -344,6 +347,16 @@ pub struct AnimProxy {
     active: bool,
     last_frame: Option<AnimationFrame>,
     needs_paint: bool,
+    width_mode: bool,
+    width_snap_bmp: HBITMAP,
+    width_snap_w: i32,
+    width_snap_h: i32,
+    dib_dc: HDC,
+    dib_bmp: HBITMAP,
+    dib_old_bmp: HGDIOBJ,
+    dib_bits: *mut u32,
+    dib_w: i32,
+    dib_h: i32,
 }
 
 impl AnimProxy {
@@ -426,6 +439,16 @@ impl AnimProxy {
                 active: false,
                 last_frame: None,
                 needs_paint: false,
+                width_mode: false,
+                width_snap_bmp: null_mut(),
+                width_snap_w: 0,
+                width_snap_h: 0,
+                dib_dc: null_mut(),
+                dib_bmp: null_mut(),
+                dib_old_bmp: null_mut(),
+                dib_bits: null_mut(),
+                dib_w: 0,
+                dib_h: 0,
             })
         }
     }
@@ -589,11 +612,278 @@ impl AnimProxy {
         self.last_frame = Some(frame);
     }
 
+    fn reset_layered_mode(&mut self) {
+        // Windows 不允许对同一 WS_EX_LAYERED 窗口混用 SetLayeredWindowAttributes 与 UpdateLayeredWindow；
+        // 切换模式前翻转一次 WS_EX_LAYERED 复位内部状态。
+        unsafe {
+            let ex = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
+            SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, ex & !(WS_EX_LAYERED as isize));
+            SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, ex | (WS_EX_LAYERED as isize));
+        }
+    }
+
+    fn clear_width_buffers(&mut self) {
+        unsafe {
+            if !self.dib_dc.is_null() {
+                if !self.dib_old_bmp.is_null() {
+                    SelectObject(self.dib_dc, self.dib_old_bmp);
+                    self.dib_old_bmp = null_mut();
+                }
+                DeleteDC(self.dib_dc);
+                self.dib_dc = null_mut();
+            }
+            if !self.dib_bmp.is_null() {
+                DeleteObject(self.dib_bmp);
+                self.dib_bmp = null_mut();
+            }
+            self.dib_bits = null_mut();
+            self.dib_w = 0;
+            self.dib_h = 0;
+            if !self.width_snap_bmp.is_null() {
+                DeleteObject(self.width_snap_bmp);
+                self.width_snap_bmp = null_mut();
+            }
+            self.width_snap_w = 0;
+            self.width_snap_h = 0;
+        }
+    }
+
+    fn ensure_width_dib(&mut self, w: i32, h: i32) -> bool {
+        if w <= 0 || h <= 0 {
+            return false;
+        }
+        if self.dib_w == w && self.dib_h == h && !self.dib_dc.is_null() && !self.dib_bits.is_null()
+        {
+            return true;
+        }
+        unsafe {
+            if !self.dib_dc.is_null() {
+                if !self.dib_old_bmp.is_null() {
+                    SelectObject(self.dib_dc, self.dib_old_bmp);
+                    self.dib_old_bmp = null_mut();
+                }
+                DeleteDC(self.dib_dc);
+                self.dib_dc = null_mut();
+            }
+            if !self.dib_bmp.is_null() {
+                DeleteObject(self.dib_bmp);
+                self.dib_bmp = null_mut();
+            }
+            self.dib_bits = null_mut();
+            self.dib_w = 0;
+            self.dib_h = 0;
+
+            let screen_dc = GetDC(null_mut());
+            if screen_dc.is_null() {
+                return false;
+            }
+            let dc = CreateCompatibleDC(screen_dc);
+            if dc.is_null() {
+                ReleaseDC(null_mut(), screen_dc);
+                return false;
+            }
+            let mut bmi: BITMAPINFO = std::mem::zeroed();
+            bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+            bmi.bmiHeader.biWidth = w;
+            bmi.bmiHeader.biHeight = -h; // top-down
+            bmi.bmiHeader.biPlanes = 1;
+            bmi.bmiHeader.biBitCount = 32;
+            bmi.bmiHeader.biCompression = BI_RGB;
+            let mut bits: *mut std::ffi::c_void = null_mut();
+            let bmp = CreateDIBSection(screen_dc, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+            ReleaseDC(null_mut(), screen_dc);
+            if bmp.is_null() || bits.is_null() {
+                if !bmp.is_null() {
+                    DeleteObject(bmp);
+                }
+                DeleteDC(dc);
+                return false;
+            }
+            let old = SelectObject(dc, bmp);
+            if old.is_null() {
+                DeleteObject(bmp);
+                DeleteDC(dc);
+                return false;
+            }
+            self.dib_dc = dc;
+            self.dib_bmp = bmp;
+            self.dib_old_bmp = old;
+            self.dib_bits = bits as *mut u32;
+            self.dib_w = w;
+            self.dib_h = h;
+            true
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn begin_width_overlay(
+        &mut self,
+        snap: &SiteSnapshot,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        snap_screen_x: i32,
+        bg_bgr: u32,
+    ) -> bool {
+        if snap.bmp.is_null() || snap.w <= 0 || snap.h <= 0 || w <= 0 || h <= 0 {
+            return false;
+        }
+        self.clear_width_buffers();
+        let cloned = unsafe {
+            let screen_dc = GetDC(null_mut());
+            if screen_dc.is_null() {
+                return false;
+            }
+            let src_dc = CreateCompatibleDC(screen_dc);
+            let dst_dc = CreateCompatibleDC(screen_dc);
+            let bmp = CreateCompatibleBitmap(screen_dc, snap.w, snap.h);
+            ReleaseDC(null_mut(), screen_dc);
+            if src_dc.is_null() || dst_dc.is_null() || bmp.is_null() {
+                if !bmp.is_null() {
+                    DeleteObject(bmp);
+                }
+                if !dst_dc.is_null() {
+                    DeleteDC(dst_dc);
+                }
+                if !src_dc.is_null() {
+                    DeleteDC(src_dc);
+                }
+                return false;
+            }
+            let old_src = SelectObject(src_dc, snap.bmp);
+            let old_dst = SelectObject(dst_dc, bmp);
+            let ok = BitBlt(dst_dc, 0, 0, snap.w, snap.h, src_dc, 0, 0, SRCCOPY) != 0;
+            SelectObject(src_dc, old_src);
+            SelectObject(dst_dc, old_dst);
+            DeleteDC(src_dc);
+            DeleteDC(dst_dc);
+            if !ok {
+                DeleteObject(bmp);
+                return false;
+            }
+            bmp
+        };
+
+        if !self.width_mode {
+            self.reset_layered_mode();
+            self.width_mode = true;
+        }
+        self.width_snap_bmp = cloned;
+        self.width_snap_w = snap.w;
+        self.width_snap_h = snap.h;
+        self.active = true;
+        self.needs_paint = false;
+        self.last_frame = None;
+        self.update_width_overlay(x, y, w, h, snap_screen_x, bg_bgr, 255);
+        unsafe {
+            SetWindowPos(
+                self.hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW,
+            );
+        }
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_width_overlay(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        snap_screen_x: i32,
+        bg_bgr: u32,
+        alpha: u8,
+    ) {
+        if !self.active || !self.width_mode || self.width_snap_bmp.is_null() || w <= 0 || h <= 0 {
+            return;
+        }
+        if !self.ensure_width_dib(w, h) {
+            return;
+        }
+        let r = bg_bgr & 0xFF;
+        let g = (bg_bgr >> 8) & 0xFF;
+        let b = (bg_bgr >> 16) & 0xFF;
+        let bg_px: u32 = 0xFF00_0000 | (r << 16) | (g << 8) | b;
+        let total = (w as usize) * (h as usize);
+        unsafe {
+            let pixels = std::slice::from_raw_parts_mut(self.dib_bits, total);
+            pixels.fill(bg_px);
+
+            let dst_x = snap_screen_x - x;
+            let clip_left = dst_x.max(0);
+            let clip_right = (dst_x + self.width_snap_w).min(w);
+            let copy_w = clip_right - clip_left;
+            let copy_h = self.width_snap_h.min(h);
+            if copy_w > 0 && copy_h > 0 {
+                let src_x = clip_left - dst_x;
+                let src_dc = CreateCompatibleDC(self.dib_dc);
+                if !src_dc.is_null() {
+                    let old_src = SelectObject(src_dc, self.width_snap_bmp);
+                    if !old_src.is_null() {
+                        BitBlt(
+                            self.dib_dc,
+                            clip_left,
+                            0,
+                            copy_w,
+                            copy_h,
+                            src_dc,
+                            src_x,
+                            0,
+                            SRCCOPY,
+                        );
+                        SelectObject(src_dc, old_src);
+                    }
+                    DeleteDC(src_dc);
+                }
+                // 确保贴入区域 alpha=255（预乘要求，GDI BitBlt 从屏幕 DDB 会留下 alpha=0）。
+                for row in 0..(copy_h as usize) {
+                    let base = row * (w as usize) + (clip_left as usize);
+                    for col in 0..(copy_w as usize) {
+                        *pixels.get_unchecked_mut(base + col) |= 0xFF00_0000;
+                    }
+                }
+            }
+
+            let pt_dst = POINT { x, y };
+            let pt_src = POINT { x: 0, y: 0 };
+            let size = SIZE { cx: w, cy: h };
+            let blend = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: alpha,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+            };
+            UpdateLayeredWindow(
+                self.hwnd,
+                null_mut(),
+                &pt_dst,
+                &size,
+                self.dib_dc,
+                &pt_src,
+                0,
+                &blend,
+                ULW_ALPHA,
+            );
+        }
+    }
+
     pub fn stop(&mut self) {
         unsafe {
             if !self.hwnd.is_null() {
                 ShowWindow(self.hwnd, SW_HIDE);
             }
+        }
+        if self.width_mode {
+            self.width_mode = false;
+            self.clear_width_buffers();
+            self.reset_layered_mode();
         }
         self.active = false;
         self.last_frame = None;
@@ -667,6 +957,7 @@ mod tests {
 impl Drop for AnimProxy {
     fn drop(&mut self) {
         self.stop();
+        self.clear_width_buffers();
         unsafe {
             if !self.hwnd.is_null() {
                 DestroyWindow(self.hwnd);
