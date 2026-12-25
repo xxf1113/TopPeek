@@ -357,6 +357,7 @@ pub struct AnimProxy {
     dib_bits: *mut u32,
     dib_w: i32,
     dib_h: i32,
+    canvas_x: i32,
 }
 
 impl AnimProxy {
@@ -449,6 +450,7 @@ impl AnimProxy {
                 dib_bits: null_mut(),
                 dib_w: 0,
                 dib_h: 0,
+                canvas_x: 0,
             })
         }
     }
@@ -715,10 +717,76 @@ impl AnimProxy {
         }
     }
 
+    /// 一次性将缓存快照与主题底色合成到 `[canvas_x, canvas_x + canvas_w]` 包络画布，
+    /// 后续动画帧仅做零分配裁剪提交或纯 GPU Alpha 更新。
+    pub fn rebuild_width_canvas(
+        &mut self,
+        canvas_x: i32,
+        canvas_w: i32,
+        h: i32,
+        snap_screen_x: i32,
+        bg_bgr: u32,
+    ) -> bool {
+        if self.width_snap_bmp.is_null() || canvas_w <= 0 || h <= 0 {
+            return false;
+        }
+        if !self.ensure_width_dib(canvas_w, h) {
+            return false;
+        }
+        let r = bg_bgr & 0xFF;
+        let g = (bg_bgr >> 8) & 0xFF;
+        let b = (bg_bgr >> 16) & 0xFF;
+        let bg_px: u32 = 0xFF00_0000 | (r << 16) | (g << 8) | b;
+        let total = (canvas_w as usize) * (h as usize);
+        unsafe {
+            let pixels = std::slice::from_raw_parts_mut(self.dib_bits, total);
+            pixels.fill(bg_px);
+
+            let dst_x = snap_screen_x - canvas_x;
+            let clip_left = dst_x.max(0);
+            let clip_right = (dst_x + self.width_snap_w).min(canvas_w);
+            let copy_w = clip_right - clip_left;
+            let copy_h = self.width_snap_h.min(h);
+            if copy_w > 0 && copy_h > 0 {
+                let src_x = clip_left - dst_x;
+                let src_dc = CreateCompatibleDC(self.dib_dc);
+                if !src_dc.is_null() {
+                    let old_src = SelectObject(src_dc, self.width_snap_bmp);
+                    if !old_src.is_null() {
+                        BitBlt(
+                            self.dib_dc,
+                            clip_left,
+                            0,
+                            copy_w,
+                            copy_h,
+                            src_dc,
+                            src_x,
+                            0,
+                            SRCCOPY,
+                        );
+                        SelectObject(src_dc, old_src);
+                    }
+                    DeleteDC(src_dc);
+                }
+                // 确保贴入区域 alpha=255（预乘要求，GDI BitBlt 从屏幕 DDB 会留下 alpha=0）。
+                for row in 0..(copy_h as usize) {
+                    let base = row * (canvas_w as usize) + (clip_left as usize);
+                    for col in 0..(copy_w as usize) {
+                        *pixels.get_unchecked_mut(base + col) |= 0xFF00_0000;
+                    }
+                }
+            }
+        }
+        self.canvas_x = canvas_x;
+        true
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn begin_width_overlay(
         &mut self,
         snap: &SiteSnapshot,
+        canvas_x: i32,
+        canvas_w: i32,
         x: i32,
         y: i32,
         w: i32,
@@ -726,7 +794,7 @@ impl AnimProxy {
         snap_screen_x: i32,
         bg_bgr: u32,
     ) -> bool {
-        if snap.bmp.is_null() || snap.w <= 0 || snap.h <= 0 || w <= 0 || h <= 0 {
+        if snap.bmp.is_null() || snap.w <= 0 || snap.h <= 0 || canvas_w <= 0 || w <= 0 || h <= 0 {
             return false;
         }
         self.clear_width_buffers();
@@ -772,10 +840,15 @@ impl AnimProxy {
         self.width_snap_bmp = cloned;
         self.width_snap_w = snap.w;
         self.width_snap_h = snap.h;
+        if !self.rebuild_width_canvas(canvas_x, canvas_w, h, snap_screen_x, bg_bgr) {
+            self.clear_width_buffers();
+            self.width_mode = false;
+            return false;
+        }
         self.active = true;
         self.needs_paint = false;
         self.last_frame = None;
-        self.update_width_overlay(x, y, w, h, snap_screen_x, bg_bgr, 255);
+        self.update_width_overlay(x, y, w, h, 255, true);
         unsafe {
             SetWindowPos(
                 self.hwnd,
@@ -790,76 +863,43 @@ impl AnimProxy {
         true
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn update_width_overlay(
         &mut self,
         x: i32,
         y: i32,
         w: i32,
         h: i32,
-        snap_screen_x: i32,
-        bg_bgr: u32,
         alpha: u8,
+        size_changed: bool,
     ) {
-        if !self.active || !self.width_mode || self.width_snap_bmp.is_null() || w <= 0 || h <= 0 {
+        if !self.active || !self.width_mode || self.dib_dc.is_null() || w <= 0 || h <= 0 {
             return;
         }
-        if !self.ensure_width_dib(w, h) {
-            return;
-        }
-        let r = bg_bgr & 0xFF;
-        let g = (bg_bgr >> 8) & 0xFF;
-        let b = (bg_bgr >> 16) & 0xFF;
-        let bg_px: u32 = 0xFF00_0000 | (r << 16) | (g << 8) | b;
-        let total = (w as usize) * (h as usize);
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: alpha,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
         unsafe {
-            let pixels = std::slice::from_raw_parts_mut(self.dib_bits, total);
-            pixels.fill(bg_px);
-
-            let dst_x = snap_screen_x - x;
-            let clip_left = dst_x.max(0);
-            let clip_right = (dst_x + self.width_snap_w).min(w);
-            let copy_w = clip_right - clip_left;
-            let copy_h = self.width_snap_h.min(h);
-            if copy_w > 0 && copy_h > 0 {
-                let src_x = clip_left - dst_x;
-                let src_dc = CreateCompatibleDC(self.dib_dc);
-                if !src_dc.is_null() {
-                    let old_src = SelectObject(src_dc, self.width_snap_bmp);
-                    if !old_src.is_null() {
-                        BitBlt(
-                            self.dib_dc,
-                            clip_left,
-                            0,
-                            copy_w,
-                            copy_h,
-                            src_dc,
-                            src_x,
-                            0,
-                            SRCCOPY,
-                        );
-                        SelectObject(src_dc, old_src);
-                    }
-                    DeleteDC(src_dc);
-                }
-                // 确保贴入区域 alpha=255（预乘要求，GDI BitBlt 从屏幕 DDB 会留下 alpha=0）。
-                for row in 0..(copy_h as usize) {
-                    let base = row * (w as usize) + (clip_left as usize);
-                    for col in 0..(copy_w as usize) {
-                        *pixels.get_unchecked_mut(base + col) |= 0xFF00_0000;
-                    }
-                }
+            if !size_changed {
+                UpdateLayeredWindow(
+                    self.hwnd,
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                    0,
+                    &blend,
+                    ULW_ALPHA,
+                );
+                return;
             }
-
+            let src_x = (x - self.canvas_x).clamp(0, (self.dib_w - w).max(0));
             let pt_dst = POINT { x, y };
-            let pt_src = POINT { x: 0, y: 0 };
+            let pt_src = POINT { x: src_x, y: 0 };
             let size = SIZE { cx: w, cy: h };
-            let blend = BLENDFUNCTION {
-                BlendOp: AC_SRC_OVER as u8,
-                BlendFlags: 0,
-                SourceConstantAlpha: alpha,
-                AlphaFormat: AC_SRC_ALPHA as u8,
-            };
             UpdateLayeredWindow(
                 self.hwnd,
                 null_mut(),

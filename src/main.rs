@@ -376,16 +376,24 @@ struct WidthResizeAnim {
     from_w: i32,
     to_x: i32,
     to_w: i32,
+    last_x: i32,
+    last_w: i32,
+    canvas_x: i32,
+    canvas_w: i32,
     snap_screen_x: i32,
     proxy_active: bool,
     reached_target: bool,
+}
+
+fn ease_out_quart(t: f32) -> f32 {
+    1.0 - (1.0 - t).powi(4)
 }
 
 impl WidthResizeAnim {
     fn sample(&self, now: Instant) -> (f32, i32, i32) {
         let elapsed = now.duration_since(self.start).as_secs_f32() * 1000.0;
         let t = (elapsed / self.duration_ms.max(1) as f32).clamp(0.0, 1.0);
-        let eased = ease_out_cubic(t);
+        let eased = ease_out_quart(t);
         let x = (self.from_x as f32 + (self.to_x - self.from_x) as f32 * eased).round() as i32;
         let w = (self.from_w as f32 + (self.to_w - self.from_w) as f32 * eased).round() as i32;
         (t, x, w)
@@ -2332,15 +2340,17 @@ impl AppState {
     }
 
     fn step_width_animation(&mut self) {
-        let Some((duration_ms, fade_ms, snap_screen_x, proxy_active, reached_target, elapsed_ms)) =
+        let now = Instant::now();
+        let Some((duration_ms, fade_ms, last_x, last_w, proxy_active, reached_target, elapsed_ms)) =
             self.width_anim.as_ref().map(|a| {
                 (
                     a.duration_ms,
                     a.fade_ms,
-                    a.snap_screen_x,
+                    a.last_x,
+                    a.last_w,
                     a.proxy_active,
                     a.reached_target,
-                    Instant::now().duration_since(a.start).as_secs_f32() * 1000.0,
+                    now.duration_since(a.start).as_secs_f32() * 1000.0,
                 )
             })
         else {
@@ -2351,34 +2361,51 @@ impl AppState {
             return;
         }
 
+        let fade_start = duration_ms as f32 * 0.55;
+        let total_ms = duration_ms as f32 + fade_ms as f32;
+        let alpha = if elapsed_ms <= fade_start {
+            255u8
+        } else {
+            let fade_t = ((elapsed_ms - fade_start) / (total_ms - fade_start).max(1.0))
+                .clamp(0.0, 1.0);
+            ((1.0 - ease_out_cubic(fade_t)) * 255.0)
+                .round()
+                .clamp(0.0, 255.0) as u8
+        };
+
         let web_y = self.mon.top + self.geom.tab_bar_h;
         let web_h = (self.geom.vis_h - self.geom.tab_bar_h - 2).max(1);
-        let bg_bgr = self.width_overlay_bg_bgr();
+        let final_geom = self.geom;
 
         if elapsed_ms < duration_ms as f32 {
-            let Some((_, cur_x, cur_w)) =
-                self.width_anim.as_ref().map(|a| a.sample(Instant::now()))
-            else {
+            let Some((_, cur_x, cur_w)) = self.width_anim.as_ref().map(|a| a.sample(now)) else {
                 return;
             };
-            let mut frame_geom = self.geom;
-            frame_geom.vis_x = cur_x;
-            frame_geom.vis_w = cur_w;
-            if self.webview_mode() {
-                if let Some(host) = &mut self.host {
-                    host.set_anim_width(cur_x, self.mon.top, cur_w, frame_geom.vis_h, false);
+            let geom_changed = cur_x != last_x || cur_w != last_w;
+            if geom_changed {
+                if let Some(anim) = &mut self.width_anim {
+                    anim.last_x = cur_x;
+                    anim.last_w = cur_w;
                 }
-            } else if let Some(hwnd) = self
-                .site_hwnds
-                .get(self.active_site)
-                .and_then(|&h| h)
-                .filter(|&h| is_valid_window(h))
-            {
-                let insets = self.current_insets();
-                resize_edge_no_zorder(hwnd, &frame_geom, self.mon.top, insets);
-            }
-            if let Some(tb) = &mut self.tab_bar {
-                tb.position_anim(&frame_geom, self.mon.top);
+                let mut frame_geom = final_geom;
+                frame_geom.vis_x = cur_x;
+                frame_geom.vis_w = cur_w;
+                if self.webview_mode() {
+                    if let Some(host) = &mut self.host {
+                        host.set_anim_width(cur_x, self.mon.top, cur_w, frame_geom.vis_h, false);
+                    }
+                } else if let Some(hwnd) = self
+                    .site_hwnds
+                    .get(self.active_site)
+                    .and_then(|&h| h)
+                    .filter(|&h| is_valid_window(h))
+                {
+                    let insets = self.current_insets();
+                    resize_edge_no_zorder(hwnd, &frame_geom, self.mon.top, insets);
+                }
+                if let Some(tb) = &mut self.tab_bar {
+                    tb.position_anim(&frame_geom, self.mon.top);
+                }
             }
             if proxy_active {
                 if let Some(proxy) = &mut self.anim_proxy {
@@ -2387,19 +2414,21 @@ impl AppState {
                         web_y,
                         (cur_w - 4).max(1),
                         web_h,
-                        snap_screen_x,
-                        bg_bgr,
-                        255,
+                        alpha,
+                        geom_changed,
                     );
                 }
             }
             return;
         }
 
-        let final_geom = self.geom;
+        let mut snapped_now = false;
         if !reached_target {
+            snapped_now = final_geom.vis_x != last_x || final_geom.vis_w != last_w;
             if let Some(anim) = &mut self.width_anim {
                 anim.reached_target = true;
+                anim.last_x = final_geom.vis_x;
+                anim.last_w = final_geom.vis_w;
             }
             if self.webview_mode() {
                 if let Some(host) = &mut self.host {
@@ -2426,19 +2455,15 @@ impl AppState {
             }
         }
 
-        if proxy_active && fade_ms > 0 && elapsed_ms < (duration_ms + fade_ms) as f32 {
-            let fade_t = ((elapsed_ms - duration_ms as f32) / fade_ms as f32).clamp(0.0, 1.0);
-            let eased = ease_out_cubic(fade_t);
-            let alpha = ((1.0 - eased) * 255.0).round().clamp(0.0, 255.0) as u8;
+        if proxy_active && elapsed_ms < total_ms {
             if let Some(proxy) = &mut self.anim_proxy {
                 proxy.update_width_overlay(
                     final_geom.vis_x + 2,
                     web_y,
                     (final_geom.vis_w - 4).max(1),
                     web_h,
-                    snap_screen_x,
-                    bg_bgr,
                     alpha,
+                    snapped_now,
                 );
             }
             return;
@@ -2459,7 +2484,7 @@ impl AppState {
             .width_anim
             .as_ref()
             .filter(|a| a.proxy_active)
-            .map(|a| a.snap_screen_x);
+            .map(|a| (a.snap_screen_x, a.canvas_x, a.canvas_w));
         self.cfg.width = if clamped >= 100 {
             Dimension::Full
         } else {
@@ -2477,30 +2502,55 @@ impl AppState {
                 tb.show_status_hint(&format!("宽度 {}%", self.geom.width_pct));
             }
             if from_x != self.geom.vis_x || from_w != self.geom.vis_w {
+                let cover_x = from_x.min(self.geom.vis_x) + 2;
+                let cover_r = (from_x + from_w).max(self.geom.vis_x + self.geom.vis_w) - 2;
+                let cover_w = (cover_r - cover_x).max(1);
+                let mut canvas_x = cover_x;
+                let mut canvas_w = cover_w;
                 let mut snap_screen_x = from_x + 2;
                 let mut proxy_active = false;
                 if self.webview_mode() {
-                    if let Some(existing_x) = existing_proxy {
-                        snap_screen_x = existing_x;
-                        proxy_active = true;
-                    } else {
-                        let web_y = self.mon.top + self.geom.tab_bar_h;
-                        let web_h = (self.geom.vis_h - self.geom.tab_bar_h - 2).max(1);
-                        let bg_bgr = self.width_overlay_bg_bgr();
-                        if let Some(snap) =
-                            capture_screen_rect(from_x + 2, web_y, (from_w - 4).max(1), web_h)
-                        {
+                    let web_y = self.mon.top + self.geom.tab_bar_h;
+                    let web_h = (self.geom.vis_h - self.geom.tab_bar_h - 2).max(1);
+                    let bg_bgr = self.width_overlay_bg_bgr();
+                    if let Some((existing_snap_x, old_cx, old_cw)) = existing_proxy {
+                        snap_screen_x = existing_snap_x;
+                        let old_cr = old_cx + old_cw;
+                        if cover_x < old_cx || cover_r > old_cr {
+                            let new_cx = cover_x.min(old_cx);
+                            let new_cr = cover_r.max(old_cr);
+                            let new_cw = (new_cr - new_cx).max(1);
                             if let Some(proxy) = &mut self.anim_proxy {
-                                proxy_active = proxy.begin_width_overlay(
-                                    &snap,
-                                    from_x + 2,
-                                    web_y,
-                                    (from_w - 4).max(1),
+                                proxy_active = proxy.rebuild_width_canvas(
+                                    new_cx,
+                                    new_cw,
                                     web_h,
                                     snap_screen_x,
                                     bg_bgr,
                                 );
                             }
+                            canvas_x = new_cx;
+                            canvas_w = new_cw;
+                        } else {
+                            canvas_x = old_cx;
+                            canvas_w = old_cw;
+                            proxy_active = true;
+                        }
+                    } else if let Some(snap) =
+                        capture_screen_rect(from_x + 2, web_y, (from_w - 4).max(1), web_h)
+                    {
+                        if let Some(proxy) = &mut self.anim_proxy {
+                            proxy_active = proxy.begin_width_overlay(
+                                &snap,
+                                cover_x,
+                                cover_w,
+                                from_x + 2,
+                                web_y,
+                                (from_w - 4).max(1),
+                                web_h,
+                                snap_screen_x,
+                                bg_bgr,
+                            );
                         }
                     }
                     if let Some(host) = &mut self.host {
@@ -2517,12 +2567,16 @@ impl AppState {
                 }
                 self.width_anim = Some(WidthResizeAnim {
                     start: Instant::now(),
-                    duration_ms: self.cfg.anim_duration_ms.clamp(140, 220),
-                    fade_ms: 75,
+                    duration_ms: self.cfg.anim_duration_ms.clamp(150, 180),
+                    fade_ms: 35,
                     from_x,
                     from_w,
                     to_x: self.geom.vis_x,
                     to_w: self.geom.vis_w,
+                    last_x: from_x,
+                    last_w: from_w,
+                    canvas_x,
+                    canvas_w,
                     snap_screen_x,
                     proxy_active,
                     reached_target: false,
