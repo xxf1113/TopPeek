@@ -1,8 +1,8 @@
 # TopPeek 项目交接文档
 
-> 基线：`v1.5.5`（标签 `v1.5.5`），设置分页懒创建、切页无闪与原生打开动画版本
+> 基线：`v1.6.0`（标签 `v1.6.0`），站点直达快捷键、5% 缩放记忆、外链策略与丝滑增宽动画版本
 >
-> 整理日期：2026-12-24
+> 整理日期：2026-12-25
 >
 > 适用范围：Windows 10/11 x64，纯 Rust + 原生 Win32 + WebView2/Edge + GDI/GDI+ + DWM
 
@@ -10,23 +10,23 @@
 
 TopPeek 是一个贴靠屏幕顶部的网页面板。鼠标移入顶部热区后，程序把托管的 WebView2 面板（或回退模式下的 Edge `--app` 窗口）以动画方式带到屏幕中央；鼠标移出、前台切换到其他应用或进入全屏时，面板会自动收回。WebView2 是默认宿主，使用独立数据目录；需要旧版行为时可在设置中切到 Edge 回退模式并重启。
 
-当前最新发布为 `v1.5.5`（2026-12-24）：
+当前最新发布为 `v1.6.0`（2026-12-25）：
 
 - 仓库：<https://github.com/xxf1113/TopPeek>
-- 发布页：<https://github.com/xxf1113/TopPeek/releases/tag/v1.5.5>
-- 标签提交：`c53b7b2eee7306ae83d98a3e3a92b787452efc81`
-- 附注标签对象：`fb6d21211953eea8fd0fd3f30d5f2ea0d70ebeb0`
+- 发布页：<https://github.com/xxf1113/TopPeek/releases/tag/v1.6.0>
+- 标签提交：`3d5bc4d9f1222480f06ac219e7d9af03740b3776`
+- 附注标签对象：`8c890cc77bb3f93525e396940929e1bfa86ed1c9`
 - 自动化测试：`53 passed`
-- GitHub Actions Release 运行：`51503268594`（成功）
-- CI 生成的 `TopPeek.exe`：1,195,520 字节
-- EXE SHA-256：`d7bed4c26b124c4ea5c0a129e810853ee6269a5f79f2153d159cbd26623b0a56`
-- CI 生成的 `TopPeek-v1.5.5-windows-x64.zip`：623,745 字节
-- ZIP SHA-256：`5ca1fc34b777369829e2d63134f865df7672215c0de6bd9a4d3e7121e05b392a`
-- `SHA256SUMS.txt` SHA-256：`e6b667264ea983bbe104948807d8feb380c03754b63a20db80f6d6b49353f6e3`
+- GitHub Actions Release 运行：`51769094361`（成功）
+- CI 生成的 `TopPeek.exe`：1,243,136 字节
+- EXE SHA-256：`a10f0dabaa29beeba47ab8b5c67fc8107e8a8c641d091a341a34a036764c6ffc`
+- CI 生成的 `TopPeek-v1.6.0-windows-x64.zip`：648,739 字节
+- ZIP SHA-256：`80cf3c812b83d04ace6b24f1ca4d219ed087650f7553f7ac090ad2b6eb77ac4d`
+- `SHA256SUMS.txt` SHA-256：`eb27092a239503e6b42400e86b8685a27753017b5254d1c051a9c36944c56761`
 
 Release ZIP 内含 `TopPeek.exe` 和 `README.md`。GitHub Release 另附 `SHA256SUMS.txt`。本机部署目录为 `D:\APP\TopHoverPanel`，旧 EXE 备份在 `D:\APP\TopHoverPanel-backup`。
 
-`v1.5.5` 主要变化：设置窗口改为分页懒创建，首次打开只创建当前页；切页前暂停重绘并统一刷新，修复旧页控件重叠；移除设置窗口的 DWM cloak/过渡禁用，恢复 Windows 11 原生弹窗缩放淡入；顶栏标签右键新增「在默认浏览器打开当前页」。更早的 `v1.5.0` 至 `v1.5.4` 引入了两阶段截图交互、快捷提示词、马赛克标注、Favicon 缓存、WebView2 后台标签挂起与展开唤醒等能力。
+`v1.6.0` 主要变化：新增站点直达全局快捷键（支持顶栏右键编辑弹窗与设置中心「站点快捷键...」双入口配置，重复按下收起）；新增 WebView2 站点级 5% 步进缩放记忆（`[SiteZoom]`，支持 `Ctrl+滚轮` / `Ctrl+±` / `Ctrl+0` 与右键重置）、标签静音（含极简静音角标）、复制当前链接、回到首页与前进后退导航（`Alt+Left/Right`、浏览器键、鼠标侧键）；新增外链打开策略开关（默认面板内弹窗，可切默认浏览器并保留 OAuth 尺寸弹窗，按住 `Ctrl` 强开默认浏览器）；重做宽度缩扩动画为 `AnimProxy` 预建包络画布 + 后台预扩 WebView2 + `ease_out_quart` 缓动与 55% 重叠柔淡出，彻底消除增宽黑影与掉帧；托盘右键新增「重启软件」。更早的 `v1.5.5` 引入了设置分页懒创建、切页无闪、Windows 11 原生打开动画与顶栏右键「在默认浏览器打开」。
 
 历史命名说明：`v1.3.4` 起可执行文件由 `TopHoverPanel.exe` 更名为 `TopPeek.exe`，内部窗口类和单实例互斥量仍保留旧名以兼容旧实例。后续 CI 资产文件名以 `TopPeek.exe` 为准，体积和哈希也因图标与版本信息资源而变化。
 
@@ -72,16 +72,16 @@ C:\Users\Administrator\Documents\Codex\2026-12-08\files-pasted-by-the-user-toppe
 | 文件 | 核心职责 | 修改时的关注点 |
 |---|---|---|
 | `src/main.rs` | 程序入口、单实例、消息循环、`AppState`、面板状态机、拖拽和调宽、键盘与前台钩子、托盘消息、站点生命周期 | 最主要的调度中心。改动常会同时影响焦点、动画、钩子和配置 |
-| `src/config.rs` | INI 默认值、解析、裁剪、保注释写回、站点规范化、URL 名称推断、热键解析、旧默认迁移 | 保持字段兼容，写回不能破坏用户注释和未知配置 |
-| `src/tabbar.rs` | 顶栏窗口、GDI+ 分段胶囊、按钮矢量图标、标签重排、左右边缘调宽、拖动区和 Tooltip | 绘制、命中测试、鼠标捕获和控制器消息应一起检查 |
+| `src/config.rs` | INI 默认值、解析、裁剪、保注释写回、站点规范化（含三段式直达快捷键）、`[SiteZoom]`、外链打开策略、热键解析、旧默认迁移 | 保持字段兼容，写回不能破坏用户注释和未知配置 |
+| `src/tabbar.rs` | 顶栏窗口、GDI+ 分段胶囊、按钮矢量图标、标签重排、左右边缘调宽、拖动区、自适应状态胶囊、`muted_sites` 静音角标和 Tooltip（含站点直达快捷键提示） | 绘制、命中测试、鼠标捕获和控制器消息应一起检查 |
 | `src/tab_switcher.rs` | 长按 Tab 的三列站点切换器、自适应布局、方向键与鼠标选择、双缓冲、品牌图标匹配 | 布局、按键状态和销毁清理容易出回归 |
 | `src/hotzone_editor.rs` | 顶部触发区可视化编辑器、拖拽和划选、高度微调、预设 | 编辑器的几何值最终写入 `HotZone*` 配置 |
-| `src/animator.rs` | 屏幕快照、动画代理窗口、Pop/Slide/Reveal、真实窗口唤醒和快速反向动画 | 处理 GDI 资源、全透明层、唤醒阈值和窗口交接 |
+| `src/animator.rs` | 屏幕快照、动画代理窗口、Pop/Slide/Reveal、真实窗口唤醒、快速反向动画，以及宽度缩扩预建包络画布遮罩 | 处理 GDI 资源、`UpdateLayeredWindow` 与 `SetLayeredWindowAttributes` 切换、alpha 预乘与唤醒交接 |
 | `src/edge.rs` | Edge 回退模式的探测、启动、窗口捕获、圆角边框、尺寸、Z 序、VSync、刷新和关闭 | Edge 启动参数、进程与窗口映射、窗口样式集中在这里 |
-| `src/webview_host.rs` | 默认 WebView2 宿主：`PanelHost`、每站点 `SiteSession`、共享环境、主题/UA、下载目录、内存水位、挂起与唤醒、弹窗与脚本注入 | 会话生命周期、COM 回调、`set_visible` 与内存水位最容易互相影响 |
-| `src/dialog.rs` | 原生站点新增和编辑弹窗、主题适配、键盘导航 | 弹窗属于模态输入阶段，会暂停自动聚焦和自动收起 |
-| `src/settings_dialog.rs` | 原生五页设置弹窗、分页懒创建、自绘热键录制框、冲突探测回调、恢复默认/清除 | 录制态要直接路由键盘消息并吞掉 `WM_SYSCHAR`；懒创建页未构建时保存必须沿用原配置 |
-| `src/tray.rs` | 自绘托盘图标、系统托盘菜单、宽度和位置菜单 | 菜单命令应回到控制器统一处理 |
+| `src/webview_host.rs` | 默认 WebView2 宿主：`PanelHost`、每站点 `SiteSession`、共享环境、主题/UA、下载目录、5% 步进缩放与记忆、静音、回到首页、前进后退、外链策略、内存水位、挂起与唤醒、弹窗与脚本注入 | 会话生命周期、COM 回调、`set_visible`、缩放脚本注入与内存水位最容易互相影响 |
+| `src/dialog.rs` | 原生站点新增和编辑弹窗（含自绘直达快捷键录制框与冲突校验）、主题适配、键盘导航 | 弹窗属于模态输入阶段，会暂停自动聚焦和自动收起；录制态须绕过 `IsDialogMessageW` |
+| `src/settings_dialog.rs` | 原生五页设置弹窗、分页懒创建、自绘热键录制框、「站点快捷键...」子弹窗、外链打开方式开关、冲突探测回调、恢复默认/清除 | 录制态要直接路由键盘消息并吞掉 `WM_SYSCHAR`；懒创建页未构建时保存必须沿用原配置 |
+| `src/tray.rs` | 自绘/资源加载托盘图标、系统托盘菜单（含「重启软件」）、宽度和位置菜单 | 菜单命令应回到控制器统一处理 |
 | `src/screenshot.rs` | 两阶段截图覆盖层、选区拖动/缩放、红框/箭头/马赛克标注、快捷提示词工具条、PNG 与 DIB 输出 | 全屏遮罩、选区坐标、撤销栈和剪贴板/网页注入路径必须分别验收 |
 | `src/dav_client.rs` | WebDAV 目录访问、坚果云/篡改猴备份 ZIP 解析、脚本正文下载、系统代理与安全重定向 | 网络访问、目录歧义、脚本大小限制和失败重试 |
 | `src/dav_sync.rs` | WebDAV 凭据保存、同步间隔与状态、待确认/已同步管理、后台 `tick` | Windows 凭据管理器只保存应用密码，不写入 INI |
@@ -186,8 +186,13 @@ Hook 回调运行在输入链路的短临界区。它应只做必要的按键判
 - `WM_TAB_BEGIN_REORDER`
 - `WM_TAB_CONTEXT_MENU`
 - `WM_TAB_OPEN_SETTINGS`（`WM_APP + 26`），打开设置弹窗
+- `WM_APP_HOST_ZOOM`（`WM_APP + 47`），WebView2 宿主上报站点缩放比例变更（随后持久化到 `[SiteZoom]` 并在顶栏显示胶囊提示）
 
-顶栏标签右键菜单还包含「在默认浏览器打开」，由 `open_site_in_default_browser` 使用系统默认浏览器打开当前站点 URL；该动作不改变面板状态。
+站点直达全局热键使用 `SITE_HOTKEY_ID_BASE = 100` 起连续 ID（`id - 100` 对应站点索引）。
+
+顶栏标签右键菜单包含：`在默认浏览器打开`（`5`）、`复制当前链接`（`6`）、`回到首页`（`7`）、`静音此标签 / 取消静音`（`8`）、当前站点缩放非 100% 时追加 `重置缩放 (100%)`（`9`），以及原有的 `编辑` / `删除`。`resolve_site_http_url` 统一优先读取 WebView2 实时 URL 并回退配置 URL。
+
+托盘右键菜单「退出」上方新增 `重启软件`（`ID_RESTART = 1017`），通过 `RESTART_REQUESTED` 标记在释放 `AppState`、GDI+ 与单实例互斥量后再启动新进程。
 
 所有可见窗口共享的状态变化都应回到 Controller 执行，避免顶栏、切换器、动画代理和 `AppState` 各自推断状态。
 
@@ -343,6 +348,34 @@ WebView2 模式的站点切换使用独立遮罩：先把目标会话显示出�
 - 打开前先 `UnregisterHotKey`，保存时用闭包 `RegisterHotKey` 试注册再立即注销来探测冲突；被占用时保留弹窗并红字提示，成功或清空后以保注释方式写回 `ToggleHotkey`（空串表示禁用）并重新注册。全局显隐热键与截图发送热键不能相同。
 - 热键工具函数有单元测试覆盖往返解析与保留组合。合成键盘注入（`keybd_event`）的消息顺序不可靠，Alt 组合、冲突提示和原生弹窗动画仍需真实键盘/实机验收。
 
+### 8.7 站点直达全局快捷键与双入口配置（`v1.6.0`）
+
+- `SiteEntry.hotkey: Option<HotkeySpec>`；INI `[Sites]` 兼容两段式 `name|url` 与三段式 `name|url|hotkey`。
+- 入口 1（`src/dialog.rs`）：新增/编辑网址弹窗高度约 `276 DIP`，提供自绘录制框（`TopHoverPanelSiteHotkeyBox`）+「清除」按钮，录制态绕过 `IsDialogMessageW` 以捕获 `Alt+...`，确定时检查已占用热键和系统占用。
+- 入口 2（`src/settings_dialog.rs`）：设置第 2 页新增「站点快捷键...」按钮（`ID_MANAGE_SITE_HOTKEYS`），打开模态子弹窗统一编辑各站点直达热键，主窗保存时统一做两两冲突与系统占用校验。
+- `main.rs` 维护 `site_hotkey_ids`，在启动、重载配置、设置保存、增删改站点和拖动重排后重建；打开设置/站点弹窗前临时注销全部热键（总热键、截图热键、站点热键），关闭后恢复注册。
+- 按下热键时（`toggle_or_switch_site_by_hotkey`）：已展开且在当前站点则 `start_slide_out()` 收起；已展开但不在当前站点则切到目标站点；已收起则切换并 `start_slide_in(true, true)` 显式展开（鼠标不在面板上不会立即缩回）。
+- 顶栏 `sync_tooltips` 为站点标签动态注册 Tooltip（`SITE_TOOLTIP_UID_BASE = 100`），有快捷键时显示 `"{name} ({hk.display})"`。
+
+### 8.8 站点级 5% 步进缩放记忆、标签静音与前进后退（`v1.6.0`）
+
+- WebView2 关闭原生固定档位缩放（`SetIsZoomControlEnabled(0)`），改由 `ZOOM_WHEEL_SCRIPT`（拦截 `Ctrl+滚轮` 与触控板捏合，带小增量累加器，向宿主发 `TP_ZOOM\t±5`）和 `AcceleratorKeyPressedEventHandler`（拦截 `Ctrl+±/0`）统一按 5% 步进缩放到 `50..=200`。
+- 缩放变化通过 `WM_APP_HOST_ZOOM` 回到控制器写入 `[SiteZoom]`（`100%` 不持久化）；新建会话时自动恢复记忆缩放，顶栏右键可「重置缩放 (100%)」。
+- 每个站点维护 `muted: bool`，通过 `ICoreWebView2_8::SetIsMuted` 控制静音；顶栏 `TabBarState.muted_sites` 仅在变化时重绘右上角极简静音角标，拖动重排、编辑 URL 和删除站点后同步刷新。
+- 顶栏 `status_hint` 泛化自原 `opacity_hint`，按文本宽度自适应胶囊尺寸（用于透明度、复制链接、缩放百分比提示）。
+- 前进/后退支持 `Alt+Left/Right`、键盘浏览器键（`0xA6/0xA7`）和鼠标侧键 `XBUTTON1/2`（`panel_wnd_proc` 的 `WM_XBUTTONUP`）。
+
+### 8.9 外链打开策略（`v1.6.0`）
+
+- `ExternalLinkMode`（`Popup` / `Browser`，默认 `Popup`）写入 `[Behavior] ExternalLinkMode`，在设置「快捷键与行为」页切换并即时同步到 `PanelHost::set_external_link_mode`。
+- `handle_new_window` 对 `http://` / `https://` 外链判断：按住 `Ctrl`，或处于 `Browser` 模式且非显式指定尺寸的弹窗（`!WindowFeatures().HasSize()`，用于保留 OAuth 登录弹窗），则直接 `SetHandled(1)` 并调用 `ShellExecuteW` 在默认浏览器打开。
+
+### 8.10 宽度缩扩动画（`v1.6.0`）
+
+- 动画启动时立即调用 `PanelHost::prepare_width_target` 将 WebView2 后台预扩至目标宽度，避免逐帧 `ctrl.SetBounds` 引发 DirectComposition SwapChain 扩容滞后黑影。
+- `AnimProxy` 在 `begin_width_overlay` 内一次性预建覆盖起止区间的包络 32bpp DIB 画布（仅在快速连击导致新包络更大时通过 `rebuild_width_canvas` 重建）；动画每帧零分配、零像素循环，位置/尺寸变化时裁切提交 `UpdateLayeredWindow`，仅改透明度时零上传更新 GPU Alpha。
+- `WidthResizeAnim` 使用 `ease_out_quart`（时长钳位 `150..=180 ms`），尾部 `35 ms` 淡出从 `55%` 进度开始重叠（`ease_out_cubic`），跳过 `(cur_x, cur_w)` 未变化的冗余帧，所有打断路径（收起、切站、重载布局、打开切换器/设置弹窗）均调用 `cancel_width_anim` 清理遮罩。
+
 ## 9. 配置、站点与图标
 
 默认配置文件是与 EXE 同目录的 `config.ini`。当前主要默认值为：
@@ -376,10 +409,11 @@ WebView2 模式的站点切换使用独立遮罩：先把目标会话显示出�
 | `Portable` | `0` | WebView2 数据目录放到 EXE 同目录 |
 | `UserDataDir` | 空 | WebView2 用户数据目录覆盖值 |
 | `DownloadDir` | 空 | WebView2 下载目录覆盖值，空表示系统下载目录 |
+| `ExternalLinkMode` | `popup` | 外链打开策略：`popup`（面板内弹窗）或 `browser`（默认浏览器，保留指定尺寸登录弹窗） |
 | `EdgePath` | 空 | Edge 回退模式可执行文件路径，空表示自动探测 |
 | `EdgeProfile` | 空 | Edge 回退模式 profile 目录名 |
 
-默认站点为 Muse、ChatGPT、Gemini。
+默认站点为 Muse、ChatGPT、Gemini。`[Sites]` 兼容两段式 `序号=名称|URL` 和三段式 `序号=名称|URL|直达快捷键`；`[SiteZoom]` 按 `序号=百分比|URL` 保存非 `100%` 的站点缩放记忆（范围 `50–200`）。
 
 
 配置加载会迁移一组很旧的默认值：仅当用户仍使用旧组合 `HideDelayMs=300` 且 `AnimDurationMs=220` 时，迁移为当前的 `120/160`。自定义设置应保留。新增字段时沿用“缺省值可用、旧配置可读、未知项不主动破坏”的策略，不要每改一个默认值就覆盖用户现有设置。
@@ -465,6 +499,10 @@ WebView2 模式的站点切换使用独立遮罩：先把目标会话显示出�
 17. **设置窗口不要主动禁用 DWM 过渡。** `DWMWA_CLOAK` / `DWMWA_TRANSITIONS_FORCEDISABLED` 会破坏 Windows 11 原生打开动画；当前只保留 `WS_CLIPCHILDREN` 与一次完整绘制。
 18. **WebView2 先显示目标再隐藏旧会话。** 隐藏活动会话前要确保目标会话已可见；挂起会话先唤醒再设置 bounds，避免展开白屏。
 19. **后台内存水位按会话生命周期设置。** 活动站点 `NORMAL`、后台 `LOW`，挂起回调必须检查导航、音频和截图目标状态，不能无条件挂起。
+20. **同一分层窗口切换绘制模式前重置 `WS_EX_LAYERED`。** `AnimProxy` 不能在未开关 `WS_EX_LAYERED` 的情况下混用 `SetLayeredWindowAttributes` 与 `UpdateLayeredWindow`，否则提交会静默失败。
+21. **GDI `BitBlt` 到 32bpp DIB 后必须补齐 Alpha。** 从不透明屏幕 DDB 拷贝进 `CreateDIBSection` 会把字节 3 留成 `0x00`，提交 `UpdateLayeredWindow(ULW_ALPHA)` 前需把贴入区域 OR `0xFF00_0000`。
+22. **WebView2 5% 缩放必须关闭原生固定档位。** 仅开 `SetIsZoomControlEnabled(1)` 会沿用 Chromium 固定缩放表；需设为 `0` 并通过脚本与加速键自行接管步进。
+23. **宽度缩扩动画禁止逐帧调用 `ctrl.SetBounds`。** 应在第 0ms 后台预扩 WebView2 并由 `AnimProxy` 包络画布遮罩过渡，打断路径必须调用 `cancel_width_anim` 避免遮罩残留。
 
 ## 11. 构建、检查和验收
 
@@ -519,6 +557,11 @@ cargo build --release --locked
 15. 首次打开设置窗口没有明显卡顿；直接切换五个页签时只显示当前页控件，没有旧页控件重叠。
 16. 设置窗口打开保留 Windows 11 原生缩放淡入动画；保存未打开过的分页不会把原配置写成默认值。
 17. 顶栏标签右键「在默认浏览器打开」能打开当前站点，面板状态不被意外改变。
+18. 站点直达全局快捷键在顶栏右键编辑弹窗和设置中心均能录制（含 `Alt+...`）并检出冲突；按下直达对应站点，已在当前站点再按一次收起，拖动重排后绑定不乱。
+19. WebView2 中 `Ctrl+滚轮`、`Ctrl+±` / `Ctrl+0` 按 5% 步进缩放并在重启后恢复，右键可「重置缩放 (100%)」。
+20. 顶栏右键「复制当前链接」「回到首页」「静音此标签 / 取消静音」正常工作；静音角标在重排、编辑 URL、删除站点后位置准确；`Alt+Left/Right` 与鼠标侧键可前进后退。
+21. 外链打开策略切换为「默认浏览器打开」后，普通新窗口外链在默认浏览器打开且 OAuth 尺寸弹窗仍保留面板内；按住 `Ctrl` 点击链接强制用默认浏览器打开。
+22. 快速连击顶栏缩小/增大宽度按钮，全程无黑影、无掉帧、无遮罩残留；托盘「重启软件」可正常退出并拉起新实例。
 
 ## 12. 发布流程
 
@@ -585,6 +628,10 @@ ZIP 内包含 EXE 和 README。已存在的同名 Release 会更新资产和说�
 ### 13.6 资源管理器中 EXE 显示通用图标
 
 构建链路从未向 PE 写入图标资源，属于缺失而非回归。修复见第 9.2 节。注意两点：`cargo:rustc-link-arg` 只在链接阶段生效，资源文件写到 `OUT_DIR` 并用 `rerun-if-changed` 跟踪 ICO；修改 `build.rs` 或替换 ICO 后应确认 EXE 体积增加了约 60 KB，否则说明链接参数没有生效。
+
+### 13.7 增大宽度时 WebView2 出现黑影与掉帧
+
+根因是增大宽度期间每帧调用 `ctrl.SetBounds` 导致 Chromium DirectComposition SwapChain 扩容滞后，露出未覆盖区域；改用每帧重建 DIB 遮罩又会造成约 200 万像素循环掉帧。最终方案见第 8.10 节：第 0ms 后台预扩 WebView2 + `AnimProxy` 一次性预建包络画布 + `ease_out_quart` 缓动与 55% 重叠柔淡出，同时动画期间父窗口仅调整外框，彻底消除黑影与掉帧。
 
 ## 14. 已知限制与技术债
 
