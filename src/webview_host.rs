@@ -1962,6 +1962,70 @@ fn start_controller(rc: &Rc<RefCell<HostCore>>, url: String) {
     }
 }
 
+const ZOOM_WHEEL_SCRIPT: &str = r#"(() => {
+  if (window.__topPeekZoomHook) return;
+  window.__topPeekZoomHook = true;
+  let acc = 0;
+  window.addEventListener('wheel', (e) => {
+    if (!e.ctrlKey || e.altKey || e.shiftKey || e.metaKey || !e.deltaY) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (Math.abs(e.deltaY) >= 50) {
+      acc = 0;
+      window.chrome?.webview?.postMessage(e.deltaY < 0 ? 'TP_ZOOM\t5' : 'TP_ZOOM\t-5');
+    } else {
+      acc += e.deltaY;
+      if (Math.abs(acc) >= 50) {
+        const msg = acc < 0 ? 'TP_ZOOM\t5' : 'TP_ZOOM\t-5';
+        acc = 0;
+        window.chrome?.webview?.postMessage(msg);
+      }
+    }
+  }, { capture: true, passive: false });
+})();"#;
+
+fn apply_session_zoom(rc: &Rc<RefCell<HostCore>>, url: &str, pct: u16) {
+    let pct = ((pct as f64 / 5.0).round() as i32 * 5).clamp(50, 200) as u16;
+    let (controller, post_ctrl) = {
+        let mut core = rc.borrow_mut();
+        let Some(session) = core.sessions.iter_mut().find(|s| s.url == url) else {
+            return;
+        };
+        if session.zoom_pct == pct {
+            return;
+        }
+        session.zoom_pct = pct;
+        let ctrl = session.controller.clone();
+        if pct == 100 {
+            core.site_zooms.remove(url);
+        } else {
+            core.site_zooms.insert(url.to_string(), pct);
+        }
+        core.last_zoom_event = Some((url.to_string(), pct));
+        (ctrl, core.controller_hwnd)
+    };
+    if let Some(ctrl) = controller {
+        unsafe {
+            let _ = ctrl.SetZoomFactor(pct as f64 / 100.0);
+        }
+    }
+    unsafe {
+        PostMessageW(post_ctrl, WM_APP_HOST_ZOOM, 0, pct as isize);
+    }
+}
+
+fn step_session_zoom(rc: &Rc<RefCell<HostCore>>, url: &str, delta: i32) {
+    let cur = rc
+        .borrow()
+        .sessions
+        .iter()
+        .find(|s| s.url == url)
+        .map(|s| s.zoom_pct)
+        .unwrap_or(100);
+    let next = ((cur as i32 + delta).clamp(50, 200) as f64 / 5.0).round() as i32 * 5;
+    apply_session_zoom(rc, url, next.clamp(50, 200) as u16);
+}
+
 /// 统一给某个 webview 套用主题与 UA/背景色（主站点与 OAuth 弹窗共用，避免两份拼装逻辑）。
 fn apply_page_appearance(
     controller: &ICoreWebView2Controller,
@@ -1990,7 +2054,7 @@ fn apply_page_appearance(
         if let Ok(settings) = webview.Settings() {
             let _ = settings.SetAreDefaultContextMenusEnabled(WinBool(1));
             let _ = settings.SetIsStatusBarEnabled(WinBool(0));
-            let _ = settings.SetIsZoomControlEnabled(WinBool(1));
+            let _ = settings.SetIsZoomControlEnabled(WinBool(0));
             if let Ok(settings2) = settings.cast::<ICoreWebView2Settings2>() {
                 let _ = settings2.SetUserAgent(PCWSTR(HSTRING::from(ua).as_ptr()));
             }
@@ -2337,9 +2401,11 @@ fn configure_page(
         crate::trace("WebView2: add_NewWindowRequested 注册失败");
     }
 
-    // 快捷键兜底：Tab/Esc 交给主状态处理；Alt+Left/Right 与鼠标/键盘浏览器前进后退键直接导航。
+    // 快捷键兜底：Tab/Esc 交给主状态处理；Ctrl+±/0 按 5% 缩放；Alt+Left/Right 与鼠标/键盘前进后退键直接导航。
     let ctrl_hwnd = rc.borrow().controller_hwnd;
     let accel_webview = webview.clone();
+    let rc_accel = rc.clone();
+    let url_accel = site_url.to_string();
     let mut token2 = EventRegistrationToken::default();
     let accel_handler = AcceleratorKeyPressedEventHandler::create(Box::new(
         move |_sender, args: Option<ICoreWebView2AcceleratorKeyPressedEventArgs>| {
@@ -2358,6 +2424,31 @@ fn configure_page(
                 |vk_code: i32| -> bool { unsafe { (GetAsyncKeyState(vk_code) as u16 & 0x8000) != 0 } };
             // 只处理 KEY_DOWN / SYSTEM_KEY_DOWN：避免一次按键转发两次（短按变成连切两站）。
             if kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN {
+                let ctrl = modifier_mask(VK_CONTROL as i32);
+                let alt = modifier_mask(VK_MENU as i32);
+                let shift = modifier_mask(VK_SHIFT as i32);
+                let win = modifier_mask(VK_LWIN as i32) || modifier_mask(VK_RWIN as i32);
+                if ctrl && !alt && !win {
+                    if vk == 0xBB || vk == 0x6B {
+                        step_session_zoom(&rc_accel, &url_accel, 5);
+                        unsafe {
+                            let _ = args.SetHandled(WinBool(1));
+                        }
+                        return Ok(());
+                    } else if vk == 0xBD || vk == 0x6D {
+                        step_session_zoom(&rc_accel, &url_accel, -5);
+                        unsafe {
+                            let _ = args.SetHandled(WinBool(1));
+                        }
+                        return Ok(());
+                    } else if !shift && (vk == 0x30 || vk == 0x60) {
+                        apply_session_zoom(&rc_accel, &url_accel, 100);
+                        unsafe {
+                            let _ = args.SetHandled(WinBool(1));
+                        }
+                        return Ok(());
+                    }
+                }
                 if vk == VK_TAB as u32 || vk == VK_ESCAPE as u32 {
                     if modifier_mask(VK_CONTROL as i32)
                         || modifier_mask(VK_MENU as i32)
@@ -2416,6 +2507,18 @@ fn configure_page(
     ));
     if unsafe { controller.add_AcceleratorKeyPressed(&accel_handler, &mut token2) }.is_err() {
         crate::trace("WebView2: add_AcceleratorKeyPressed 注册失败");
+    }
+
+    // 注入 Ctrl+滚轮 5% 步进缩放拦截脚本（禁用 WebView2 固定档位缩放后接管）。
+    {
+        let zoom_js = HSTRING::from(ZOOM_WHEEL_SCRIPT);
+        let zoom_js_handler =
+            AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_hr, _id| {
+                Ok(())
+            }));
+        let _ = unsafe {
+            webview.AddScriptToExecuteOnDocumentCreated(PCWSTR(zoom_js.as_ptr()), &zoom_js_handler)
+        };
     }
 
     // 用户脚本：只注入 @match 命中当前站点 URL 的脚本，必须在 Navigate 之前注册，
@@ -2502,6 +2605,13 @@ fn configure_page(
                 return Ok(());
             }
             let text = unsafe { take_pwstr(raw) };
+            if text == "TP_ZOOM\t5" {
+                step_session_zoom(&rc_msg, &msg_url, 5);
+                return Ok(());
+            } else if text == "TP_ZOOM\t-5" {
+                step_session_zoom(&rc_msg, &msg_url, -5);
+                return Ok(());
+            }
             if let Some(payload) = text.strip_prefix("TP_GM_MENUS") {
                 let mut items = Vec::new();
                 for line in payload.lines() {
