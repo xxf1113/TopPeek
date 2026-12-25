@@ -27,6 +27,7 @@ pub const ID_EDIT_HOTZONE: usize = 1008;
 pub const ID_TOGGLE_THEME: usize = 1009;
 pub const ID_SETTINGS: usize = 1015;
 pub const ID_CHECK_UPDATE: usize = 1016;
+pub const ID_RESTART: usize = 1017;
 pub const ID_WIDTH_24: usize = 1010;
 pub const ID_WIDTH_35: usize = 1011;
 pub const ID_WIDTH_50: usize = 1012;
@@ -205,6 +206,7 @@ impl TrayIcon {
             );
 
             AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
+            AppendMenuW(menu, MF_STRING, ID_RESTART, to_wide("重启软件").as_ptr());
             AppendMenuW(menu, MF_STRING, ID_EXIT, to_wide("退出").as_ptr());
 
             let mut pt: POINT = std::mem::zeroed();

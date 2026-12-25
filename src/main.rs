@@ -55,9 +55,9 @@ use tabbar::{
 };
 use tray::{
     append_width_pos_submenu, TrayIcon, ID_EDIT_HOTZONE, ID_EXIT, ID_OPEN_CONFIG, ID_PAUSE, ID_PIN,
-    ID_POS_CENTER, ID_POS_LEFT, ID_POS_RIGHT, ID_REFRESH, ID_RELOAD_CONFIG, ID_SETTINGS,
-    ID_SITE_BASE, ID_TOGGLE, ID_TOGGLE_THEME, ID_WIDTH_100, ID_WIDTH_24, ID_WIDTH_35, ID_WIDTH_50,
-    ID_WIDTH_75, WM_APP_TRAY,
+    ID_POS_CENTER, ID_POS_LEFT, ID_POS_RIGHT, ID_REFRESH, ID_RELOAD_CONFIG, ID_RESTART,
+    ID_SETTINGS, ID_SITE_BASE, ID_TOGGLE, ID_TOGGLE_THEME, ID_WIDTH_100, ID_WIDTH_24, ID_WIDTH_35,
+    ID_WIDTH_50, ID_WIDTH_75, WM_APP_TRAY,
 };
 use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
@@ -130,6 +130,7 @@ static TAB_IS_HELD: AtomicBool = AtomicBool::new(false);
 static TAB_FORWARD: AtomicBool = AtomicBool::new(true);
 static TAB_SWITCHER_OPEN: AtomicBool = AtomicBool::new(false);
 static TAB_HOLD_DONE: AtomicBool = AtomicBool::new(false);
+static RESTART_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 fn copy_text_to_clipboard(hwnd: HWND, text: &str) -> bool {
     const CF_UNICODETEXT: u32 = 13;
@@ -4388,6 +4389,10 @@ unsafe extern "system" fn controller_wnd_proc(
                 ID_POS_RIGHT => state.set_pos_x(HorizontalPos::Right),
                 ID_POS_CENTER => state.set_pos_x(HorizontalPos::Center),
                 ID_POS_LEFT => state.set_pos_x(HorizontalPos::Left),
+                ID_RESTART => {
+                    RESTART_REQUESTED.store(true, Ordering::Relaxed);
+                    DestroyWindow(hwnd);
+                }
                 ID_EXIT => {
                     DestroyWindow(hwnd);
                 }
@@ -4926,5 +4931,10 @@ unsafe fn run_app() {
     }
     if !mutex.is_null() {
         CloseHandle(mutex);
+    }
+    if RESTART_REQUESTED.load(Ordering::Relaxed) {
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = std::process::Command::new(exe).spawn();
+        }
     }
 }
