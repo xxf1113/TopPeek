@@ -27,10 +27,10 @@ use animator::{
     AnimProxy, SiteSnapshot,
 };
 use config::{
-    config_path, format_dimension, format_horizontal_pos, format_pct_value, format_theme,
-    load_or_create_config, normalize_hot_zone, save_ini_screenshot_prompts, save_ini_site_zoom,
-    save_ini_sites, update_ini_key, AnimStyle, Config, Dimension, HorizontalPos, HostType,
-    HotkeySpec, SiteEntry, Theme,
+    config_path, format_dimension, format_external_link_mode, format_horizontal_pos,
+    format_pct_value, format_theme, load_or_create_config, normalize_hot_zone,
+    save_ini_screenshot_prompts, save_ini_site_zoom, save_ini_sites, update_ini_key, AnimStyle,
+    Config, Dimension, HorizontalPos, HostType, HotkeySpec, SiteEntry, Theme,
 };
 use edge::{
     activate_edge_window, apply_edge_window_theme, close_edge_window, find_edge_exe,
@@ -1023,6 +1023,12 @@ impl AppState {
                 "DownloadDir",
                 res.download_dir.trim(),
             );
+            update_ini_key(
+                &self.cfg_path,
+                "Behavior",
+                "ExternalLinkMode",
+                format_external_link_mode(res.external_link_mode),
+            );
 
             // ---- 更新运行态配置 ----
             self.cfg.theme = res.theme;
@@ -1045,6 +1051,10 @@ impl AppState {
             self.cfg.portable = res.portable;
             self.cfg.user_data_dir = res.user_data_dir.trim().to_string();
             self.cfg.download_dir = res.download_dir;
+            self.cfg.external_link_mode = res.external_link_mode;
+            if let Some(host) = &self.host {
+                host.set_external_link_mode(res.external_link_mode);
+            }
             // host_type 仅在重启后生效：运行态不中途切换引擎，避免面板状态错乱。
 
             // ---- 热键：重新注册，失败回退旧热键并提示 ----
@@ -3723,6 +3733,7 @@ impl AppState {
         let _ = self.register_site_hotkeys();
         if let Some(host) = &self.host {
             host.set_opacity(self.cfg.opacity_pct);
+            host.set_external_link_mode(self.cfg.external_link_mode);
         }
 
         for hwnd in self.site_hwnds.iter().flatten().copied() {
@@ -3808,6 +3819,7 @@ impl AppState {
             host.set_download_dir(&self.cfg.download_dir);
             host.set_opacity(self.cfg.opacity_pct);
             host.set_theme(self.cfg.theme);
+            host.set_external_link_mode(self.cfg.external_link_mode);
         }
         let shown = matches!(self.panel_state, PanelState::Shown);
         if let Some(tb) = &mut self.tab_bar {

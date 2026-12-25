@@ -76,6 +76,13 @@ pub enum HostType {
     Edge,
 }
 
+/// 外链打开策略：面板内弹窗打开（默认）或使用默认浏览器打开（自动保留 OAuth 尺寸弹窗）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExternalLinkMode {
+    Popup,
+    Browser,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HotkeySpec {
     pub modifiers: u32,
@@ -124,6 +131,8 @@ pub struct Config {
     pub download_dir: String,
     /// [SiteZoom] 站点级缩放记忆：键为站点 URL，值为百分比（50..=200；100 不持久化）
     pub site_zoom: std::collections::HashMap<String, u16>,
+    /// [Behavior] ExternalLinkMode：popup（默认）/ browser（保留 OAuth 尺寸弹窗）
+    pub external_link_mode: ExternalLinkMode,
 }
 
 const DEFAULT_HIDE_DELAY_MS: u32 = 120;
@@ -264,6 +273,7 @@ impl Default for Config {
             user_data_dir: String::new(),
             download_dir: String::new(),
             site_zoom: std::collections::HashMap::new(),
+            external_link_mode: ExternalLinkMode::Popup,
         }
     }
 }
@@ -586,6 +596,13 @@ pub fn parse_ini(content: &str) -> Config {
                         HostType::WebView2
                     };
                 }
+                "externallinkmode" => {
+                    cfg.external_link_mode = if val.trim().eq_ignore_ascii_case("browser") {
+                        ExternalLinkMode::Browser
+                    } else {
+                        ExternalLinkMode::Popup
+                    };
+                }
                 "maxpreloadsites" => {
                     if let Ok(n) = val.parse::<usize>() {
                         cfg.max_preload_sites = n.min(64);
@@ -698,6 +715,13 @@ pub fn format_theme(theme: Theme) -> &'static str {
     match theme {
         Theme::Light => "light",
         Theme::Dark => "dark",
+    }
+}
+
+pub fn format_external_link_mode(mode: ExternalLinkMode) -> &'static str {
+    match mode {
+        ExternalLinkMode::Popup => "popup",
+        ExternalLinkMode::Browser => "browser",
     }
 }
 

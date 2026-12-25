@@ -11,7 +11,7 @@
 //! - WebView2 回调都在 UI 线程消息循环里执行，共享状态放在 `Rc<RefCell<HostCore>>`。
 
 use crate::animator::AnimationFrame;
-use crate::config::{Config, SiteEntry, Theme};
+use crate::config::{Config, ExternalLinkMode, SiteEntry, Theme};
 use crate::monitor::{MonitorInfo, PanelGeometry};
 use crate::userscript::{load_with_synced_scripts, UserScript};
 use std::cell::RefCell;
@@ -57,6 +57,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_CONTROL, VK_ESCAPE, VK_LEFT, VK_LWIN, VK_MENU, VK_RIGHT, VK_RWIN,
     VK_SHIFT, VK_TAB,
 };
+use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindow, GetWindowLongPtrW,
     GetWindowRect, IsWindow, LoadCursorW, PostMessageW, RegisterClassExW, SetForegroundWindow,
@@ -501,6 +502,7 @@ struct HostCore {
     last_memory_sweep: Instant,
     site_zooms: HashMap<String, u16>,
     last_zoom_event: Option<(String, u16)>,
+    external_link_mode: ExternalLinkMode,
 }
 
 impl HostCore {
@@ -1145,6 +1147,7 @@ impl PanelHost {
                 last_memory_sweep: Instant::now(),
                 site_zooms: cfg.site_zoom.clone(),
                 last_zoom_event: None,
+                external_link_mode: cfg.external_link_mode,
             }));
 
             let hwnd = CreateWindowExW(
@@ -1714,6 +1717,10 @@ impl PanelHost {
     /// 弹出托盘气泡提示（由主程序调用 tray，本模块只提供文本）。
     pub fn env_failure_text(&self) -> Option<String> {
         self.core.borrow().env_failed.clone()
+    }
+
+    pub fn set_external_link_mode(&self, mode: ExternalLinkMode) {
+        self.core.borrow_mut().external_link_mode = mode;
     }
 
     pub fn take_zoom_event(&self) -> Option<(String, u16)> {
@@ -2925,6 +2932,38 @@ fn handle_new_window(rc: &Rc<RefCell<HostCore>>, args: ICoreWebView2NewWindowReq
             String::new()
         }
     };
+    let trimmed_uri = uri.trim();
+    let uri_bytes = trimmed_uri.as_bytes();
+    let is_http = (uri_bytes.len() > 7 && uri_bytes[..7].eq_ignore_ascii_case(b"http://"))
+        || (uri_bytes.len() > 8 && uri_bytes[..8].eq_ignore_ascii_case(b"https://"));
+    let ctrl_held = unsafe { (GetAsyncKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0 };
+    let is_sized_popup = unsafe {
+        args.WindowFeatures().ok().is_some_and(|f| {
+            let mut has_size = WinBool(0);
+            f.HasSize(&mut has_size).is_ok() && has_size.as_bool()
+        })
+    };
+    let mode = rc.borrow().external_link_mode;
+    let open_in_browser =
+        is_http && (ctrl_held || (mode == ExternalLinkMode::Browser && !is_sized_popup));
+    if open_in_browser {
+        let open_w = wide("open");
+        let uri_w = wide(trimmed_uri);
+        unsafe {
+            let _ = args.SetHandled(WinBool(1));
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                open_w.as_ptr(),
+                uri_w.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            );
+        }
+        crate::trace(&format!("WebView2: 默认浏览器打开外链 -> {trimmed_uri}"));
+        let _ = unsafe { deferral.Complete() };
+        return;
+    }
     let (env, panel_hwnd, theme, allow) = {
         let core = rc.borrow();
         (

@@ -1,7 +1,7 @@
 use crate::config::{
     default_screenshot_prompts, format_dimension, format_horizontal_pos, format_pct_value,
     hotkey_from_vk, is_valid_global_hotkey, normalize_hot_zone, parse_hotkey, AnimStyle, Config,
-    Dimension, HorizontalPos, HostType, HotkeySpec, ScreenshotPrompt, Theme,
+    Dimension, ExternalLinkMode, HorizontalPos, HostType, HotkeySpec, ScreenshotPrompt, Theme,
 };
 use crate::dav_sync;
 use crate::focus::force_foreground_window;
@@ -94,6 +94,7 @@ pub struct SettingsDialogResult {
     pub portable: bool,
     pub user_data_dir: String,
     pub download_dir: String,
+    pub external_link_mode: ExternalLinkMode,
 }
 
 const fn rgb(r: u8, g: u8, b: u8) -> u32 {
@@ -288,6 +289,7 @@ struct SettingsState {
     auto_focus_cb: HWND,
     preload_cb: HWND,
     autostart_cb: HWND,
+    external_link_combo: HWND,
     // 分页 4：高级
     max_preload_edit: HWND,
     host_combo: HWND,
@@ -1209,7 +1211,7 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
         let cb_x = content_x;
         let cb_w = content_w;
         let cb_h = scale(22, dpi);
-        let cb_y0 = y0 + scale(178, dpi);
+        let cb_y0 = y0 + scale(172, dpi);
         let checkboxes = [
             ("全屏应用时暂停顶部触发", cfg.pause_on_fullscreen),
             ("面板获得焦点时阻止自动收起", cfg.keep_open_when_focused),
@@ -1223,7 +1225,7 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
                 dlg,
                 text,
                 cb_x,
-                cb_y0 + (i as i32) * scale(32, dpi),
+                cb_y0 + (i as i32) * scale(26, dpi),
                 cb_w,
                 cb_h,
                 *checked,
@@ -1237,6 +1239,44 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
         st.auto_focus_cb = cb_hwnds[2];
         st.preload_cb = cb_hwnds[3];
         st.autostart_cb = cb_hwnds[4];
+
+        let ext_y = cb_y0 + 5 * scale(26, dpi) + scale(6, dpi);
+        let ext_lbl_w = scale(96, dpi);
+        let ext_label = mk_static(
+            dlg,
+            "外链打开方式",
+            content_x,
+            ext_y + scale(3, dpi),
+            ext_lbl_w,
+            label_h,
+        );
+        register_control(st, ext_label, p3, false, false);
+        let ext_combo_x = content_x + ext_lbl_w + scale(4, dpi);
+        let ext_combo_w = (content_w - ext_lbl_w - scale(4, dpi)).max(scale(160, dpi));
+        let external_link_combo = mk_combo(
+            dlg,
+            ext_combo_x,
+            ext_y,
+            ext_combo_w,
+            &["面板内弹窗打开（默认）", "默认浏览器打开（保留登录弹窗）"],
+            dpi,
+        );
+        combo_select(
+            external_link_combo,
+            usize::from(cfg.external_link_mode == ExternalLinkMode::Browser),
+        );
+        register_control(st, external_link_combo, p3, false, false);
+        theme_control(st, external_link_combo, "DarkMode_CFD");
+        st.external_link_combo = external_link_combo;
+        let ext_hint = mk_static(
+            dlg,
+            "按住 Ctrl 点击任意链接可强制用默认浏览器打开",
+            content_x,
+            ext_y + ctrl_h + scale(4, dpi),
+            content_w,
+            scale(18, dpi),
+        );
+        register_control(st, ext_hint, p3, true, true);
     }
     if page == 3 {
         // ---------- 分页 4：高级 ----------
@@ -1712,6 +1752,7 @@ pub fn show_settings_dialog(
             auto_focus_cb: null_mut(),
             preload_cb: null_mut(),
             autostart_cb: null_mut(),
+            external_link_combo: null_mut(),
             max_preload_edit: null_mut(),
             host_combo: null_mut(),
             portable_cb: null_mut(),
@@ -2490,6 +2531,14 @@ unsafe fn collect_result(state: &SettingsState, cfg: &Config) -> SettingsDialogR
             get_text(state.download_dir_edit).trim().to_owned()
         } else {
             cfg.download_dir.clone()
+        },
+        external_link_mode: if page2_built {
+            match combo_index(state.external_link_combo) {
+                1 => ExternalLinkMode::Browser,
+                _ => ExternalLinkMode::Popup,
+            }
+        } else {
+            cfg.external_link_mode
         },
     }
 }
