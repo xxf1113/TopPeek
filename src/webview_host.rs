@@ -42,7 +42,7 @@ use windows_sys::Win32::Graphics::Dwm::{
 };
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, InvalidateRect, UpdateWindow,
-    HBRUSH, PAINTSTRUCT,
+    HBRUSH, HDC, PAINTSTRUCT,
 };
 use windows_sys::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders,
@@ -1374,17 +1374,26 @@ impl PanelHost {
             );
         }
         if let Some(ctrl) = active_ctrl {
+            let target_rect = WinRect {
+                left: WEB_INSET_PX + offset_x,
+                top: tab_bar_h,
+                right: WEB_INSET_PX + offset_x + web_w,
+                bottom: (h - WEB_INSET_PX).max(tab_bar_h + 1),
+            };
             unsafe {
-                let _ = ctrl.SetBounds(WinRect {
-                    left: WEB_INSET_PX + offset_x,
-                    top: tab_bar_h,
-                    right: WEB_INSET_PX + offset_x + web_w,
-                    bottom: (h - WEB_INSET_PX).max(tab_bar_h + 1),
-                });
+                let mut cur = WinRect::default();
+                let changed = ctrl.Bounds(&mut cur).is_err()
+                    || cur.left != target_rect.left
+                    || cur.top != target_rect.top
+                    || cur.right != target_rect.right
+                    || cur.bottom != target_rect.bottom;
+                if changed {
+                    let _ = ctrl.SetBounds(target_rect);
+                }
             }
         }
         unsafe {
-            InvalidateRect(self.hwnd, std::ptr::null(), 0);
+            InvalidateRect(self.hwnd, std::ptr::null(), 1);
             UpdateWindow(self.hwnd);
         }
     }
@@ -3274,7 +3283,24 @@ unsafe extern "system" fn panel_wnd_proc(
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
             0
         }
-        WM_ERASEBKGND => 1,
+        WM_ERASEBKGND => {
+            let hdc = wparam as HDC;
+            let mut rc: RECT = std::mem::zeroed();
+            GetClientRect(hwnd, &mut rc);
+            let rc_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<HostCore>;
+            let color = if rc_ptr.is_null() {
+                LIGHT_BG
+            } else {
+                (&*rc_ptr)
+                    .try_borrow()
+                    .map(|c| c.background_color())
+                    .unwrap_or(LIGHT_BG)
+            };
+            let brush: HBRUSH = CreateSolidBrush(color);
+            FillRect(hdc, &rc, brush);
+            DeleteObject(brush as _);
+            1
+        }
         WM_PAINT => {
             let mut ps: PAINTSTRUCT = std::mem::zeroed();
             let hdc = BeginPaint(hwnd, &mut ps);

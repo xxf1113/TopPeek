@@ -2384,11 +2384,6 @@ impl AppState {
     fn set_width_pct(&mut self, pct: i32, persist: bool) {
         let clamped = pct.clamp(16, 100);
         let (from_x, from_w) = self.current_visual_x_w();
-        let (base_x, base_w) = self
-            .width_anim
-            .as_ref()
-            .map(|a| (a.base_x, a.base_w))
-            .unwrap_or((self.geom.vis_x, self.geom.vis_w));
         self.cfg.width = if clamped >= 100 {
             Dimension::Full
         } else {
@@ -2411,6 +2406,9 @@ impl AppState {
                 tb.show_status_hint(&format!("宽度 {}%", self.geom.width_pct));
             }
             if from_x != self.geom.vis_x || from_w != self.geom.vis_w {
+                let cover_x = from_x.min(self.geom.vis_x);
+                let cover_r = (from_x + from_w).max(self.geom.vis_x + self.geom.vis_w);
+                let cover_w = (cover_r - cover_x).max(1);
                 self.width_anim = Some(WidthResizeAnim {
                     start: Instant::now(),
                     duration_ms: self.cfg.anim_duration_ms.clamp(140, 220),
@@ -2418,8 +2416,8 @@ impl AppState {
                     from_w,
                     to_x: self.geom.vis_x,
                     to_w: self.geom.vis_w,
-                    base_x,
-                    base_w,
+                    base_x: cover_x,
+                    base_w: cover_w,
                 });
                 self.step_width_animation();
             } else {
