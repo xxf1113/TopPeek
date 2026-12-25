@@ -367,6 +367,26 @@ enum PanelState {
     },
 }
 
+struct WidthResizeAnim {
+    start: Instant,
+    duration_ms: u32,
+    from_x: i32,
+    from_w: i32,
+    to_x: i32,
+    to_w: i32,
+}
+
+impl WidthResizeAnim {
+    fn sample(&self, now: Instant) -> (f32, i32, i32) {
+        let elapsed = now.duration_since(self.start).as_secs_f32() * 1000.0;
+        let t = (elapsed / self.duration_ms.max(1) as f32).clamp(0.0, 1.0);
+        let eased = ease_out_cubic(t);
+        let x = (self.from_x as f32 + (self.to_x - self.from_x) as f32 * eased).round() as i32;
+        let w = (self.from_w as f32 + (self.to_w - self.from_w) as f32 * eased).round() as i32;
+        (t, x, w)
+    }
+}
+
 struct AppState {
     controller_hwnd: HWND,
     cfg_path: PathBuf,
@@ -401,6 +421,7 @@ struct AppState {
     kb_hook: HHOOK,
     active_drag: Option<ActiveDrag>,
     tab_reorder: Option<TabReorderDrag>,
+    width_anim: Option<WidthResizeAnim>,
     modal_open: bool,
     external_resize_dirty: bool,
     hotkey_registered: bool,
@@ -455,6 +476,7 @@ impl AppState {
             kb_hook: null_mut(),
             active_drag: None,
             tab_reorder: None,
+            width_anim: None,
             modal_open: false,
             external_resize_dirty: false,
             hotkey_registered: false,
@@ -625,7 +647,7 @@ impl AppState {
         matches!(
             self.panel_state,
             PanelState::Showing { .. } | PanelState::Switching { .. } | PanelState::Hiding { .. }
-        )
+        ) || self.width_anim.is_some()
     }
 
     fn current_insets(&self) -> FrameInsets {
@@ -2209,6 +2231,7 @@ impl AppState {
     }
 
     fn apply_layout_live(&mut self) {
+        self.width_anim = None;
         self.close_tab_switcher();
         if let Some(proxy) = &mut self.anim_proxy {
             if proxy.is_active() {
@@ -2264,17 +2287,121 @@ impl AppState {
         }
     }
 
+    fn current_visual_x_w(&self) -> (i32, i32) {
+        if let Some(anim) = &self.width_anim {
+            let (_, x, w) = anim.sample(Instant::now());
+            (x, w)
+        } else {
+            (self.geom.vis_x, self.geom.vis_w)
+        }
+    }
+
+    fn step_width_animation(&mut self) {
+        let Some(anim) = self.width_anim.as_ref() else {
+            return;
+        };
+        if !matches!(self.panel_state, PanelState::Shown) {
+            self.width_anim = None;
+            return;
+        }
+        let (t, cur_x, cur_w) = anim.sample(Instant::now());
+        if t >= 1.0 {
+            self.width_anim = None;
+            let final_geom = self.geom;
+            if self.webview_mode() {
+                if let Some(host) = &mut self.host {
+                    host.set_anim_width(
+                        final_geom.vis_x,
+                        self.mon.top,
+                        final_geom.vis_w,
+                        final_geom.vis_h,
+                        final_geom.tab_bar_h,
+                        true,
+                    );
+                }
+            } else if let Some(hwnd) = self
+                .site_hwnds
+                .get(self.active_site)
+                .and_then(|&h| h)
+                .filter(|&h| is_valid_window(h))
+            {
+                let insets = self.current_insets();
+                resize_edge_no_zorder(hwnd, &final_geom, self.mon.top, insets);
+            }
+            if let Some(tb) = &mut self.tab_bar {
+                tb.position(&final_geom, self.mon.top, false);
+                tb.paint_now();
+            }
+            return;
+        }
+
+        let mut frame_geom = self.geom;
+        frame_geom.vis_x = cur_x;
+        frame_geom.vis_w = cur_w;
+        if self.webview_mode() {
+            if let Some(host) = &mut self.host {
+                host.set_anim_width(
+                    cur_x,
+                    self.mon.top,
+                    cur_w,
+                    frame_geom.vis_h,
+                    frame_geom.tab_bar_h,
+                    false,
+                );
+            }
+        } else if let Some(hwnd) = self
+            .site_hwnds
+            .get(self.active_site)
+            .and_then(|&h| h)
+            .filter(|&h| is_valid_window(h))
+        {
+            let insets = self.current_insets();
+            resize_edge_no_zorder(hwnd, &frame_geom, self.mon.top, insets);
+        }
+        if let Some(tb) = &mut self.tab_bar {
+            tb.position_anim(&frame_geom, self.mon.top);
+        }
+    }
+
     fn set_width_pct(&mut self, pct: i32, persist: bool) {
         let clamped = pct.clamp(16, 100);
+        let (from_x, from_w) = self.current_visual_x_w();
         self.cfg.width = if clamped >= 100 {
             Dimension::Full
         } else {
             Dimension::Percent(clamped as f32)
         };
-        self.apply_layout_live();
         if persist {
             let val = format_dimension(self.cfg.width);
             update_ini_key(&self.cfg_path, "Panel", "Width", &val);
+        }
+        if matches!(self.panel_state, PanelState::Shown) && self.cfg.anim_duration_ms > 0 {
+            self.close_tab_switcher();
+            if let Some(proxy) = &mut self.anim_proxy {
+                if proxy.is_active() {
+                    proxy.stop();
+                }
+            }
+            self.refresh_monitor_geometry();
+            self.away_since = None;
+            if let Some(tb) = &mut self.tab_bar {
+                tb.show_status_hint(&format!("宽度 {}%", self.geom.width_pct));
+            }
+            if from_x != self.geom.vis_x || from_w != self.geom.vis_w {
+                self.width_anim = Some(WidthResizeAnim {
+                    start: Instant::now(),
+                    duration_ms: self.cfg.anim_duration_ms.clamp(140, 220),
+                    from_x,
+                    from_w,
+                    to_x: self.geom.vis_x,
+                    to_w: self.geom.vis_w,
+                });
+                self.step_width_animation();
+            } else {
+                self.width_anim = None;
+            }
+        } else {
+            self.apply_layout_live();
         }
     }
 
@@ -2375,6 +2502,7 @@ impl AppState {
         if !matches!(self.panel_state, PanelState::Shown) || !is_left_mouse_down() {
             return;
         }
+        self.width_anim = None;
         let mut pt: POINT = unsafe { std::mem::zeroed() };
         if unsafe { GetCursorPos(&mut pt) } == 0 {
             return;
@@ -2484,6 +2612,7 @@ impl AppState {
         self.hold_until_cursor_enter = false;
         self.active_drag = None;
         self.tab_reorder = None;
+        self.width_anim = None;
         if let Some(tb) = &mut self.tab_bar {
             tb.set_dragging_site(None);
         }
@@ -3810,7 +3939,7 @@ impl AppState {
                 }
 
                 // Live-sync TopBar & persist if user directly drags Edge's own window borders.
-                if !self.webview_mode() && self.active_drag.is_none() {
+                if !self.webview_mode() && self.active_drag.is_none() && self.width_anim.is_none() {
                     if let Some((rx, _web_top, rw, rh)) = read_edge_visible_rect(
                         hwnd,
                         self.current_insets(),
@@ -3861,6 +3990,7 @@ impl AppState {
                     || self.modal_open
                     || self.active_drag.is_some()
                     || self.tab_reorder.is_some()
+                    || self.width_anim.is_some()
                     || is_left_mouse_down()
                 {
                     self.away_since = None;
@@ -4624,7 +4754,15 @@ unsafe fn run_app() {
                 DispatchMessageW(&msg);
             }
             if state_ref.is_animating() {
-                state_ref.step_animation();
+                if !matches!(
+                    state_ref.panel_state,
+                    PanelState::Hidden | PanelState::Shown
+                ) {
+                    state_ref.step_animation();
+                }
+                if state_ref.width_anim.is_some() {
+                    state_ref.step_width_animation();
+                }
             }
             if state_ref.active_drag.is_some() {
                 state_ref.step_drag();

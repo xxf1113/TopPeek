@@ -1306,6 +1306,58 @@ impl PanelHost {
         start_pending_controllers(&self.core);
     }
 
+    /// 宽度缩放动画的轻量帧更新：不改 Z 序、不做整窗擦除重绘；
+    /// 中间帧只更新活动会话 bounds，避免后台标签页跟着逐帧重排造成卡顿。
+    pub fn set_anim_width(&mut self, x: i32, y: i32, w: i32, h: i32, tab_bar_h: i32, sync_all: bool) {
+        let bounds = RECT {
+            left: WEB_INSET_PX,
+            top: tab_bar_h,
+            right: (w - WEB_INSET_PX).max(WEB_INSET_PX + 1),
+            bottom: (h - WEB_INSET_PX).max(tab_bar_h + 1),
+        };
+        let active_ctrl = {
+            let mut core = self.core.borrow_mut();
+            let changed = core.web_bounds.left != bounds.left
+                || core.web_bounds.top != bounds.top
+                || core.web_bounds.right != bounds.right
+                || core.web_bounds.bottom != bounds.bottom;
+            if changed {
+                core.web_bounds = bounds;
+                if sync_all {
+                    core.apply_bounds_all();
+                    None
+                } else {
+                    core.sessions
+                        .get(core.active)
+                        .and_then(|s| s.controller.clone())
+                }
+            } else {
+                None
+            }
+        };
+        unsafe {
+            SetWindowPos(
+                self.hwnd,
+                std::ptr::null_mut(),
+                x,
+                y,
+                w,
+                h,
+                SWP_NOACTIVATE | SWP_NOZORDER,
+            );
+        }
+        if let Some(ctrl) = active_ctrl {
+            unsafe {
+                let _ = ctrl.SetBounds(WinRect {
+                    left: bounds.left,
+                    top: bounds.top,
+                    right: bounds.right,
+                    bottom: bounds.bottom,
+                });
+            }
+        }
+    }
+
     pub fn set_geometry(&mut self, geom: &PanelGeometry, window_y: i32) {
         unsafe {
             let visible = self.core.borrow().visible;

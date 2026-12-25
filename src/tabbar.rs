@@ -412,6 +412,50 @@ impl TabBar {
         }
     }
 
+    /// 动画中间帧的轻量布局更新：跳过 Tooltip 消息轰炸并立即同步绘制。
+    pub fn position_anim(&mut self, geom: &PanelGeometry, visible_top_y: i32) {
+        if geom.tab_bar_h <= 0 || geom.vis_w <= 0 {
+            return;
+        }
+        unsafe {
+            let state = &mut *self.state_ptr;
+            let resized = state.width != geom.vis_w
+                || state.height != geom.tab_bar_h
+                || state.dpi != geom.dpi;
+            state.width = geom.vis_w;
+            state.height = geom.tab_bar_h;
+            state.dpi = geom.dpi;
+            if resized {
+                recompute_layout(state);
+            }
+            if self.is_child {
+                SetWindowPos(
+                    self.hwnd,
+                    null_mut(),
+                    0,
+                    0,
+                    geom.vis_w,
+                    geom.tab_bar_h,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            } else {
+                SetWindowPos(
+                    self.hwnd,
+                    HWND_TOPMOST,
+                    geom.vis_x,
+                    visible_top_y,
+                    geom.vis_w,
+                    geom.tab_bar_h,
+                    SWP_NOACTIVATE | SWP_NOZORDER,
+                );
+            }
+            if resized {
+                InvalidateRect(self.hwnd, null_mut(), 0);
+                self.paint_now();
+            }
+        }
+    }
+
     pub fn position(&mut self, geom: &PanelGeometry, visible_top_y: i32, make_visible: bool) {
         if self.is_child {
             self.layout_child(geom, make_visible);
