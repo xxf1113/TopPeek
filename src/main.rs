@@ -374,6 +374,8 @@ struct WidthResizeAnim {
     from_w: i32,
     to_x: i32,
     to_w: i32,
+    base_x: i32,
+    base_w: i32,
 }
 
 impl WidthResizeAnim {
@@ -2304,6 +2306,8 @@ impl AppState {
             self.width_anim = None;
             return;
         }
+        let base_x = anim.base_x;
+        let base_w = anim.base_w;
         let (t, cur_x, cur_w) = anim.sample(Instant::now());
         if t >= 1.0 {
             self.width_anim = None;
@@ -2316,6 +2320,8 @@ impl AppState {
                         final_geom.vis_w,
                         final_geom.vis_h,
                         final_geom.tab_bar_h,
+                        base_x,
+                        base_w,
                         true,
                     );
                 }
@@ -2346,6 +2352,8 @@ impl AppState {
                     cur_w,
                     frame_geom.vis_h,
                     frame_geom.tab_bar_h,
+                    base_x,
+                    base_w,
                     false,
                 );
             }
@@ -2366,6 +2374,11 @@ impl AppState {
     fn set_width_pct(&mut self, pct: i32, persist: bool) {
         let clamped = pct.clamp(16, 100);
         let (from_x, from_w) = self.current_visual_x_w();
+        let (base_x, base_w) = self
+            .width_anim
+            .as_ref()
+            .map(|a| (a.base_x, a.base_w))
+            .unwrap_or((self.geom.vis_x, self.geom.vis_w));
         self.cfg.width = if clamped >= 100 {
             Dimension::Full
         } else {
@@ -2395,6 +2408,8 @@ impl AppState {
                     from_w,
                     to_x: self.geom.vis_x,
                     to_w: self.geom.vis_w,
+                    base_x,
+                    base_w,
                 });
                 self.step_width_animation();
             } else {

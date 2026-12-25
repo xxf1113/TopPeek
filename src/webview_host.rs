@@ -1306,34 +1306,58 @@ impl PanelHost {
         start_pending_controllers(&self.core);
     }
 
-    /// 宽度缩放动画的轻量帧更新：不改 Z 序、不做整窗擦除重绘；
-    /// 中间帧只更新活动会话 bounds，避免后台标签页跟着逐帧重排造成卡顿。
-    pub fn set_anim_width(&mut self, x: i32, y: i32, w: i32, h: i32, tab_bar_h: i32, sync_all: bool) {
-        let bounds = RECT {
-            left: WEB_INSET_PX,
-            top: tab_bar_h,
-            right: (w - WEB_INSET_PX).max(WEB_INSET_PX + 1),
-            bottom: (h - WEB_INSET_PX).max(tab_bar_h + 1),
-        };
-        let active_ctrl = {
-            let mut core = self.core.borrow_mut();
-            let changed = core.web_bounds.left != bounds.left
-                || core.web_bounds.top != bounds.top
-                || core.web_bounds.right != bounds.right
-                || core.web_bounds.bottom != bounds.bottom;
-            if changed {
+    /// 宽度缩放动画的轻量帧更新：
+    /// - 中间帧（`sync_all == false`）保持活动 WebView2 controller 尺寸恒定为 `(base_x, base_w)`，
+    ///   仅平移其相对父窗口的水平偏移 `base_x - x`，避免 Chromium 逐帧重建 DComp 交换链导致
+    ///   增大宽度时露出黑影/黑边；并立即 `UpdateWindow` 用主题底色填满新露出的两侧留白。
+    /// - 结束帧（`sync_all == true`）一次性更新 `web_bounds` 并同步所有会话到目标宽度。
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_anim_width(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        tab_bar_h: i32,
+        base_x: i32,
+        base_w: i32,
+        sync_all: bool,
+    ) {
+        if sync_all {
+            let bounds = RECT {
+                left: WEB_INSET_PX,
+                top: tab_bar_h,
+                right: (w - WEB_INSET_PX).max(WEB_INSET_PX + 1),
+                bottom: (h - WEB_INSET_PX).max(tab_bar_h + 1),
+            };
+            {
+                let mut core = self.core.borrow_mut();
                 core.web_bounds = bounds;
-                if sync_all {
-                    core.apply_bounds_all();
-                    None
-                } else {
-                    core.sessions
-                        .get(core.active)
-                        .and_then(|s| s.controller.clone())
-                }
-            } else {
-                None
+                core.apply_bounds_all();
             }
+            unsafe {
+                SetWindowPos(
+                    self.hwnd,
+                    std::ptr::null_mut(),
+                    x,
+                    y,
+                    w,
+                    h,
+                    SWP_NOACTIVATE | SWP_NOZORDER,
+                );
+                InvalidateRect(self.hwnd, std::ptr::null(), 0);
+                UpdateWindow(self.hwnd);
+            }
+            return;
+        }
+
+        let offset_x = base_x - x;
+        let web_w = (base_w - WEB_INSET_PX * 2).max(1);
+        let active_ctrl = {
+            let core = self.core.borrow();
+            core.sessions
+                .get(core.active)
+                .and_then(|s| s.controller.clone())
         };
         unsafe {
             SetWindowPos(
@@ -1349,12 +1373,16 @@ impl PanelHost {
         if let Some(ctrl) = active_ctrl {
             unsafe {
                 let _ = ctrl.SetBounds(WinRect {
-                    left: bounds.left,
-                    top: bounds.top,
-                    right: bounds.right,
-                    bottom: bounds.bottom,
+                    left: WEB_INSET_PX + offset_x,
+                    top: tab_bar_h,
+                    right: WEB_INSET_PX + offset_x + web_w,
+                    bottom: (h - WEB_INSET_PX).max(tab_bar_h + 1),
                 });
             }
+        }
+        unsafe {
+            InvalidateRect(self.hwnd, std::ptr::null(), 0);
+            UpdateWindow(self.hwnd);
         }
     }
 
