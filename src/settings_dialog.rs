@@ -45,9 +45,9 @@ use windows_sys::Win32::UI::Controls::{
     ODS_SELECTED, WM_MOUSELEAVE,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    EnableWindow, GetFocus, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent,
-    MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_CONTROL,
-    VK_DELETE, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT,
+    EnableWindow, GetCapture, GetFocus, GetKeyState, ReleaseCapture, SetCapture, SetFocus,
+    TrackMouseEvent, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK,
+    VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT,
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -837,10 +837,15 @@ unsafe extern "system" fn site_list_subclass_proc(
     match msg {
         WM_GETDLGCODE if (*state_ptr).site_drag_active => DLGC_WANTALLKEYS as LRESULT,
         WM_LBUTTONDBLCLK => {
-            let state = &mut *state_ptr;
-            state.site_drag_from = None;
-            state.site_drag_target = None;
-            state.site_drag_active = false;
+            {
+                let state = &mut *state_ptr;
+                state.site_drag_from = None;
+                state.site_drag_target = None;
+                state.site_drag_active = false;
+            }
+            if GetCapture() == hwnd {
+                ReleaseCapture();
+            }
             call_old(msg, wparam, lparam)
         }
         WM_LBUTTONDOWN => {
@@ -848,13 +853,31 @@ unsafe extern "system" fn site_list_subclass_proc(
             let y = ((lparam >> 16) as i16) as i32;
             let len = (*state_ptr).sites_draft.len();
             let hit = site_list_item_from_point(hwnd, x, y).filter(|&i| i < len);
-            let res = call_old(msg, wparam, lparam);
-            let state = &mut *state_ptr;
-            state.site_drag_from = if len > 1 { hit } else { None };
-            state.site_drag_start_y = y;
-            state.site_drag_target = None;
-            state.site_drag_active = false;
-            res
+            if len > 1 {
+                if let Some(idx) = hit {
+                    SetFocus(hwnd);
+                    SendMessageW(hwnd, LB_SETCURSEL, idx, 0);
+                    {
+                        let state = &mut *state_ptr;
+                        state.site_drag_from = Some(idx);
+                        state.site_drag_start_y = y;
+                        state.site_drag_target = None;
+                        state.site_drag_active = false;
+                    }
+                    update_site_action_buttons(&*state_ptr);
+                    if GetCapture() != hwnd {
+                        SetCapture(hwnd);
+                    }
+                    return 0;
+                }
+            }
+            {
+                let state = &mut *state_ptr;
+                state.site_drag_from = None;
+                state.site_drag_target = None;
+                state.site_drag_active = false;
+            }
+            call_old(msg, wparam, lparam)
         }
         WM_SETCURSOR => {
             if (*state_ptr).site_drag_active {
@@ -870,7 +893,9 @@ unsafe extern "system" fn site_list_subclass_proc(
                 if !state.site_drag_active && (y - state.site_drag_start_y).abs() >= scale(5, state.dpi)
                 {
                     state.site_drag_active = true;
-                    SetCapture(hwnd);
+                    if GetCapture() != hwnd {
+                        SetCapture(hwnd);
+                    }
                     SetCursor(LoadCursorW(null_mut(), IDC_SIZENS));
                 }
                 if state.site_drag_active {
@@ -902,16 +927,19 @@ unsafe extern "system" fn site_list_subclass_proc(
             call_old(msg, wparam, lparam)
         }
         WM_LBUTTONUP => {
-            let (was_active, from, slot) = {
+            let (had_drag_candidate, was_active, from, slot) = {
                 let state = &mut *state_ptr;
+                let had_drag_candidate = state.site_drag_from.is_some() || state.site_drag_active;
                 let was_active = state.site_drag_active;
                 let from = state.site_drag_from.take();
                 let slot = state.site_drag_target.take();
                 state.site_drag_active = false;
-                (was_active, from, slot)
+                (had_drag_candidate, was_active, from, slot)
             };
-            if was_active {
+            if GetCapture() == hwnd {
                 ReleaseCapture();
+            }
+            if was_active {
                 let moved = match (from, slot) {
                     (Some(from), Some(slot)) if slot != from && slot != from + 1 => {
                         let state = &mut *state_ptr;
@@ -935,6 +963,9 @@ unsafe extern "system" fn site_list_subclass_proc(
                 }
                 return 0;
             }
+            if had_drag_candidate {
+                return 0;
+            }
             call_old(msg, wparam, lparam)
         }
         WM_KEYDOWN if wparam as u32 == VK_ESCAPE as u32 && (*state_ptr).site_drag_active => {
@@ -944,20 +975,43 @@ unsafe extern "system" fn site_list_subclass_proc(
                 state.site_drag_target = None;
                 state.site_drag_active = false;
             }
-            ReleaseCapture();
+            if GetCapture() == hwnd {
+                ReleaseCapture();
+            }
             InvalidateRect(hwnd, null_mut(), 1);
             0
         }
-        WM_CAPTURECHANGED | WM_CANCELMODE | WM_RBUTTONDOWN => {
-            if (*state_ptr).site_drag_active || (*state_ptr).site_drag_from.is_some() {
-                let was_active = (*state_ptr).site_drag_active;
+        WM_CAPTURECHANGED => {
+            if (lparam as HWND) == hwnd {
+                return 0;
+            }
+            let was_active = {
                 let state = &mut *state_ptr;
+                let was_active = state.site_drag_active;
                 state.site_drag_from = None;
                 state.site_drag_target = None;
                 state.site_drag_active = false;
-                if was_active {
-                    InvalidateRect(hwnd, null_mut(), 1);
-                }
+                was_active
+            };
+            if was_active {
+                InvalidateRect(hwnd, null_mut(), 1);
+            }
+            call_old(msg, wparam, lparam)
+        }
+        WM_CANCELMODE | WM_RBUTTONDOWN => {
+            let was_active = {
+                let state = &mut *state_ptr;
+                let was_active = state.site_drag_active;
+                state.site_drag_from = None;
+                state.site_drag_target = None;
+                state.site_drag_active = false;
+                was_active
+            };
+            if GetCapture() == hwnd {
+                ReleaseCapture();
+            }
+            if was_active {
+                InvalidateRect(hwnd, null_mut(), 1);
             }
             call_old(msg, wparam, lparam)
         }
