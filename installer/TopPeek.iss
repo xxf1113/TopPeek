@@ -1,7 +1,7 @@
 ﻿; TopPeek Windows 安装脚本（Inno Setup 6）
 
 #ifndef AppVersion
-  #define AppVersion "1.6.2"
+  #define AppVersion "1.6.3"
 #endif
 #ifndef AppTag
   #define AppTag "v" + AppVersion
