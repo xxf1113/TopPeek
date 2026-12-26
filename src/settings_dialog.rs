@@ -21,12 +21,12 @@ use windows_sys::Win32::Graphics::Dwm::{
 };
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint,
-    FillRect, GetStockObject, InvalidateRect, RedrawWindow, RoundRect, SelectObject, SetBkColor,
-    SetBkMode, SetTextColor, UpdateWindow, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
-    DEFAULT_PITCH, DT_CENTER, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, FF_SWISS,
-    FW_NORMAL, FW_SEMIBOLD, HBRUSH, HDC, HFONT, NULL_BRUSH, NULL_PEN, OUT_DEFAULT_PRECIS,
-    PAINTSTRUCT, PS_SOLID, RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE, RDW_UPDATENOW,
-    TRANSPARENT,
+    FillRect, GetDC, GetStockObject, InvalidateRect, RedrawWindow, ReleaseDC, RoundRect,
+    SelectObject, SetBkColor, SetBkMode, SetTextColor, UpdateWindow, CLEARTYPE_QUALITY,
+    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_LEFT, DT_NOPREFIX,
+    DT_SINGLELINE, DT_VCENTER, FF_SWISS, FW_NORMAL, FW_SEMIBOLD, HBRUSH, HDC, HFONT, NULL_BRUSH,
+    NULL_PEN, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, RDW_ALLCHILDREN, RDW_ERASE,
+    RDW_INVALIDATE, RDW_UPDATENOW, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::UI::Controls::Dialogs::{
@@ -38,31 +38,35 @@ use windows_sys::Win32::UI::Controls::{
     ODS_SELECTED, WM_MOUSELEAVE,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    EnableWindow, GetFocus, GetKeyState, SetFocus, TrackMouseEvent, MOD_ALT, MOD_CONTROL,
-    MOD_SHIFT, MOD_WIN, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_CONTROL, VK_DELETE, VK_ESCAPE,
-    VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT,
+    EnableWindow, GetFocus, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent,
+    MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_CONTROL,
+    VK_DELETE, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT,
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     GetClientRect, GetMessageW, GetParent, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
     GetWindowTextW, IsDialogMessageW, IsWindowVisible, KillTimer, LoadCursorW, MessageBoxW,
-    PostQuitMessage, RegisterClassExW, SendMessageW, SetTimer, SetWindowLongPtrW, SetWindowPos,
-    SetWindowTextW, ShowWindow, TranslateMessage, BM_CLICK, BM_GETCHECK, BM_SETCHECK,
+    PostQuitMessage, RegisterClassExW, SendMessageW, SetCursor, SetTimer, SetWindowLongPtrW,
+    SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage, BM_CLICK, BM_GETCHECK, BM_SETCHECK,
     BS_AUTOCHECKBOX, BS_OWNERDRAW, CBN_SELCHANGE, CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCURSEL,
     CB_GETLBTEXT, CB_GETLBTEXTLEN, CB_RESETCONTENT, CB_SETCURSEL, CREATESTRUCTW, DLGC_WANTALLKEYS,
     EC_LEFTMARGIN, EC_RIGHTMARGIN, EN_CHANGE,
     EN_KILLFOCUS, EN_SETFOCUS, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_NUMBER,
-    ES_WANTRETURN, GWL_STYLE, GWLP_USERDATA, GWLP_WNDPROC, IDCANCEL, IDC_ARROW, IDOK, IDYES,
+    ES_WANTRETURN, GWL_STYLE, GWLP_USERDATA, GWLP_WNDPROC, IDCANCEL, IDC_ARROW, IDC_SIZENS, IDOK,
+    IDYES,
     LB_ADDSTRING,
-    LB_DELETESTRING, LB_GETCURSEL, LB_INSERTSTRING, LB_RESETCONTENT, LB_SETCURSEL, LBN_DBLCLK,
+    LB_DELETESTRING, LB_GETCOUNT, LB_GETCURSEL, LB_GETITEMHEIGHT, LB_GETTOPINDEX, LB_INSERTSTRING,
+    LB_RESETCONTENT, LB_SETCURSEL, LB_SETTOPINDEX, LBN_DBLCLK,
     LBN_SELCHANGE,
     LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONINFORMATION,
     MB_ICONWARNING, MB_YESNO, MSG, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNORMAL,
-    WM_APP, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_CTLCOLORBTN, WM_CTLCOLORDLG,
+    WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CREATE,
+    WM_CTLCOLORBTN, WM_CTLCOLORDLG,
     WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DRAWITEM,
     WM_ERASEBKGND,
-    WM_GETDLGCODE, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT, WM_SETFOCUS,
+    WM_GETDLGCODE, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN, WM_SETCURSOR, WM_SETFOCUS,
     WM_SETREDRAW, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW, WNDPROC,
     WS_BORDER, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME,
     WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
@@ -291,6 +295,11 @@ struct SettingsState {
     tabbar_edit: HWND,
     // 分页：站点管理
     site_list: HWND,
+    site_list_old_proc: isize,
+    site_drag_from: Option<usize>,
+    site_drag_start_y: i32,
+    site_drag_target: Option<usize>,
+    site_drag_active: bool,
     site_edit_btn: HWND,
     site_delete_btn: HWND,
     site_up_btn: HWND,
@@ -738,6 +747,209 @@ unsafe fn switch_page(state_ptr: *mut SettingsState, page: usize) {
 }
 
 /// 按需创建某个分页的控件；已创建或页号越界时直接返回。
+unsafe fn site_list_item_from_point(hwnd: HWND, x: i32, y: i32) -> Option<usize> {
+    const LB_ITEMFROMPOINT: u32 = 0x01A9;
+    let packed = ((y & 0xFFFF) << 16) | (x & 0xFFFF);
+    let ret = SendMessageW(hwnd, LB_ITEMFROMPOINT, 0, packed as LPARAM) as u32;
+    let idx = (ret & 0xFFFF) as usize;
+    let outside = (ret >> 16) != 0;
+    if outside {
+        None
+    } else {
+        Some(idx)
+    }
+}
+
+unsafe fn site_list_draw_drop_indicator(hwnd: HWND, state: &SettingsState) {
+    if !state.site_drag_active {
+        return;
+    }
+    let (Some(from), Some(slot)) = (state.site_drag_from, state.site_drag_target) else {
+        return;
+    };
+    if slot == from || slot == from + 1 {
+        return;
+    }
+    let mut rc: RECT = std::mem::zeroed();
+    GetClientRect(hwnd, &mut rc);
+    let item_h = SendMessageW(hwnd, LB_GETITEMHEIGHT, 0, 0).max(1) as i32;
+    let top_idx = SendMessageW(hwnd, LB_GETTOPINDEX, 0, 0).max(0) as isize;
+    let raw_y = ((slot as isize - top_idx) * item_h as isize) as i32;
+    let line_h = scale(2, state.dpi).max(2);
+    let y = raw_y.clamp(0, (rc.bottom - line_h).max(0));
+    let hdc = GetDC(hwnd);
+    if hdc.is_null() {
+        return;
+    }
+    let brush = CreateSolidBrush(state.accent_col);
+    let bar = RECT {
+        left: rc.left + scale(4, state.dpi),
+        top: y,
+        right: (rc.right - scale(4, state.dpi)).max(rc.left + scale(4, state.dpi) + 1),
+        bottom: y + line_h,
+    };
+    FillRect(hdc, &bar, brush);
+    DeleteObject(brush);
+    ReleaseDC(hwnd, hdc);
+}
+
+unsafe extern "system" fn site_list_subclass_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    const MK_LBUTTON: usize = 0x0001;
+    let state_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SettingsState;
+    if state_ptr.is_null() {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+    let old_proc = (*state_ptr).site_list_old_proc;
+    let call_old = |m: u32, wp: WPARAM, lp: LPARAM| -> LRESULT {
+        if old_proc != 0 {
+            let proc = std::mem::transmute::<isize, WNDPROC>(old_proc);
+            CallWindowProcW(proc, hwnd, m, wp, lp)
+        } else {
+            DefWindowProcW(hwnd, m, wp, lp)
+        }
+    };
+
+    match msg {
+        WM_GETDLGCODE if (*state_ptr).site_drag_active => DLGC_WANTALLKEYS as LRESULT,
+        WM_LBUTTONDBLCLK => {
+            let state = &mut *state_ptr;
+            state.site_drag_from = None;
+            state.site_drag_target = None;
+            state.site_drag_active = false;
+            call_old(msg, wparam, lparam)
+        }
+        WM_LBUTTONDOWN => {
+            let x = (lparam as i16) as i32;
+            let y = ((lparam >> 16) as i16) as i32;
+            let len = (*state_ptr).sites_draft.len();
+            let hit = site_list_item_from_point(hwnd, x, y).filter(|&i| i < len);
+            let res = call_old(msg, wparam, lparam);
+            let state = &mut *state_ptr;
+            state.site_drag_from = if len > 1 { hit } else { None };
+            state.site_drag_start_y = y;
+            state.site_drag_target = None;
+            state.site_drag_active = false;
+            res
+        }
+        WM_SETCURSOR => {
+            if (*state_ptr).site_drag_active {
+                SetCursor(LoadCursorW(null_mut(), IDC_SIZENS));
+                return 1;
+            }
+            call_old(msg, wparam, lparam)
+        }
+        WM_MOUSEMOVE => {
+            let state = &mut *state_ptr;
+            if state.site_drag_from.is_some() && (wparam & MK_LBUTTON) != 0 {
+                let y = ((lparam >> 16) as i16) as i32;
+                if !state.site_drag_active && (y - state.site_drag_start_y).abs() >= scale(5, state.dpi)
+                {
+                    state.site_drag_active = true;
+                    SetCapture(hwnd);
+                    SetCursor(LoadCursorW(null_mut(), IDC_SIZENS));
+                }
+                if state.site_drag_active {
+                    let count = SendMessageW(hwnd, LB_GETCOUNT, 0, 0).max(0) as usize;
+                    let item_h = SendMessageW(hwnd, LB_GETITEMHEIGHT, 0, 0).max(1) as i32;
+                    let mut rc: RECT = std::mem::zeroed();
+                    GetClientRect(hwnd, &mut rc);
+                    let mut top_idx = SendMessageW(hwnd, LB_GETTOPINDEX, 0, 0).max(0) as usize;
+                    if y < 0 && top_idx > 0 {
+                        top_idx -= 1;
+                        SendMessageW(hwnd, LB_SETTOPINDEX, top_idx, 0);
+                    } else if y > rc.bottom && count > 0 {
+                        let visible_rows = (rc.bottom / item_h).max(1) as usize;
+                        if top_idx + visible_rows < count {
+                            top_idx += 1;
+                            SendMessageW(hwnd, LB_SETTOPINDEX, top_idx, 0);
+                        }
+                    }
+                    let rel_y = y.clamp(0, rc.bottom.max(0));
+                    let slot = (top_idx + ((rel_y + item_h / 2) / item_h) as usize).min(count);
+                    if state.site_drag_target != Some(slot) {
+                        state.site_drag_target = Some(slot);
+                        InvalidateRect(hwnd, null_mut(), 1);
+                        UpdateWindow(hwnd);
+                    }
+                    return 0;
+                }
+            }
+            call_old(msg, wparam, lparam)
+        }
+        WM_LBUTTONUP => {
+            let (was_active, from, slot) = {
+                let state = &mut *state_ptr;
+                let was_active = state.site_drag_active;
+                let from = state.site_drag_from.take();
+                let slot = state.site_drag_target.take();
+                state.site_drag_active = false;
+                (was_active, from, slot)
+            };
+            if was_active {
+                ReleaseCapture();
+                let moved = match (from, slot) {
+                    (Some(from), Some(slot)) if slot != from && slot != from + 1 => {
+                        let state = &mut *state_ptr;
+                        if from < state.sites_draft.len() {
+                            let item = state.sites_draft.remove(from);
+                            let dst = if slot > from { slot - 1 } else { slot };
+                            let dst = dst.min(state.sites_draft.len());
+                            state.sites_draft.insert(dst, item);
+                            Some(dst)
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some(dst) = moved {
+                    refresh_sites_list(state_ptr, Some(dst));
+                    sync_screenshot_target_combo(state_ptr, None);
+                } else {
+                    InvalidateRect(hwnd, null_mut(), 1);
+                }
+                return 0;
+            }
+            call_old(msg, wparam, lparam)
+        }
+        WM_KEYDOWN if wparam as u32 == VK_ESCAPE as u32 && (*state_ptr).site_drag_active => {
+            {
+                let state = &mut *state_ptr;
+                state.site_drag_from = None;
+                state.site_drag_target = None;
+                state.site_drag_active = false;
+            }
+            ReleaseCapture();
+            InvalidateRect(hwnd, null_mut(), 1);
+            0
+        }
+        WM_CAPTURECHANGED | WM_CANCELMODE | WM_RBUTTONDOWN => {
+            if (*state_ptr).site_drag_active || (*state_ptr).site_drag_from.is_some() {
+                let was_active = (*state_ptr).site_drag_active;
+                let state = &mut *state_ptr;
+                state.site_drag_from = None;
+                state.site_drag_target = None;
+                state.site_drag_active = false;
+                if was_active {
+                    InvalidateRect(hwnd, null_mut(), 1);
+                }
+            }
+            call_old(msg, wparam, lparam)
+        }
+        WM_PAINT => {
+            let res = call_old(msg, wparam, lparam);
+            site_list_draw_drop_indicator(hwnd, &*state_ptr);
+            res
+        }
+        _ => call_old(msg, wparam, lparam),
+    }
+}
+
 fn site_list_label(idx: usize, site: &SiteEntry) -> String {
     let hk_suffix = match &site.hotkey {
         Some(hk) => format!("  [{}]", hk.display),
@@ -1138,7 +1350,7 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
         let p_sites = PAGE_SITES;
         let hint = mk_static(
             dlg,
-            "新增、编辑、删除站点或调整顶栏显示顺序（也可在顶栏右键或拖动标签）。",
+            "新增、编辑、删除站点，拖动列表项或用按钮调整顺序（顶栏也支持右键与拖动）。",
             content_x,
             y0,
             content_w,
@@ -1170,6 +1382,15 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
         );
         register_control(st, site_list, p_sites, false, false);
         theme_control(st, site_list, "DarkMode_Explorer");
+        if !site_list.is_null() {
+            SetWindowLongPtrW(site_list, GWLP_USERDATA, state_ptr as isize);
+            let old = SetWindowLongPtrW(
+                site_list,
+                GWLP_WNDPROC,
+                site_list_subclass_proc as *const () as isize,
+            );
+            st.site_list_old_proc = old;
+        }
         st.site_list = site_list;
 
         let gap = scale(6, dpi);
@@ -2058,6 +2279,11 @@ pub fn show_settings_dialog(
             pos_items: Vec::new(),
             tabbar_edit: null_mut(),
             site_list: null_mut(),
+            site_list_old_proc: 0,
+            site_drag_from: None,
+            site_drag_start_y: 0,
+            site_drag_target: None,
+            site_drag_active: false,
             site_edit_btn: null_mut(),
             site_delete_btn: null_mut(),
             site_up_btn: null_mut(),
