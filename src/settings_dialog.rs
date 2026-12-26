@@ -15,6 +15,13 @@ use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::Graphics::GdiPlus::{
+    GdipAddPathArc, GdipClosePathFigure, GdipCreateFromHDC, GdipCreatePath, GdipCreatePen1,
+    GdipDeleteGraphics, GdipDeletePath, GdipDeletePen, GdipDrawArc, GdipDrawEllipse, GdipDrawLine,
+    GdipDrawLines, GdipDrawPath, GdipSetPenEndCap, GdipSetPenLineJoin, GdipSetPenStartCap,
+    GdipSetSmoothingMode, GpGraphics, GpPath, GpPen, LineCapRound, LineJoinRound, PointF,
+    SmoothingModeHighQuality, UnitPixel, FillModeAlternate,
+};
 use windows_sys::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
@@ -45,7 +52,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GetClientRect, GetMessageW, GetParent, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
+    GetClientRect, GetDlgCtrlID, GetMessageW, GetParent, GetWindowLongPtrW, GetWindowRect,
+    GetWindowTextLengthW,
     GetWindowTextW, IsDialogMessageW, IsWindowVisible, KillTimer, LoadCursorW, MessageBoxW,
     PostQuitMessage, RegisterClassExW, SendMessageW, SetCursor, SetTimer, SetWindowLongPtrW,
     SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage, BM_CLICK, BM_GETCHECK, BM_SETCHECK,
@@ -108,25 +116,25 @@ const fn rgb(r: u8, g: u8, b: u8) -> u32 {
     (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
 }
 
-const COL_LIGHT_BG: u32 = rgb(243, 245, 248);
+const COL_LIGHT_BG: u32 = rgb(247, 247, 245);
 const COL_LIGHT_CARD: u32 = rgb(255, 255, 255);
-const COL_LIGHT_TEXT: u32 = rgb(31, 35, 40);
-const COL_LIGHT_MUTED: u32 = rgb(95, 99, 104);
-const COL_LIGHT_ERROR: u32 = rgb(217, 48, 37);
-const COL_LIGHT_BORDER: u32 = rgb(216, 222, 230);
-const COL_LIGHT_ACCENT: u32 = rgb(26, 115, 232);
-const COL_LIGHT_HOVER: u32 = rgb(233, 237, 243);
-const COL_LIGHT_SEL: u32 = rgb(219, 231, 251);
+const COL_LIGHT_TEXT: u32 = rgb(25, 25, 25);
+const COL_LIGHT_MUTED: u32 = rgb(120, 119, 116);
+const COL_LIGHT_ERROR: u32 = rgb(212, 76, 71);
+const COL_LIGHT_BORDER: u32 = rgb(232, 232, 229);
+const COL_LIGHT_ACCENT: u32 = rgb(25, 25, 25);
+const COL_LIGHT_HOVER: u32 = rgb(239, 239, 236);
+const COL_LIGHT_SEL: u32 = rgb(233, 233, 229);
 
-const COL_DARK_BG: u32 = rgb(24, 26, 31);
-const COL_DARK_CARD: u32 = rgb(36, 40, 48);
-const COL_DARK_TEXT: u32 = rgb(248, 250, 252);
-const COL_DARK_MUTED: u32 = rgb(168, 176, 190);
+const COL_DARK_BG: u32 = rgb(22, 23, 26);
+const COL_DARK_CARD: u32 = rgb(28, 30, 34);
+const COL_DARK_TEXT: u32 = rgb(240, 241, 244);
+const COL_DARK_MUTED: u32 = rgb(142, 146, 156);
 const COL_DARK_ERROR: u32 = rgb(248, 113, 113);
-const COL_DARK_BORDER: u32 = rgb(66, 74, 88);
-const COL_DARK_ACCENT: u32 = rgb(96, 165, 250);
-const COL_DARK_HOVER: u32 = rgb(42, 48, 59);
-const COL_DARK_SEL: u32 = rgb(46, 61, 87);
+const COL_DARK_BORDER: u32 = rgb(46, 49, 56);
+const COL_DARK_ACCENT: u32 = rgb(238, 240, 244);
+const COL_DARK_HOVER: u32 = rgb(36, 39, 46);
+const COL_DARK_SEL: u32 = rgb(44, 48, 57);
 
 const PAGE_APPEARANCE: usize = 0;
 const PAGE_SITES: usize = 1;
@@ -183,11 +191,19 @@ const BOX_CLASS: &str = "TopHoverPanelHotkeyBox";
 const NAV_CLASS: &str = "TopHoverPanelNavItem";
 const WM_APP_SETTINGS_PAGE: u32 = WM_APP + 60;
 
-/// 自绘按钮的角色：主按钮强调色实心，次按钮卡片底色加描边。
+/// 自绘按钮的角色：Primary 实心高对比，Secondary 描边卡片按钮，Ghost 无边框文字按钮。
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ButtonKind {
     Primary,
     Secondary,
+    Ghost,
+}
+
+const fn colorref_to_argb(c: u32) -> u32 {
+    let r = c & 0xFF;
+    let g = (c >> 8) & 0xFF;
+    let b = (c >> 16) & 0xFF;
+    0xFF00_0000 | (r << 16) | (g << 8) | b
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -256,10 +272,14 @@ struct SettingsState {
     hover_col: u32,
     sel_col: u32,
     dpi: u32,
+    is_dark: bool,
+    sidebar_w: i32,
+    footer_h: i32,
     bg_brush: HBRUSH,
     card_brush: HBRUSH,
     input_brush: HBRUSH,
     font: HFONT,
+    bold_font: HFONT,
     small_font: HFONT,
     title_font: HFONT,
     title_label: HWND,
@@ -1359,7 +1379,7 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
         register_control(st, hint, p_sites, true, true);
 
         let list_y = y0 + scale(26, dpi);
-        let action_y = st.card.bottom - scale(16, dpi) - btn_h;
+        let action_y = st.card.bottom - scale(32, dpi) - btn_h;
         let list_h = (action_y - scale(12, dpi) - list_y).max(scale(120, dpi));
         let site_list = CreateWindowExW(
             0,
@@ -2194,9 +2214,10 @@ pub fn show_settings_dialog(
         nwc.lpszClassName = nav_class.as_ptr();
         RegisterClassExW(&nwc);
 
-        let font = create_dialog_font(dpi, 13, FW_NORMAL as i32);
-        let small_font = create_dialog_font(dpi, 12, FW_NORMAL as i32);
-        let title_font = create_dialog_font(dpi, 15, FW_SEMIBOLD as i32);
+        let font = create_dialog_font(dpi, 12, FW_NORMAL as i32);
+        let bold_font = create_dialog_font(dpi, 12, FW_SEMIBOLD as i32);
+        let small_font = create_dialog_font(dpi, 11, FW_NORMAL as i32);
+        let title_font = create_dialog_font(dpi, 17, FW_SEMIBOLD as i32);
         let set_window_theme = if dark_mode == 1 {
             static SET_THEME: std::sync::OnceLock<Option<SetWindowThemeFn>> =
                 std::sync::OnceLock::new();
@@ -2231,10 +2252,14 @@ pub fn show_settings_dialog(
             hover_col,
             sel_col,
             dpi,
+            is_dark: dark_mode == 1,
+            sidebar_w: scale(176, dpi),
+            footer_h: scale(56, dpi),
             bg_brush,
             card_brush,
             input_brush,
             font,
+            bold_font,
             small_font,
             title_font,
             title_label: null_mut(),
@@ -2332,9 +2357,9 @@ pub fn show_settings_dialog(
         });
         let state_ptr = Box::into_raw(state);
 
-        // 先建隐藏窗口，再按客户区精确 640×508 DIP 调整外框并居中锚定。
-        let want_cw = scale(640, dpi);
-        let want_ch = scale(508, dpi);
+        // 先建隐藏窗口，再按客户区精确 700×544 DIP 调整外框并居中锚定。
+        let want_cw = scale(700, dpi);
+        let want_ch = scale(544, dpi);
         let dlg = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_DLGMODALFRAME,
             class_name.as_ptr(),
@@ -2351,6 +2376,7 @@ pub fn show_settings_dialog(
         );
         if dlg.is_null() {
             DeleteObject(font);
+            DeleteObject(bold_font);
             DeleteObject(small_font);
             DeleteObject(title_font);
             DeleteObject(bg_brush);
@@ -2415,34 +2441,35 @@ pub fn show_settings_dialog(
         GetClientRect(dlg, &mut cr);
         let cw = cr.right - cr.left;
         let ch = cr.bottom - cr.top;
-        let nav_w = scale(132, dpi);
-        let margin = scale(14, dpi);
-        let bar_h = scale(70, dpi);
+        let sidebar_w = scale(176, dpi);
+        let footer_h = scale(56, dpi);
         let card = RECT {
-            left: nav_w + scale(2, dpi),
-            top: margin,
-            right: cw - margin,
-            bottom: ch - bar_h - scale(2, dpi),
+            left: sidebar_w,
+            top: 0,
+            right: cw,
+            bottom: ch - footer_h,
         };
-        let bar_top = ch - bar_h;
+        let bar_top = card.bottom;
         {
             let st = &mut *state_ptr;
             st.client_w = cw;
             st.client_h = ch;
+            st.sidebar_w = sidebar_w;
+            st.footer_h = footer_h;
             st.card = card;
             st.bar_top = bar_top;
         }
 
-        let content_x = card.left + scale(18, dpi);
-        let content_w = card.right - scale(18, dpi) - content_x;
+        let content_x = card.left + scale(28, dpi);
+        let content_w = (card.right - card.left) - scale(56, dpi);
         let label_w = scale(150, dpi);
         let field_x = content_x + label_w;
         let field_w = content_w - label_w;
         let label_h = scale(22, dpi);
         let ctrl_h = scale(26, dpi);
         let btn_h = scale(28, dpi);
-        // 卡片顶部留出页签标题（15 DIP Semibold）与 1px 分割线的位置。
-        let y0 = card.top + scale(58, dpi);
+        // 右侧画布顶部留出大标题（17 DIP Semibold）与 1px 极细横线的位置。
+        let y0 = card.top + scale(68, dpi);
         let row_h = scale(46, dpi);
         let edit_w = scale(76, dpi);
         let unit_gap = scale(8, dpi);
@@ -2463,11 +2490,11 @@ pub fn show_settings_dialog(
             unit_gap,
         };
 
-        // ---------- 左侧导航 ----------
-        let nav_x = scale(12, dpi);
-        let nav_item_w = nav_w - scale(22, dpi);
-        let nav_item_h = scale(40, dpi);
-        let nav_gap = scale(6, dpi);
+        // ---------- 左侧导航（顶部预留品牌头） ----------
+        let nav_x = scale(10, dpi);
+        let nav_item_w = sidebar_w - scale(20, dpi);
+        let nav_item_h = scale(34, dpi);
+        let nav_gap = scale(4, dpi);
         for (i, title) in NAV_TITLES.iter().enumerate() {
             let item = CreateWindowExW(
                 0,
@@ -2475,7 +2502,7 @@ pub fn show_settings_dialog(
                 to_wide(title).as_ptr(),
                 WS_CHILD | WS_VISIBLE,
                 nav_x,
-                scale(16, dpi) + (i as i32) * (nav_item_h + nav_gap),
+                scale(72, dpi) + (i as i32) * (nav_item_h + nav_gap),
                 nav_item_w,
                 nav_item_h,
                 dlg,
@@ -2490,76 +2517,80 @@ pub fn show_settings_dialog(
             }
         }
 
-        // 右侧卡片顶部：当前页签标题（标题字体 15 DIP Semibold），切换页签时更新文本。
+        // 右侧画布顶部：当前页签大标题（17 DIP Semibold），切换页签时更新文本。
         let title_label = mk_static(
             dlg,
             NAV_TITLES[0],
             content_x,
-            card.top + scale(14, dpi),
+            card.top + scale(18, dpi),
             content_w,
-            scale(26, dpi),
+            scale(28, dpi),
         );
         if !title_label.is_null() {
             apply_font(title_label, st.title_font);
             st.title_label = title_label;
         }
 
-        // ---------- 底部操作栏 ----------
-        let btn_w = scale(84, dpi);
-        let bar_btn_h = scale(30, dpi);
+        // 错误提示放在右侧画布底部、footer 分割线上方。
         let err_label = mk_static(
             dlg,
             "",
-            nav_w + scale(16, dpi),
-            bar_top + scale(4, dpi),
-            cw - nav_w - scale(32, dpi),
+            content_x,
+            card.bottom - scale(24, dpi),
+            content_w,
             scale(20, dpi),
         );
         apply_font(err_label, st.small_font);
         st.err_label = err_label;
-        let btn_y = bar_top + scale(32, dpi);
-        let cancel_btn = mk_button(
-            dlg,
-            "取消",
-            (cw - margin - btn_w, btn_y, btn_w, bar_btn_h),
-            IDCANCEL,
-        );
-        apply_font(cancel_btn, st.font);
-        register_button(st, cancel_btn, ButtonKind::Secondary);
-        let ok_btn = mk_button(
-            dlg,
-            "保存",
-            (
-                cw - margin - btn_w * 2 - scale(8, dpi),
-                btn_y,
-                btn_w,
-                bar_btn_h,
-            ),
-            IDOK,
-        );
-        apply_font(ok_btn, st.font);
-        register_button(st, ok_btn, ButtonKind::Primary);
+
+        // ---------- 底部操作栏（对齐右侧画布） ----------
+        let bar_btn_h = scale(30, dpi);
+        let btn_y = bar_top + (footer_h - bar_btn_h) / 2;
+        let footer_pad_x = scale(24, dpi);
+        let open_cfg_w = scale(108, dpi);
+        let check_update_w = scale(78, dpi);
         let open_cfg_btn = mk_button(
             dlg,
             "打开 config.ini",
-            (nav_w + scale(16, dpi), btn_y, scale(128, dpi), bar_btn_h),
+            (card.left + footer_pad_x, btn_y, open_cfg_w, bar_btn_h),
             ID_OPEN_CONFIG_FILE,
         );
         apply_font(open_cfg_btn, st.font);
-        register_button(st, open_cfg_btn, ButtonKind::Secondary);
+        register_button(st, open_cfg_btn, ButtonKind::Ghost);
         let check_update_btn = mk_button(
             dlg,
             "检查更新",
             (
-                nav_w + scale(16 + 128 + 8, dpi),
+                card.left + footer_pad_x + open_cfg_w + scale(4, dpi),
                 btn_y,
-                scale(92, dpi),
+                check_update_w,
                 bar_btn_h,
             ),
             ID_CHECK_UPDATE,
         );
         apply_font(check_update_btn, st.font);
-        register_button(st, check_update_btn, ButtonKind::Secondary);
+        register_button(st, check_update_btn, ButtonKind::Ghost);
+
+        let save_w = scale(80, dpi);
+        let cancel_w = scale(72, dpi);
+        let save_x = card.right - footer_pad_x - save_w;
+        let cancel_x = save_x - scale(8, dpi) - cancel_w;
+        let cancel_btn = mk_button(
+            dlg,
+            "取消",
+            (cancel_x, btn_y, cancel_w, bar_btn_h),
+            IDCANCEL,
+        );
+        apply_font(cancel_btn, st.font);
+        register_button(st, cancel_btn, ButtonKind::Ghost);
+        let ok_btn = mk_button(
+            dlg,
+            "保存",
+            (save_x, btn_y, save_w, bar_btn_h),
+            IDOK,
+        );
+        apply_font(ok_btn, st.font);
+        register_button(st, ok_btn, ButtonKind::Primary);
         // 底部按钮始终可见（不随分页隐藏），不放进 controls。
 
         ensure_page_built(state_ptr, PAGE_APPEARANCE);
@@ -2621,6 +2652,7 @@ pub fn show_settings_dialog(
         let result = (*state_ptr).result.take();
         DestroyWindow(dlg);
         DeleteObject(font);
+        DeleteObject(bold_font);
         DeleteObject(small_font);
         DeleteObject(title_font);
         DeleteObject(bg_brush);
@@ -2629,6 +2661,92 @@ pub fn show_settings_dialog(
         drop(Box::from_raw(state_ptr));
         result
     }
+}
+
+unsafe fn add_round_rect_path(path: *mut GpPath, x: f32, y: f32, w: f32, h: f32, r: f32) {
+    let d = (r * 2.0).min(w).min(h);
+    GdipAddPathArc(path, x, y, d, d, 180.0, 90.0);
+    GdipAddPathArc(path, x + w - d, y, d, d, 270.0, 90.0);
+    GdipAddPathArc(path, x + w - d, y + h - d, d, d, 0.0, 90.0);
+    GdipAddPathArc(path, x, y + h - d, d, d, 90.0, 90.0);
+    GdipClosePathFigure(path);
+}
+
+unsafe fn draw_nav_icon(hdc: HDC, page: usize, x: f32, y: f32, size: f32, dpi: u32, colorref: u32) {
+    let mut g: *mut GpGraphics = null_mut();
+    if GdipCreateFromHDC(hdc, &mut g) != 0 || g.is_null() {
+        return;
+    }
+    GdipSetSmoothingMode(g, SmoothingModeHighQuality);
+    let pen_w = 1.35 * (dpi as f32 / 96.0);
+    let mut pen: *mut GpPen = null_mut();
+    if GdipCreatePen1(colorref_to_argb(colorref), pen_w, UnitPixel, &mut pen) == 0 && !pen.is_null() {
+        GdipSetPenStartCap(pen, LineCapRound);
+        GdipSetPenEndCap(pen, LineCapRound);
+        GdipSetPenLineJoin(pen, LineJoinRound);
+        let u = size / 14.0;
+        let px = |vx: f32| x + vx * u;
+        let py = |vy: f32| y + vy * u;
+        match page {
+            PAGE_APPEARANCE => {
+                let mut path: *mut GpPath = null_mut();
+                if GdipCreatePath(FillModeAlternate, &mut path) == 0 && !path.is_null() {
+                    add_round_rect_path(path, px(1.5), py(2.0), 11.0 * u, 10.0 * u, 2.0 * u);
+                    GdipDrawPath(g, pen, path);
+                    GdipDeletePath(path);
+                }
+                GdipDrawLine(g, pen, px(5.2), py(2.2), px(5.2), py(11.8));
+            }
+            PAGE_SITES => {
+                GdipDrawEllipse(g, pen, px(1.5), py(1.5), 11.0 * u, 11.0 * u);
+                GdipDrawLine(g, pen, px(1.7), py(7.0), px(12.3), py(7.0));
+                GdipDrawEllipse(g, pen, px(4.6), py(1.5), 4.8 * u, 11.0 * u);
+            }
+            PAGE_TRIGGER => {
+                let pts = [
+                    PointF { X: px(8.0), Y: py(1.4) },
+                    PointF { X: px(3.0), Y: py(7.8) },
+                    PointF { X: px(6.8), Y: py(7.8) },
+                    PointF { X: px(6.0), Y: py(12.6) },
+                    PointF { X: px(11.0), Y: py(6.2) },
+                    PointF { X: px(7.2), Y: py(6.2) },
+                    PointF { X: px(8.0), Y: py(1.4) },
+                ];
+                GdipDrawLines(g, pen, pts.as_ptr(), pts.len() as i32);
+            }
+            PAGE_HOTKEYS => {
+                let mut path: *mut GpPath = null_mut();
+                if GdipCreatePath(FillModeAlternate, &mut path) == 0 && !path.is_null() {
+                    add_round_rect_path(path, px(1.2), py(3.0), 11.6 * u, 8.0 * u, 1.8 * u);
+                    GdipDrawPath(g, pen, path);
+                    GdipDeletePath(path);
+                }
+                GdipDrawLine(g, pen, px(3.7), py(5.8), px(4.5), py(5.8));
+                GdipDrawLine(g, pen, px(6.6), py(5.8), px(7.4), py(5.8));
+                GdipDrawLine(g, pen, px(9.5), py(5.8), px(10.3), py(5.8));
+                GdipDrawLine(g, pen, px(4.2), py(8.5), px(9.8), py(8.5));
+            }
+            PAGE_ADVANCED => {
+                GdipDrawLine(g, pen, px(1.8), py(4.5), px(7.2), py(4.5));
+                GdipDrawLine(g, pen, px(10.6), py(4.5), px(12.2), py(4.5));
+                GdipDrawEllipse(g, pen, px(7.2), py(2.8), 3.4 * u, 3.4 * u);
+                GdipDrawLine(g, pen, px(1.8), py(9.5), px(3.4), py(9.5));
+                GdipDrawLine(g, pen, px(6.8), py(9.5), px(12.2), py(9.5));
+                GdipDrawEllipse(g, pen, px(3.4), py(7.8), 3.4 * u, 3.4 * u);
+            }
+            DAV_PAGE => {
+                GdipDrawArc(g, pen, px(2.0), py(2.0), 10.0 * u, 10.0 * u, 210.0, 125.0);
+                GdipDrawLine(g, pen, px(10.2), py(2.8), px(11.6), py(4.4));
+                GdipDrawLine(g, pen, px(9.6), py(4.6), px(11.6), py(4.4));
+                GdipDrawArc(g, pen, px(2.0), py(2.0), 10.0 * u, 10.0 * u, 30.0, 125.0);
+                GdipDrawLine(g, pen, px(3.8), py(11.2), px(2.4), py(9.6));
+                GdipDrawLine(g, pen, px(4.4), py(9.4), px(2.4), py(9.6));
+            }
+            _ => {}
+        }
+        GdipDeletePen(pen);
+    }
+    GdipDeleteGraphics(g);
 }
 
 unsafe fn paint_nav_item(hdc: HDC, hwnd: HWND, state: &SettingsState, idx: usize) {
@@ -2645,47 +2763,37 @@ unsafe fn paint_nav_item(hdc: HDC, hwnd: HWND, state: &SettingsState, idx: usize
         });
         let old_pen = SelectObject(hdc, GetStockObject(NULL_PEN));
         let old_brush = SelectObject(hdc, brush);
-        let radius = scale(8, state.dpi);
+        let radius = scale(12, state.dpi);
         RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, radius, radius);
         SelectObject(hdc, old_brush);
         SelectObject(hdc, old_pen);
         DeleteObject(brush);
     }
-    if selected {
-        let bar_w = scale(3, state.dpi);
-        let inset = scale(9, state.dpi);
-        let brush = CreateSolidBrush(state.accent_col);
-        let old_pen = SelectObject(hdc, GetStockObject(NULL_PEN));
-        let old_brush = SelectObject(hdc, brush);
-        let left = rc.left + scale(2, state.dpi);
-        RoundRect(
-            hdc,
-            left,
-            rc.top + inset,
-            left + bar_w,
-            rc.bottom - inset,
-            bar_w,
-            bar_w,
-        );
-        SelectObject(hdc, old_brush);
-        SelectObject(hdc, old_pen);
-        DeleteObject(brush);
-    }
+
+    let icon_size = scale(14, state.dpi) as f32;
+    let icon_x = (rc.left + scale(12, state.dpi)) as f32;
+    let icon_y = rc.top as f32 + ((rc.bottom - rc.top) as f32 - icon_size) * 0.5;
+    let icon_col = if selected {
+        state.text_col
+    } else {
+        state.muted_col
+    };
+    draw_nav_icon(hdc, idx, icon_x, icon_y, icon_size, state.dpi, icon_col);
 
     SetBkMode(hdc, TRANSPARENT as i32);
-    SelectObject(hdc, state.font);
+    SelectObject(hdc, if selected { state.bold_font } else { state.font });
     SetTextColor(
         hdc,
         if selected {
-            state.accent_col
-        } else {
             state.text_col
+        } else {
+            blend_color(state.text_col, state.muted_col, 0.35)
         },
     );
     let mut wide = to_wide(NAV_TITLES[idx]);
     let mut text_rect = RECT {
-        left: rc.left + scale(16, state.dpi),
-        right: rc.right - scale(6, state.dpi),
+        left: rc.left + scale(34, state.dpi),
+        right: rc.right - scale(8, state.dpi),
         top: rc.top,
         bottom: rc.bottom,
     };
@@ -3097,8 +3205,7 @@ unsafe fn collect_result(state: &SettingsState, cfg: &Config) -> SettingsDialogR
     }
 }
 
-/// 自绘按钮：主按钮强调色实心 + 白色文字，次按钮卡片底色 + 1px 描边；
-/// 均带 hover / pressed / disabled 反馈，圆角 6 DIP。
+/// 自绘按钮：Primary 高对比实心，Secondary 描边，Ghost 无边框文字；圆角 6 DIP。
 unsafe fn paint_owner_button(state: &SettingsState, dis: &DRAWITEMSTRUCT) {
     let hdc = dis.hDC;
     let rc = dis.rcItem;
@@ -3113,35 +3220,68 @@ unsafe fn paint_owner_button(state: &SettingsState, dis: &DRAWITEMSTRUCT) {
         .map(|(_, k)| *k)
         .unwrap_or(ButtonKind::Secondary);
     let white = rgb(255, 255, 255);
-    let (bg, fg, border) = match kind {
+    let (bg, fg, border): (u32, u32, Option<u32>) = match kind {
         ButtonKind::Primary => {
+            let fg = if state.is_dark {
+                rgb(20, 21, 24)
+            } else {
+                white
+            };
             let base = if disabled {
                 blend_color(state.accent_col, state.card_col, 0.55)
             } else if pressed {
-                blend_color(state.accent_col, rgb(0, 0, 0), 0.18)
+                if state.is_dark {
+                    blend_color(state.accent_col, rgb(0, 0, 0), 0.14)
+                } else {
+                    rgb(15, 15, 15)
+                }
             } else if hovered {
-                blend_color(state.accent_col, white, 0.14)
+                if state.is_dark {
+                    blend_color(state.accent_col, white, 0.25)
+                } else {
+                    rgb(55, 55, 55)
+                }
             } else {
                 state.accent_col
             };
-            (base, white, blend_color(base, white, 0.28))
+            (base, fg, None)
         }
         ButtonKind::Secondary => {
             if disabled {
                 (
                     blend_color(state.card_col, state.bg_col, 0.5),
                     state.muted_col,
-                    state.border_col,
+                    Some(state.border_col),
                 )
             } else if pressed {
-                (state.sel_col, state.text_col, state.accent_col)
+                (state.sel_col, state.text_col, Some(state.border_col))
             } else if hovered {
-                (state.hover_col, state.text_col, state.border_col)
+                (state.hover_col, state.text_col, Some(state.border_col))
             } else {
-                (state.card_col, state.text_col, state.border_col)
+                (state.card_col, state.text_col, Some(state.border_col))
             }
         }
+        ButtonKind::Ghost => {
+            let is_cancel = GetDlgCtrlID(dis.hwndItem) == IDCANCEL;
+            let fg = if disabled {
+                blend_color(state.muted_col, state.card_col, 0.45)
+            } else if is_cancel || hovered || pressed {
+                state.text_col
+            } else {
+                state.muted_col
+            };
+            let bg = if pressed {
+                state.sel_col
+            } else if hovered {
+                state.hover_col
+            } else {
+                state.card_col
+            };
+            (bg, fg, None)
+        }
     };
+
+    FillRect(hdc, &rc, state.card_brush);
 
     let radius = scale(12, state.dpi);
     let fill = CreateSolidBrush(bg);
@@ -3152,18 +3292,20 @@ unsafe fn paint_owner_button(state: &SettingsState, dis: &DRAWITEMSTRUCT) {
     SelectObject(hdc, old_pen);
     DeleteObject(fill);
 
-    let border_col = if focused && kind == ButtonKind::Secondary {
-        state.accent_col
+    let stroke_col = if focused && kind != ButtonKind::Primary {
+        Some(state.accent_col)
     } else {
         border
     };
-    let pen = CreatePen(PS_SOLID, 1, border_col);
-    let old_pen = SelectObject(hdc, pen);
-    let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
-    RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, radius, radius);
-    SelectObject(hdc, old_brush);
-    SelectObject(hdc, old_pen);
-    DeleteObject(pen);
+    if let Some(border_col) = stroke_col {
+        let pen = CreatePen(PS_SOLID, 1, border_col);
+        let old_pen = SelectObject(hdc, pen);
+        let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+        RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, radius, radius);
+        SelectObject(hdc, old_brush);
+        SelectObject(hdc, old_pen);
+        DeleteObject(pen);
+    }
 
     let text = get_text(dis.hwndItem);
     let old_mode = SetBkMode(hdc, TRANSPARENT as i32);
@@ -4853,43 +4995,97 @@ unsafe extern "system" fn settings_dialog_proc(
             let hdc = BeginPaint(hwnd, &mut ps);
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(hwnd, &mut rc);
-            FillRect(hdc, &rc, state.bg_brush);
-            let pen = CreatePen(PS_SOLID, 1, state.border_col);
-            let old_pen = SelectObject(hdc, pen);
-            let old_brush = SelectObject(hdc, state.card_brush);
-            let radius = scale(12, state.dpi);
-            RoundRect(
-                hdc,
-                state.card.left,
-                state.card.top,
-                state.card.right,
-                state.card.bottom,
-                radius,
-                radius,
-            );
-            SelectObject(hdc, old_brush);
-            SelectObject(hdc, old_pen);
-            DeleteObject(pen);
 
-            // 页签标题下方 1px 淡色分割线 + 各行表单间的极淡分隔线。
-            let content_left = state.card.left + scale(18, state.dpi);
-            let content_right = state.card.right - scale(18, state.dpi);
-            let line_col = blend_color(state.border_col, state.card_col, 0.55);
-            let line_brush = CreateSolidBrush(line_col);
-            let title_line_y = state.card.top + scale(44, state.dpi);
+            // 双栏满铺背景：左侧暖纸白/深炭侧栏，右侧纯白/炭黑画布直通到底部栏。
+            let sidebar_rc = RECT {
+                left: 0,
+                top: 0,
+                right: state.sidebar_w,
+                bottom: rc.bottom,
+            };
+            let canvas_rc = RECT {
+                left: state.sidebar_w,
+                top: 0,
+                right: rc.right,
+                bottom: rc.bottom,
+            };
+            FillRect(hdc, &sidebar_rc, state.bg_brush);
+            FillRect(hdc, &canvas_rc, state.card_brush);
+
+            // 左侧栏品牌头。
+            SetBkMode(hdc, TRANSPARENT as i32);
+            SelectObject(hdc, state.bold_font);
+            SetTextColor(hdc, state.text_col);
+            let mut brand_w = to_wide("TopPeek");
+            let mut brand_rc = RECT {
+                left: scale(18, state.dpi),
+                top: scale(18, state.dpi),
+                right: state.sidebar_w - scale(12, state.dpi),
+                bottom: scale(38, state.dpi),
+            };
+            DrawTextW(
+                hdc,
+                brand_w.as_mut_ptr(),
+                -1,
+                &mut brand_rc,
+                DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            SelectObject(hdc, state.small_font);
+            SetTextColor(hdc, state.muted_col);
+            let mut ver_w = to_wide(&format!("设置 · v{}", env!("CARGO_PKG_VERSION")));
+            let mut ver_rc = RECT {
+                left: scale(18, state.dpi),
+                top: scale(38, state.dpi),
+                right: state.sidebar_w - scale(12, state.dpi),
+                bottom: scale(58, state.dpi),
+            };
+            DrawTextW(
+                hdc,
+                ver_w.as_mut_ptr(),
+                -1,
+                &mut ver_rc,
+                DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+            );
+
+            // 3 处 1px 极细分割线：侧栏竖线、页标题下横线、footer 上方通宽横线。
+            let border_brush = CreateSolidBrush(state.border_col);
+            let sidebar_line = RECT {
+                left: state.sidebar_w,
+                top: 0,
+                right: state.sidebar_w + 1,
+                bottom: rc.bottom,
+            };
+            FillRect(hdc, &sidebar_line, border_brush);
+
+            let content_left = state.card.left + scale(28, state.dpi);
+            let content_right = state.card.right - scale(28, state.dpi);
+            let title_line_y = state.card.top + scale(54, state.dpi);
             let title_line = RECT {
                 left: content_left,
                 top: title_line_y,
                 right: content_right,
                 bottom: title_line_y + 1,
             };
-            FillRect(hdc, &title_line, line_brush);
+            FillRect(hdc, &title_line, border_brush);
+
+            let footer_line = RECT {
+                left: state.sidebar_w,
+                top: state.card.bottom,
+                right: rc.right,
+                bottom: state.card.bottom + 1,
+            };
+            FillRect(hdc, &footer_line, border_brush);
+            DeleteObject(border_brush);
+
+            // 各行表单间的更轻分隔线。
+            let line_col = blend_color(state.border_col, state.card_col, 0.45);
+            let line_brush = CreateSolidBrush(line_col);
             let sep_rows: &[i32] = match state.page {
                 PAGE_APPEARANCE | PAGE_TRIGGER => &[1, 2, 3, 4],
                 PAGE_ADVANCED => &[1, 2],
                 _ => &[],
             };
-            let content_y0 = state.card.top + scale(58, state.dpi);
+            let content_y0 = state.card.top + scale(68, state.dpi);
             let row_h = scale(46, state.dpi);
             for &row in sep_rows {
                 let y = content_y0 + row_h * row - scale(8, state.dpi);
@@ -4903,7 +5099,7 @@ unsafe extern "system" fn settings_dialog_proc(
             }
             DeleteObject(line_brush);
 
-            // 当前页可见 EDIT 的 1px 圆角边框（圆角 6 DIP）：默认 border_col，聚焦时 accent_col。
+            // 当前页可见 EDIT 的 1px 圆角边框（6 DIP 圆角）：默认 border_col，聚焦时 accent_col。
             let edit_radius = scale(12, state.dpi);
             for &(edit_hwnd, ref outer, page) in &state.edits {
                 if page != state.page || IsWindowVisible(edit_hwnd) == 0 {
@@ -4937,19 +5133,16 @@ unsafe extern "system" fn settings_dialog_proc(
             EndPaint(hwnd, &ps);
             0
         }
-        WM_CTLCOLORDLG => state.bg_brush as LRESULT,
+        WM_CTLCOLORDLG => state.card_brush as LRESULT,
         WM_CTLCOLORSTATIC => {
             let hdc = wparam as HDC;
             let ctrl = lparam as HWND;
-            if ctrl == state.err_label {
-                SetBkColor(hdc, state.bg_col);
-                SetTextColor(hdc, state.error_col);
-                return state.bg_brush as LRESULT;
-            }
             SetBkColor(hdc, state.card_col);
             SetTextColor(
                 hdc,
-                if state.muted.contains(&ctrl) {
+                if ctrl == state.err_label {
+                    state.error_col
+                } else if state.muted.contains(&ctrl) {
                     state.muted_col
                 } else {
                     state.text_col
@@ -4965,27 +5158,9 @@ unsafe extern "system" fn settings_dialog_proc(
         }
         WM_CTLCOLORBTN => {
             let hdc = wparam as HDC;
-            let ctrl = lparam as HWND;
-            let on_card = ctrl == state.pause_cb
-                || ctrl == state.keep_open_cb
-                || ctrl == state.auto_focus_cb
-                || ctrl == state.preload_cb
-                || ctrl == state.autostart_cb
-                || ctrl == state.portable_cb;
-            SetBkColor(
-                hdc,
-                if on_card {
-                    state.card_col
-                } else {
-                    state.bg_col
-                },
-            );
+            SetBkColor(hdc, state.card_col);
             SetTextColor(hdc, state.text_col);
-            if on_card {
-                state.card_brush as LRESULT
-            } else {
-                state.bg_brush as LRESULT
-            }
+            state.card_brush as LRESULT
         }
         WM_DRAWITEM => {
             let dis = &*(lparam as *const DRAWITEMSTRUCT);
