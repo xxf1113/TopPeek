@@ -1,7 +1,8 @@
 use crate::config::{
     default_screenshot_prompts, format_dimension, format_horizontal_pos, format_pct_value,
     hotkey_from_vk, is_valid_global_hotkey, normalize_hot_zone, parse_hotkey, AnimStyle, Config,
-    Dimension, ExternalLinkMode, HorizontalPos, HostType, HotkeySpec, ScreenshotPrompt, Theme,
+    Dimension, ExternalLinkMode, HorizontalPos, HostType, HotkeySpec, ScreenshotPrompt, SiteEntry,
+    Theme,
 };
 use crate::dav_sync;
 use crate::focus::force_foreground_window;
@@ -49,11 +50,13 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     PostQuitMessage, RegisterClassExW, SendMessageW, SetTimer, SetWindowLongPtrW, SetWindowPos,
     SetWindowTextW, ShowWindow, TranslateMessage, BM_CLICK, BM_GETCHECK, BM_SETCHECK,
     BS_AUTOCHECKBOX, BS_OWNERDRAW, CBN_SELCHANGE, CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCURSEL,
-    CB_SETCURSEL, CREATESTRUCTW, DLGC_WANTALLKEYS, EC_LEFTMARGIN, EC_RIGHTMARGIN, EN_CHANGE,
+    CB_GETLBTEXT, CB_GETLBTEXTLEN, CB_RESETCONTENT, CB_SETCURSEL, CREATESTRUCTW, DLGC_WANTALLKEYS,
+    EC_LEFTMARGIN, EC_RIGHTMARGIN, EN_CHANGE,
     EN_KILLFOCUS, EN_SETFOCUS, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_NUMBER,
     ES_WANTRETURN, GWL_STYLE, GWLP_USERDATA, GWLP_WNDPROC, IDCANCEL, IDC_ARROW, IDOK, IDYES,
     LB_ADDSTRING,
-    LB_DELETESTRING, LB_GETCURSEL, LB_INSERTSTRING, LB_RESETCONTENT, LB_SETCURSEL, LBN_SELCHANGE,
+    LB_DELETESTRING, LB_GETCURSEL, LB_INSERTSTRING, LB_RESETCONTENT, LB_SETCURSEL, LBN_DBLCLK,
+    LBN_SELCHANGE,
     LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONINFORMATION,
     MB_ICONWARNING, MB_YESNO, MSG, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNORMAL,
     WM_APP, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_CTLCOLORBTN, WM_CTLCOLORDLG,
@@ -61,8 +64,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_ERASEBKGND,
     WM_GETDLGCODE, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT, WM_SETFOCUS,
     WM_SETREDRAW, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW, WNDPROC,
-    WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_TOPMOST,
-    WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    WS_BORDER, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME,
+    WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
 /// 设置窗口返回的完整配置草稿（保存时由 main.rs 写回 config.ini 并热生效）。
@@ -83,7 +86,7 @@ pub struct SettingsDialogResult {
     pub screenshot_hotkey: Option<HotkeySpec>,
     pub screenshot_target_site: String,
     pub screenshot_prompts: Vec<ScreenshotPrompt>,
-    pub site_hotkeys: Vec<Option<HotkeySpec>>,
+    pub sites: Vec<SiteEntry>,
     pub pause_on_fullscreen: bool,
     pub keep_open_when_focused: bool,
     pub auto_focus_on_show: bool,
@@ -121,14 +124,21 @@ const COL_DARK_ACCENT: u32 = rgb(96, 165, 250);
 const COL_DARK_HOVER: u32 = rgb(42, 48, 59);
 const COL_DARK_SEL: u32 = rgb(46, 61, 87);
 
-const NAV_TITLES: [&str; 5] = [
+const PAGE_APPEARANCE: usize = 0;
+const PAGE_SITES: usize = 1;
+const PAGE_TRIGGER: usize = 2;
+const PAGE_HOTKEYS: usize = 3;
+const PAGE_ADVANCED: usize = 4;
+const DAV_PAGE: usize = 5;
+
+const NAV_TITLES: [&str; 6] = [
     "外观与布局",
+    "站点管理",
     "触发与动画",
     "快捷键与行为",
     "高级",
     "脚本同步",
 ];
-const DAV_PAGE: usize = 4;
 const DAV_MINUTES: [u32; 5] = [0, 15, 30, 60, 120];
 const TIMER_DAV_STATUS: usize = 1;
 
@@ -157,6 +167,13 @@ const PM_WINDOW_CLASS: &str = "TopPeekPromptManager";
 const ID_SH_CLEAR: i32 = 330;
 const SH_WINDOW_CLASS: &str = "TopPeekSiteHotkeysDialog";
 const SH_BOX_CLASS: &str = "TopPeekSiteHotkeyBox";
+const ID_SITE_LIST: i32 = 340;
+const ID_SITE_ADD: i32 = 341;
+const ID_SITE_EDIT: i32 = 342;
+const ID_SITE_DELETE: i32 = 343;
+const ID_SITE_UP: i32 = 344;
+const ID_SITE_DOWN: i32 = 345;
+const ID_SITE_TOP: i32 = 346;
 
 const BOX_CLASS: &str = "TopHoverPanelHotkeyBox";
 const NAV_CLASS: &str = "TopHoverPanelNavItem";
@@ -272,7 +289,14 @@ struct SettingsState {
     pos_combo: HWND,
     pos_items: Vec<HorizontalPos>,
     tabbar_edit: HWND,
-    // 分页 2：触发与动画
+    // 分页：站点管理
+    site_list: HWND,
+    site_edit_btn: HWND,
+    site_delete_btn: HWND,
+    site_up_btn: HWND,
+    site_down_btn: HWND,
+    site_top_btn: HWND,
+    // 分页：触发与动画
     hotzone_summary: HWND,
     show_delay_edit: HWND,
     hide_delay_edit: HWND,
@@ -309,8 +333,9 @@ struct SettingsState {
     cfg_snapshot: Option<Config>,
     hotkey_draft: Option<HotkeySpec>,
     screenshot_hotkey_draft: Option<HotkeySpec>,
+    screenshot_target_draft: String,
     screenshot_prompts_draft: Vec<ScreenshotPrompt>,
-    site_hotkeys_draft: Vec<Option<HotkeySpec>>,
+    sites_draft: Vec<SiteEntry>,
     hot_zone: (f32, f32, i32),
     orig_height_pct: i32,
     recording_target: Option<HotkeyTarget>,
@@ -713,6 +738,221 @@ unsafe fn switch_page(state_ptr: *mut SettingsState, page: usize) {
 }
 
 /// 按需创建某个分页的控件；已创建或页号越界时直接返回。
+fn site_list_label(idx: usize, site: &SiteEntry) -> String {
+    let hk_suffix = match &site.hotkey {
+        Some(hk) => format!("  [{}]", hk.display),
+        None => String::new(),
+    };
+    format!("{}. {}  —  {}{}", idx + 1, site.name, site.url, hk_suffix)
+}
+
+unsafe fn update_site_action_buttons(state: &SettingsState) {
+    if state.site_list.is_null() {
+        return;
+    }
+    let len = state.sites_draft.len();
+    let cur = SendMessageW(state.site_list, LB_GETCURSEL, 0, 0);
+    let sel = (cur >= 0 && (cur as usize) < len).then_some(cur as usize);
+    let has_sel = sel.is_some();
+    let can_delete = has_sel && len > 1;
+    let can_up = sel.is_some_and(|i| i > 0);
+    let can_down = sel.is_some_and(|i| i + 1 < len);
+    for (btn, enabled) in [
+        (state.site_edit_btn, has_sel),
+        (state.site_delete_btn, can_delete),
+        (state.site_up_btn, can_up),
+        (state.site_down_btn, can_down),
+        (state.site_top_btn, can_up),
+    ] {
+        if !btn.is_null() {
+            EnableWindow(btn, i32::from(enabled));
+            InvalidateRect(btn, null_mut(), 0);
+        }
+    }
+}
+
+unsafe fn refresh_sites_list(state_ptr: *mut SettingsState, select_idx: Option<usize>) {
+    let state = &mut *state_ptr;
+    if state.site_list.is_null() {
+        return;
+    }
+    SendMessageW(state.site_list, LB_RESETCONTENT, 0, 0);
+    for (idx, site) in state.sites_draft.iter().enumerate() {
+        let label = site_list_label(idx, site);
+        let wide = to_wide(&label);
+        SendMessageW(
+            state.site_list,
+            LB_ADDSTRING,
+            0,
+            wide.as_ptr() as LPARAM,
+        );
+    }
+    if !state.sites_draft.is_empty() {
+        let target = select_idx
+            .unwrap_or(0)
+            .min(state.sites_draft.len() - 1);
+        SendMessageW(state.site_list, LB_SETCURSEL, target, 0);
+    }
+    update_site_action_buttons(state);
+}
+
+unsafe fn sync_screenshot_target_combo(
+    state_ptr: *mut SettingsState,
+    renamed: Option<(&str, &str)>,
+) {
+    let state = &mut *state_ptr;
+    if let Some((old_name, new_name)) = renamed {
+        if state.screenshot_target_draft == old_name {
+            state.screenshot_target_draft = new_name.to_string();
+        }
+    }
+    if !state.page_built[PAGE_HOTKEYS] || state.screenshot_target_combo.is_null() {
+        return;
+    }
+    let combo = state.screenshot_target_combo;
+    let cur_sel = combo_index(combo);
+    let mut keep_name = {
+        let len = SendMessageW(combo, CB_GETLBTEXTLEN, cur_sel, 0);
+        if len >= 0 {
+            let mut buf = vec![0u16; len as usize + 1];
+            let n = SendMessageW(combo, CB_GETLBTEXT, cur_sel, buf.as_mut_ptr() as LPARAM);
+            if n >= 0 {
+                String::from_utf16_lossy(&buf[..n as usize])
+            } else {
+                state.screenshot_target_draft.clone()
+            }
+        } else {
+            state.screenshot_target_draft.clone()
+        }
+    };
+    if let Some((old_name, new_name)) = renamed {
+        if keep_name == old_name {
+            keep_name = new_name.to_string();
+        }
+    }
+    SendMessageW(combo, CB_RESETCONTENT, 0, 0);
+    for site in &state.sites_draft {
+        let wide = to_wide(&site.name);
+        SendMessageW(combo, CB_ADDSTRING, 0, wide.as_ptr() as LPARAM);
+    }
+    let new_sel = state
+        .sites_draft
+        .iter()
+        .position(|s| s.name == keep_name)
+        .unwrap_or(0);
+    combo_select(combo, new_sel);
+}
+
+fn collect_taken_hotkeys(state: &SettingsState, exclude_idx: Option<usize>) -> Vec<(String, HotkeySpec)> {
+    let mut taken = Vec::new();
+    if let Some(hk) = state.hotkey_draft.clone() {
+        taken.push(("显隐面板".to_string(), hk));
+    }
+    if let Some(hk) = state.screenshot_hotkey_draft.clone() {
+        taken.push(("截图发送".to_string(), hk));
+    }
+    for (idx, site) in state.sites_draft.iter().enumerate() {
+        if Some(idx) == exclude_idx {
+            continue;
+        }
+        if let Some(hk) = site.hotkey.clone() {
+            taken.push((site.name.clone(), hk));
+        }
+    }
+    taken
+}
+
+unsafe fn handle_site_dialog_action(
+    hwnd: HWND,
+    state_ptr: *mut SettingsState,
+    edit_idx: Option<usize>,
+) {
+    let (title, initial_url, initial_name, initial_hotkey, taken, dpi, theme) = {
+        let state = &mut *state_ptr;
+        end_recording(state);
+        let theme = if state.bg_col == COL_DARK_BG {
+            Theme::Dark
+        } else {
+            Theme::Light
+        };
+        let (title, url, name, hk) = match edit_idx {
+            Some(idx) => {
+                let Some(site) = state.sites_draft.get(idx) else {
+                    return;
+                };
+                ("编辑网址", site.url.clone(), site.name.clone(), site.hotkey.clone())
+            }
+            None => ("新增网址", String::new(), String::new(), None),
+        };
+        (
+            title,
+            url,
+            name,
+            hk,
+            collect_taken_hotkeys(state, edit_idx),
+            state.dpi,
+            theme,
+        )
+    };
+    let mut wr: RECT = std::mem::zeroed();
+    GetWindowRect(hwnd, &mut wr);
+    let pop_w = scale(390, dpi);
+    let pop_h = scale(276, dpi);
+    let anchor_x = wr.left + ((wr.right - wr.left) - pop_w) / 2;
+    let anchor_y = wr.top + ((wr.bottom - wr.top) - pop_h) / 2;
+    let validate_ptr = (*state_ptr).validate.as_mut() as *mut dyn FnMut(&HotkeySpec) -> bool;
+    let validator = move |hk: &HotkeySpec| unsafe { (*validate_ptr)(hk) };
+
+    EnableWindow(hwnd, 0);
+    let edited = crate::dialog::show_site_dialog(
+        title,
+        &initial_url,
+        &initial_name,
+        initial_hotkey.as_ref(),
+        &taken,
+        Box::new(validator),
+        anchor_x,
+        anchor_y,
+        dpi,
+        theme,
+    );
+    EnableWindow(hwnd, 1);
+
+    if let Some(res) = edited {
+        let (target_sel, renamed) = {
+            let state = &mut *state_ptr;
+            match edit_idx {
+                Some(idx) if idx < state.sites_draft.len() => {
+                    let old_name = state.sites_draft[idx].name.clone();
+                    let new_name = res.name.clone();
+                    state.sites_draft[idx] = SiteEntry {
+                        name: res.name,
+                        url: res.url,
+                        hotkey: res.hotkey,
+                    };
+                    let renamed = (old_name != new_name).then_some((old_name, new_name));
+                    (Some(idx), renamed)
+                }
+                _ => {
+                    state.sites_draft.push(SiteEntry {
+                        name: res.name,
+                        url: res.url,
+                        hotkey: res.hotkey,
+                    });
+                    (Some(state.sites_draft.len() - 1), None)
+                }
+            }
+        };
+        refresh_sites_list(state_ptr, target_sel);
+        if let Some((old_name, new_name)) = renamed.as_ref() {
+            sync_screenshot_target_combo(state_ptr, Some((old_name.as_str(), new_name.as_str())));
+        } else {
+            sync_screenshot_target_combo(state_ptr, None);
+        }
+    }
+    force_foreground_window(hwnd);
+}
+
 unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
     if page >= NAV_TITLES.len() || (*state_ptr).page_built[page] {
         return;
@@ -743,9 +983,9 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
     let orig_height_pct = (*state_ptr).orig_height_pct;
     let initial_autostart = (*state_ptr).initial_autostart;
     let st = &mut *state_ptr;
-    if page == 0 {
-        // ---------- 分页 1：外观与布局 ----------
-        let p1 = 0usize;
+    if page == PAGE_APPEARANCE {
+        // ---------- 分页：外观与布局 ----------
+        let p1 = PAGE_APPEARANCE;
         let theme_combo = mk_combo(dlg, field_x, y0, scale(180, dpi), &["浅色", "深色"], dpi);
         combo_select(theme_combo, if cfg.theme == Theme::Dark { 1 } else { 0 });
         register_control(st, theme_combo, p1, false, false);
@@ -893,9 +1133,89 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
             register_control(st, lbl, p1, false, false);
         }
     }
-    if page == 1 {
-        // ---------- 分页 2：触发与动画 ----------
-        let p2 = 1usize;
+    if page == PAGE_SITES {
+        // ---------- 分页：站点管理 ----------
+        let p_sites = PAGE_SITES;
+        let hint = mk_static(
+            dlg,
+            "新增、编辑、删除站点或调整顶栏显示顺序（也可在顶栏右键或拖动标签）。",
+            content_x,
+            y0,
+            content_w,
+            label_h,
+        );
+        register_control(st, hint, p_sites, true, true);
+
+        let list_y = y0 + scale(26, dpi);
+        let action_y = st.card.bottom - scale(16, dpi) - btn_h;
+        let list_h = (action_y - scale(12, dpi) - list_y).max(scale(120, dpi));
+        let site_list = CreateWindowExW(
+            0,
+            to_wide("LISTBOX").as_ptr(),
+            null_mut(),
+            WS_CHILD
+                | WS_TABSTOP
+                | WS_VSCROLL
+                | WS_BORDER
+                | (LBS_NOTIFY as u32)
+                | (LBS_NOINTEGRALHEIGHT as u32),
+            content_x,
+            list_y,
+            content_w,
+            list_h,
+            dlg,
+            ID_SITE_LIST as isize as HWND,
+            hinst,
+            null_mut(),
+        );
+        register_control(st, site_list, p_sites, false, false);
+        theme_control(st, site_list, "DarkMode_Explorer");
+        st.site_list = site_list;
+
+        let gap = scale(6, dpi);
+        let add_w = scale(86, dpi);
+        let act_w = ((content_w - add_w - gap * 5) / 5).max(scale(56, dpi));
+        let mut bx = content_x;
+        let add_btn = mk_button(dlg, "新增站点", (bx, action_y, add_w, btn_h), ID_SITE_ADD);
+        register_control(st, add_btn, p_sites, false, false);
+        register_button(st, add_btn, ButtonKind::Primary);
+        bx += add_w + gap;
+
+        let edit_btn = mk_button(dlg, "编辑", (bx, action_y, act_w, btn_h), ID_SITE_EDIT);
+        register_control(st, edit_btn, p_sites, false, false);
+        register_button(st, edit_btn, ButtonKind::Secondary);
+        st.site_edit_btn = edit_btn;
+        bx += act_w + gap;
+
+        let delete_btn = mk_button(dlg, "删除", (bx, action_y, act_w, btn_h), ID_SITE_DELETE);
+        register_control(st, delete_btn, p_sites, false, false);
+        register_button(st, delete_btn, ButtonKind::Secondary);
+        st.site_delete_btn = delete_btn;
+        bx += act_w + gap;
+
+        let up_btn = mk_button(dlg, "上移", (bx, action_y, act_w, btn_h), ID_SITE_UP);
+        register_control(st, up_btn, p_sites, false, false);
+        register_button(st, up_btn, ButtonKind::Secondary);
+        st.site_up_btn = up_btn;
+        bx += act_w + gap;
+
+        let down_btn = mk_button(dlg, "下移", (bx, action_y, act_w, btn_h), ID_SITE_DOWN);
+        register_control(st, down_btn, p_sites, false, false);
+        register_button(st, down_btn, ButtonKind::Secondary);
+        st.site_down_btn = down_btn;
+        bx += act_w + gap;
+
+        let top_w = (content_x + content_w - bx).max(act_w);
+        let top_btn = mk_button(dlg, "置顶", (bx, action_y, top_w, btn_h), ID_SITE_TOP);
+        register_control(st, top_btn, p_sites, false, false);
+        register_button(st, top_btn, ButtonKind::Secondary);
+        st.site_top_btn = top_btn;
+
+        refresh_sites_list(state_ptr, Some(0));
+    }
+    if page == PAGE_TRIGGER {
+        // ---------- 分页：触发与动画 ----------
+        let p2 = PAGE_TRIGGER;
         let zone_summary = mk_static(
             dlg,
             &hot_zone_summary_text(hot_zone.0, hot_zone.1, hot_zone.2),
@@ -1017,9 +1337,9 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
             register_control(st, lbl, p2, false, false);
         }
     }
-    if page == 2 {
-        // ---------- 分页 3：快捷键与行为 ----------
-        let p3 = 2usize;
+    if page == PAGE_HOTKEYS {
+        // ---------- 分页：快捷键与行为 ----------
+        let p3 = PAGE_HOTKEYS;
         let hk_label = mk_static(
             dlg,
             "全局显隐热键",
@@ -1157,7 +1477,7 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
             label_h,
         );
         register_control(st, target_label, p3, false, false);
-        let target_names: Vec<String> = cfg.sites.iter().map(|s| s.name.clone()).collect();
+        let target_names: Vec<String> = st.sites_draft.iter().map(|s| s.name.clone()).collect();
         let target_items: Vec<&str> = target_names.iter().map(String::as_str).collect();
         let btn_gap = scale(6, dpi);
         let prompts_btn_w = scale(96, dpi);
@@ -1174,10 +1494,10 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
             &target_items,
             dpi,
         );
-        let selected_target = cfg
-            .sites
+        let selected_target = st
+            .sites_draft
             .iter()
-            .position(|s| s.name == cfg.screenshot_target_site)
+            .position(|s| s.name == st.screenshot_target_draft)
             .unwrap_or(0);
         combo_select(screenshot_target_combo, selected_target);
         register_control(st, screenshot_target_combo, p3, false, false);
@@ -1278,9 +1598,9 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
         );
         register_control(st, ext_hint, p3, true, true);
     }
-    if page == 3 {
-        // ---------- 分页 4：高级 ----------
-        let p4 = 3usize;
+    if page == PAGE_ADVANCED {
+        // ---------- 分页：高级 ----------
+        let p4 = PAGE_ADVANCED;
         let max_preload_edit = mk_edit(
             dlg,
             &cfg.max_preload_sites.to_string(),
@@ -1456,8 +1776,8 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
             register_control(st, lbl, p4, false, false);
         }
     }
-    if page == 4 {
-        // ---------- 分页 5：脚本同步 ----------
+    if page == DAV_PAGE {
+        // ---------- 分页：脚本同步 ----------
         let dav = dav_sync::settings();
         let dav_label_w = scale(96, dpi);
         let dav_x = content_x + dav_label_w;
@@ -1737,6 +2057,12 @@ pub fn show_settings_dialog(
             pos_combo: null_mut(),
             pos_items: Vec::new(),
             tabbar_edit: null_mut(),
+            site_list: null_mut(),
+            site_edit_btn: null_mut(),
+            site_delete_btn: null_mut(),
+            site_up_btn: null_mut(),
+            site_down_btn: null_mut(),
+            site_top_btn: null_mut(),
             hotzone_summary: null_mut(),
             show_delay_edit: null_mut(),
             hide_delay_edit: null_mut(),
@@ -1768,8 +2094,9 @@ pub fn show_settings_dialog(
             cfg_snapshot: Some(cfg.clone()),
             hotkey_draft: cfg.toggle_hotkey.clone(),
             screenshot_hotkey_draft: cfg.screenshot_hotkey.clone(),
+            screenshot_target_draft: cfg.screenshot_target_site.clone(),
             screenshot_prompts_draft: cfg.screenshot_prompts.clone(),
-            site_hotkeys_draft: cfg.sites.iter().map(|s| s.hotkey.clone()).collect(),
+            sites_draft: cfg.sites.clone(),
             hot_zone,
             orig_height_pct,
             recording_target: None,
@@ -2009,8 +2336,8 @@ pub fn show_settings_dialog(
         register_button(st, check_update_btn, ButtonKind::Secondary);
         // 底部按钮始终可见（不随分页隐藏），不放进 controls。
 
-        ensure_page_built(state_ptr, 0);
-        switch_page(state_ptr, 0);
+        ensure_page_built(state_ptr, PAGE_APPEARANCE);
+        switch_page(state_ptr, PAGE_APPEARANCE);
 
         ShowWindow(dlg, SW_SHOW);
         UpdateWindow(dlg);
@@ -2377,10 +2704,10 @@ unsafe fn paint_hotkey_box(
 unsafe fn collect_result(state: &SettingsState, cfg: &Config) -> SettingsDialogResult {
     // 分页是懒创建的：未创建过的分页没有可靠控件值，直接沿用原配置，
     // 避免把“未打开的页”误读成默认值并覆盖用户设置。
-    let page0_built = state.page_built[0];
-    let page1_built = state.page_built[1];
-    let page2_built = state.page_built[2];
-    let page3_built = state.page_built[3];
+    let page0_built = state.page_built[PAGE_APPEARANCE];
+    let page1_built = state.page_built[PAGE_TRIGGER];
+    let page2_built = state.page_built[PAGE_HOTKEYS];
+    let page3_built = state.page_built[PAGE_ADVANCED];
 
     let theme = if page0_built && combo_index(state.theme_combo) == 1 {
         Theme::Dark
@@ -2484,15 +2811,16 @@ unsafe fn collect_result(state: &SettingsState, cfg: &Config) -> SettingsDialogR
         toggle_hotkey: state.hotkey_draft.clone(),
         screenshot_hotkey: state.screenshot_hotkey_draft.clone(),
         screenshot_target_site: if page2_built {
-            cfg.sites
+            state
+                .sites_draft
                 .get(combo_index(state.screenshot_target_combo))
                 .map(|s| s.name.clone())
                 .unwrap_or_default()
         } else {
-            cfg.screenshot_target_site.clone()
+            state.screenshot_target_draft.clone()
         },
         screenshot_prompts: state.screenshot_prompts_draft.clone(),
-        site_hotkeys: state.site_hotkeys_draft.clone(),
+        sites: state.sites_draft.clone(),
         // 复选框按创建顺序存放在 controls 里不便反查，这里直接读取 state 中保存的句柄。
         pause_on_fullscreen: if page2_built {
             checkbox_checked(state.pause_cb)
@@ -4130,6 +4458,26 @@ unsafe extern "system" fn settings_dialog_proc(
     // 在创建 &mut SettingsState 之前处理会弹出模态窗口的命令。
     if msg == WM_COMMAND {
         let id = (wparam & 0xFFFF) as i32;
+        let notify = ((wparam >> 16) & 0xFFFF) as u32;
+        if id == ID_SITE_ADD {
+            handle_site_dialog_action(hwnd, state_ptr, None);
+            return 0;
+        }
+        if id == ID_SITE_EDIT || (id == ID_SITE_LIST && notify == LBN_DBLCLK) {
+            let sel = {
+                let state = &*state_ptr;
+                if state.site_list.is_null() {
+                    None
+                } else {
+                    let cur = SendMessageW(state.site_list, LB_GETCURSEL, 0, 0);
+                    (cur >= 0 && (cur as usize) < state.sites_draft.len()).then_some(cur as usize)
+                }
+            };
+            if let Some(idx) = sel {
+                handle_site_dialog_action(hwnd, state_ptr, Some(idx));
+            }
+            return 0;
+        }
         if id == ID_EDIT_HOTZONE {
             handle_edit_hotzone(hwnd, state_ptr);
             return 0;
@@ -4158,13 +4506,18 @@ unsafe extern "system" fn settings_dialog_proc(
                 let state = &mut *state_ptr;
                 end_recording(state);
                 let names = state
-                    .cfg_snapshot
-                    .as_ref()
-                    .map(|c| c.sites.iter().map(|s| s.name.clone()).collect::<Vec<_>>())
-                    .unwrap_or_default();
+                    .sites_draft
+                    .iter()
+                    .map(|s| s.name.clone())
+                    .collect::<Vec<_>>();
+                let hks = state
+                    .sites_draft
+                    .iter()
+                    .map(|s| s.hotkey.clone())
+                    .collect::<Vec<_>>();
                 (
                     names,
-                    state.site_hotkeys_draft.clone(),
+                    hks,
                     state.hotkey_draft.clone(),
                     state.screenshot_hotkey_draft.clone(),
                     state.bg_col == COL_DARK_BG,
@@ -4183,7 +4536,21 @@ unsafe extern "system" fn settings_dialog_proc(
             );
             EnableWindow(hwnd, 1);
             if let Some(items) = updated {
-                (*state_ptr).site_hotkeys_draft = items;
+                let sel = {
+                    let state = &mut *state_ptr;
+                    for (site, new_hk) in state.sites_draft.iter_mut().zip(items.into_iter()) {
+                        site.hotkey = new_hk;
+                    }
+                    if state.page_built[PAGE_SITES] && !state.site_list.is_null() {
+                        let cur = SendMessageW(state.site_list, LB_GETCURSEL, 0, 0);
+                        Some((cur >= 0).then_some(cur as usize))
+                    } else {
+                        None
+                    }
+                };
+                if let Some(keep) = sel {
+                    refresh_sites_list(state_ptr, keep);
+                }
             }
             force_foreground_window(hwnd);
             return 0;
@@ -4292,8 +4659,8 @@ unsafe extern "system" fn settings_dialog_proc(
             };
             FillRect(hdc, &title_line, line_brush);
             let sep_rows: &[i32] = match state.page {
-                0 | 1 => &[1, 2, 3, 4],
-                3 => &[1, 2],
+                PAGE_APPEARANCE | PAGE_TRIGGER => &[1, 2, 3, 4],
+                PAGE_ADVANCED => &[1, 2],
                 _ => &[],
             };
             let content_y0 = state.card.top + scale(58, state.dpi);
@@ -4408,6 +4775,50 @@ unsafe extern "system" fn settings_dialog_proc(
                 return 0;
             }
             let ctrl = lparam as HWND;
+            if id == ID_SITE_LIST && notify == LBN_SELCHANGE {
+                update_site_action_buttons(state);
+                return 0;
+            }
+            if notify == CBN_SELCHANGE && ctrl == state.screenshot_target_combo {
+                if let Some(site) = state.sites_draft.get(combo_index(ctrl)) {
+                    state.screenshot_target_draft = site.name.clone();
+                }
+                return 0;
+            }
+            if matches!(id, ID_SITE_DELETE | ID_SITE_UP | ID_SITE_DOWN | ID_SITE_TOP) {
+                let len = state.sites_draft.len();
+                let cur = if state.site_list.is_null() {
+                    -1
+                } else {
+                    SendMessageW(state.site_list, LB_GETCURSEL, 0, 0)
+                };
+                let sel = (cur >= 0 && (cur as usize) < len).then_some(cur as usize);
+                let next_sel = match (id, sel) {
+                    (ID_SITE_DELETE, Some(idx)) if len > 1 => {
+                        state.sites_draft.remove(idx);
+                        Some(idx.min(state.sites_draft.len() - 1))
+                    }
+                    (ID_SITE_UP, Some(idx)) if idx > 0 => {
+                        state.sites_draft.swap(idx, idx - 1);
+                        Some(idx - 1)
+                    }
+                    (ID_SITE_DOWN, Some(idx)) if idx + 1 < len => {
+                        state.sites_draft.swap(idx, idx + 1);
+                        Some(idx + 1)
+                    }
+                    (ID_SITE_TOP, Some(idx)) if idx > 0 => {
+                        let item = state.sites_draft.remove(idx);
+                        state.sites_draft.insert(0, item);
+                        Some(0)
+                    }
+                    _ => None,
+                };
+                if let Some(target) = next_sel {
+                    refresh_sites_list(state_ptr, Some(target));
+                    sync_screenshot_target_combo(state_ptr, None);
+                }
+                return 0;
+            }
             if state.page == DAV_PAGE
                 && ((notify == EN_CHANGE
                     && [state.dav_url, state.dav_username, state.dav_password].contains(&ctrl))
@@ -4438,29 +4849,21 @@ unsafe extern "system" fn settings_dialog_proc(
                         .iter()
                         .any(|(_, u, _)| u.modifiers == hk.modifiers && u.vk == hk.vk)
                     {
-                        switch_page(state_ptr, 2);
+                        switch_page(state_ptr, PAGE_HOTKEYS);
                         set_error(state, "全局显隐热键与截图发送热键不能相同");
                         SetFocus(state.screenshot_hotkey_box);
                         return 0;
                     }
                     used_hotkeys.push(("截图发送热键".to_string(), hk, false));
                 }
-                let site_names: Vec<String> = state
-                    .cfg_snapshot
-                    .as_ref()
-                    .map(|c| c.sites.iter().map(|s| s.name.clone()).collect())
-                    .unwrap_or_default();
-                for (idx, opt) in state.site_hotkeys_draft.iter().enumerate() {
-                    if let Some(hk) = opt.clone() {
-                        let name = site_names
-                            .get(idx)
-                            .map(String::as_str)
-                            .unwrap_or("站点");
+                for site in &state.sites_draft {
+                    if let Some(hk) = site.hotkey.clone() {
+                        let name = site.name.as_str();
                         if let Some((owner_name, _, _)) = used_hotkeys
                             .iter()
                             .find(|(_, u, _)| u.modifiers == hk.modifiers && u.vk == hk.vk)
                         {
-                            switch_page(state_ptr, 2);
+                            switch_page(state_ptr, PAGE_HOTKEYS);
                             set_error(
                                 state,
                                 &format!("「{name}」的热键与「{owner_name}」冲突"),
@@ -4474,7 +4877,7 @@ unsafe extern "system" fn settings_dialog_proc(
                 for (label, hk, is_site) in used_hotkeys {
                     if !(state.validate)(&hk) {
                         // 先切回热键页再写错误，否则提示会被切页时的 set_error("") 清掉。
-                        switch_page(state_ptr, 2);
+                        switch_page(state_ptr, PAGE_HOTKEYS);
                         set_error(
                             state,
                             &format!("「{label}」热键已被其他程序占用，请更换组合"),

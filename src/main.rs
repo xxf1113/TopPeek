@@ -1130,17 +1130,61 @@ impl AppState {
                 }
             }
 
-            let mut site_hotkeys_changed = false;
-            for (idx, new_hk) in res.site_hotkeys.iter().enumerate() {
-                if let Some(site) = self.cfg.sites.get_mut(idx) {
-                    if site.hotkey != *new_hk {
-                        site.hotkey = new_hk.clone();
-                        site_hotkeys_changed = true;
-                    }
-                }
-            }
-            if site_hotkeys_changed {
+            if !res.sites.is_empty() && res.sites != self.cfg.sites {
+                let old_active_url = self.cfg.sites.get(self.active_site).map(|s| s.url.clone());
+                let old_urls = self.site_urls.clone();
+                let old_hwnds = std::mem::take(&mut self.site_hwnds);
+                let mut old_snaps = std::mem::take(&mut self.site_snapshots);
+                let new_len = res.sites.len();
+
+                self.cfg.sites = res.sites;
                 save_ini_sites(&self.cfg_path, &self.cfg.sites);
+
+                self.active_site = old_active_url
+                    .as_deref()
+                    .and_then(|u| self.cfg.sites.iter().position(|s| s.url == u))
+                    .unwrap_or_else(|| self.active_site.min(new_len - 1));
+                self.site_urls = self.cfg.sites.iter().map(|s| s.url.clone()).collect();
+
+                if self.webview_mode() {
+                    self.site_hwnds = vec![None; new_len];
+                    self.site_snapshots = (0..new_len).map(|_| None).collect();
+                    self.sync_web_sites();
+                    if let Some(host) = &mut self.host {
+                        host.set_active(self.active_site);
+                    }
+                    self.sync_muted_badges();
+                } else {
+                    let mut pool: Vec<(String, Option<HWND>, Option<SiteSnapshot>)> = old_hwnds
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, h)| {
+                            let u = old_urls.get(i).cloned().unwrap_or_default();
+                            let s = old_snaps.get_mut(i).and_then(Option::take);
+                            (u, h, s)
+                        })
+                        .collect();
+                    let mut new_hwnds = Vec::with_capacity(new_len);
+                    let mut new_snaps = Vec::with_capacity(new_len);
+                    for site in &self.cfg.sites {
+                        if let Some(pos) = pool.iter().position(|(u, _, _)| u == &site.url) {
+                            let (_, h, s) = pool.remove(pos);
+                            new_hwnds.push(h);
+                            new_snaps.push(s);
+                        } else {
+                            new_hwnds.push(None);
+                            new_snaps.push(None);
+                        }
+                    }
+                    for (_, leftover_hwnd, _) in pool {
+                        if let Some(hwnd) = leftover_hwnd {
+                            close_edge_window(hwnd);
+                        }
+                    }
+                    self.site_hwnds = new_hwnds;
+                    self.site_snapshots = new_snaps;
+                }
+
                 if let Some(tb) = &mut self.tab_bar {
                     tb.update_data(
                         &self.cfg.sites,
