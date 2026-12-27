@@ -14,26 +14,28 @@ use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::GdiPlus::{
-    GdipAddPathArc, GdipClosePathFigure, GdipCreateFromHDC, GdipCreatePath, GdipCreatePen1,
-    GdipDeleteGraphics, GdipDeletePath, GdipDeletePen, GdipDrawArc, GdipDrawEllipse, GdipDrawLine,
-    GdipDrawLines, GdipDrawPath, GdipSetPenEndCap, GdipSetPenLineJoin, GdipSetPenStartCap,
-    GdipSetSmoothingMode, GpGraphics, GpPath, GpPen, LineCapRound, LineJoinRound, PointF,
-    SmoothingModeHighQuality, UnitPixel, FillModeAlternate,
+    FillModeAlternate, GdipAddPathArc, GdipClosePathFigure, GdipCreateFromHDC, GdipCreatePath,
+    GdipCreatePen1, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics, GdipDeletePath,
+    GdipDeletePen, GdipDrawArc, GdipDrawEllipse, GdipDrawLine, GdipDrawLines, GdipDrawPath,
+    GdipFillEllipse, GdipFillPath, GdipSetPenEndCap, GdipSetPenLineJoin, GdipSetPenStartCap,
+    GdipSetSmoothingMode, GpBrush, GpGraphics, GpPath, GpPen, GpSolidFill, LineCapRound,
+    LineJoinRound, PointF, SmoothingModeHighQuality, UnitPixel,
 };
 use windows_sys::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint,
-    FillRect, GetDC, GetStockObject, InvalidateRect, RedrawWindow, ReleaseDC, RoundRect,
-    SelectObject, SetBkColor, SetBkMode, SetTextColor, UpdateWindow, CLEARTYPE_QUALITY,
-    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_LEFT, DT_NOPREFIX,
+    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
+    CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC, GetStockObject,
+    GetTextExtentPoint32W, InvalidateRect, RedrawWindow, ReleaseDC, RoundRect, SelectObject,
+    SetBkColor, SetBkMode, SetTextColor, UpdateWindow, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
+    DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
     DT_SINGLELINE, DT_VCENTER, FF_SWISS, FW_NORMAL, FW_SEMIBOLD, HBRUSH, HDC, HFONT, NULL_BRUSH,
     NULL_PEN, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, RDW_ALLCHILDREN, RDW_ERASE,
-    RDW_INVALIDATE, RDW_UPDATENOW, TRANSPARENT,
+    RDW_INVALIDATE, RDW_UPDATENOW, SRCCOPY, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::UI::Controls::Dialogs::{
@@ -41,8 +43,8 @@ use windows_sys::Win32::UI::Controls::Dialogs::{
     OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
 use windows_sys::Win32::UI::Controls::{
-    BST_CHECKED, DRAWITEMSTRUCT, EM_SETMARGINS, EM_SETPASSWORDCHAR, ODS_DISABLED, ODS_FOCUS,
-    ODS_SELECTED, WM_MOUSELEAVE,
+    BST_CHECKED, DRAWITEMSTRUCT, EM_SETMARGINS, EM_SETPASSWORDCHAR, MEASUREITEMSTRUCT,
+    ODS_DISABLED, ODS_FOCUS, ODS_SELECTED, ODT_LISTBOX, WM_MOUSELEAVE,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, GetCapture, GetFocus, GetKeyState, ReleaseCapture, SetCapture, SetFocus,
@@ -61,22 +63,24 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CB_GETLBTEXT, CB_GETLBTEXTLEN, CB_RESETCONTENT, CB_SETCURSEL, CREATESTRUCTW, DLGC_WANTALLKEYS,
     EC_LEFTMARGIN, EC_RIGHTMARGIN, EN_CHANGE,
     EN_KILLFOCUS, EN_SETFOCUS, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_NUMBER,
-    ES_WANTRETURN, GWL_STYLE, GWLP_USERDATA, GWLP_WNDPROC, IDCANCEL, IDC_ARROW, IDC_SIZENS, IDOK,
+    ES_WANTRETURN, GWL_STYLE, GWLP_USERDATA, GWLP_WNDPROC, IDCANCEL, IDC_ARROW, IDC_HAND,
+    IDC_SIZENS, IDOK,
     IDYES,
     LB_ADDSTRING,
-    LB_DELETESTRING, LB_GETCOUNT, LB_GETCURSEL, LB_GETITEMHEIGHT, LB_GETTOPINDEX, LB_INSERTSTRING,
-    LB_RESETCONTENT, LB_SETCURSEL, LB_SETTOPINDEX, LBN_DBLCLK,
+    LB_DELETESTRING, LB_GETCOUNT, LB_GETCURSEL, LB_GETITEMHEIGHT, LB_GETITEMRECT, LB_GETTOPINDEX,
+    LB_INSERTSTRING, LB_RESETCONTENT, LB_SETCURSEL, LB_SETITEMHEIGHT, LB_SETTOPINDEX, LBN_DBLCLK,
     LBN_SELCHANGE,
-    LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONINFORMATION,
+    LBS_HASSTRINGS, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, LBS_OWNERDRAWFIXED, MB_DEFBUTTON2,
+    MB_ICONERROR, MB_ICONINFORMATION,
     MB_ICONWARNING, MB_YESNO, MSG, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNORMAL,
     WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CREATE,
     WM_CTLCOLORBTN, WM_CTLCOLORDLG,
     WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DRAWITEM,
     WM_ERASEBKGND,
     WM_GETDLGCODE, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN, WM_SETCURSOR, WM_SETFOCUS,
+    WM_MEASUREITEM, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN, WM_SETCURSOR, WM_SETFOCUS,
     WM_SETREDRAW, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW, WNDPROC,
-    WS_BORDER, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME,
+    WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME,
     WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
@@ -186,11 +190,6 @@ const SH_WINDOW_CLASS: &str = "TopPeekSiteHotkeysDialog";
 const SH_BOX_CLASS: &str = "TopPeekSiteHotkeyBox";
 const ID_SITE_LIST: i32 = 340;
 const ID_SITE_ADD: i32 = 341;
-const ID_SITE_EDIT: i32 = 342;
-const ID_SITE_DELETE: i32 = 343;
-const ID_SITE_UP: i32 = 344;
-const ID_SITE_DOWN: i32 = 345;
-const ID_SITE_TOP: i32 = 346;
 const ID_EXPORT_CONFIG: i32 = 347;
 const ID_IMPORT_CONFIG: i32 = 348;
 const ID_DAV_BACKUP_CONFIG: i32 = 349;
@@ -219,6 +218,13 @@ const fn colorref_to_argb(c: u32) -> u32 {
 enum HotkeyTarget {
     Toggle,
     Screenshot,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SiteCardAction {
+    Edit,
+    Top,
+    Delete,
 }
 
 type SetWindowThemeFn = unsafe extern "system" fn(HWND, *const u16, *const u16) -> i32;
@@ -329,11 +335,9 @@ struct SettingsState {
     site_drag_start_y: i32,
     site_drag_target: Option<usize>,
     site_drag_active: bool,
-    site_edit_btn: HWND,
-    site_delete_btn: HWND,
-    site_up_btn: HWND,
-    site_down_btn: HWND,
-    site_top_btn: HWND,
+    site_hover_row: Option<usize>,
+    site_hover_btn: Option<SiteCardAction>,
+    site_tracking_leave: bool,
     // 分页：触发与动画
     hotzone_summary: HWND,
     show_delay_edit: HWND,
@@ -790,6 +794,451 @@ unsafe fn site_list_item_from_point(hwnd: HWND, x: i32, y: i32) -> Option<usize>
     }
 }
 
+fn site_card_metrics(dpi: u32) -> (i32, i32, i32) {
+    let card_h = scale(52, dpi);
+    let gap = scale(6, dpi);
+    (card_h + gap, card_h, gap)
+}
+
+fn site_card_rect(rc_item: &RECT, dpi: u32) -> RECT {
+    let (_, card_h, _) = site_card_metrics(dpi);
+    RECT {
+        left: rc_item.left + 1,
+        top: rc_item.top + 1,
+        right: (rc_item.right - 2).max(rc_item.left + 2),
+        bottom: (rc_item.top + card_h).max(rc_item.top + 2),
+    }
+}
+
+fn site_card_action_rects(rc_item: &RECT, dpi: u32) -> (RECT, RECT, RECT) {
+    let card = site_card_rect(rc_item, dpi);
+    let btn_sz = scale(26, dpi);
+    let btn_gap = scale(6, dpi);
+    let right_pad = scale(10, dpi);
+    let btn_y = card.top + ((card.bottom - card.top) - btn_sz) / 2;
+    let del_x = card.right - right_pad - btn_sz;
+    let top_x = del_x - btn_gap - btn_sz;
+    let edit_x = top_x - btn_gap - btn_sz;
+    let mk = |x: i32| RECT {
+        left: x,
+        top: btn_y,
+        right: x + btn_sz,
+        bottom: btn_y + btn_sz,
+    };
+    (mk(edit_x), mk(top_x), mk(del_x))
+}
+
+fn pt_in_rect(rc: &RECT, x: i32, y: i32) -> bool {
+    x >= rc.left && x < rc.right && y >= rc.top && y < rc.bottom
+}
+
+fn site_card_hit_action(rc_item: &RECT, x: i32, y: i32, dpi: u32) -> Option<SiteCardAction> {
+    let (edit_rc, top_rc, del_rc) = site_card_action_rects(rc_item, dpi);
+    if pt_in_rect(&edit_rc, x, y) {
+        Some(SiteCardAction::Edit)
+    } else if pt_in_rect(&top_rc, x, y) {
+        Some(SiteCardAction::Top)
+    } else if pt_in_rect(&del_rc, x, y) {
+        Some(SiteCardAction::Delete)
+    } else {
+        None
+    }
+}
+
+fn display_site_url(url: &str) -> String {
+    let s = url.trim();
+    let lower = s.to_ascii_lowercase();
+    let stripped = if lower.starts_with("https://") {
+        &s[8..]
+    } else if lower.starts_with("http://") {
+        &s[7..]
+    } else {
+        s
+    };
+    stripped.strip_suffix('/').unwrap_or(stripped).to_string()
+}
+
+unsafe fn invalidate_site_row(hwnd: HWND, row: Option<usize>) {
+    let Some(idx) = row else {
+        return;
+    };
+    let mut rc: RECT = std::mem::zeroed();
+    if SendMessageW(hwnd, LB_GETITEMRECT, idx, &mut rc as *mut RECT as LPARAM) >= 0 {
+        InvalidateRect(hwnd, &rc, 0);
+    }
+}
+
+unsafe fn draw_card_action_icon(
+    g: *mut GpGraphics,
+    action: SiteCardAction,
+    rc: &RECT,
+    dpi: u32,
+    colorref: u32,
+) {
+    let pen_w = 1.25 * (dpi as f32 / 96.0);
+    let mut pen: *mut GpPen = null_mut();
+    if GdipCreatePen1(colorref_to_argb(colorref), pen_w, UnitPixel, &mut pen) != 0 || pen.is_null() {
+        return;
+    }
+    GdipSetPenStartCap(pen, LineCapRound);
+    GdipSetPenEndCap(pen, LineCapRound);
+    GdipSetPenLineJoin(pen, LineJoinRound);
+    let icon_sz = scale(13, dpi) as f32;
+    let ox = rc.left as f32 + ((rc.right - rc.left) as f32 - icon_sz) * 0.5;
+    let oy = rc.top as f32 + ((rc.bottom - rc.top) as f32 - icon_sz) * 0.5;
+    let u = icon_sz / 14.0;
+    let px = |vx: f32| ox + vx * u;
+    let py = |vy: f32| oy + vy * u;
+    match action {
+        SiteCardAction::Edit => {
+            let body = [
+                PointF { X: px(9.8), Y: py(2.1) },
+                PointF { X: px(11.9), Y: py(4.2) },
+                PointF { X: px(4.6), Y: py(11.5) },
+                PointF { X: px(2.0), Y: py(12.0) },
+                PointF { X: px(2.5), Y: py(9.4) },
+                PointF { X: px(9.8), Y: py(2.1) },
+            ];
+            GdipDrawLines(g, pen, body.as_ptr(), body.len() as i32);
+            GdipDrawLine(g, pen, px(8.4), py(3.5), px(10.5), py(5.6));
+        }
+        SiteCardAction::Top => {
+            GdipDrawLine(g, pen, px(3.0), py(2.6), px(11.0), py(2.6));
+            GdipDrawLine(g, pen, px(7.0), py(11.8), px(7.0), py(5.2));
+            let arrow = [
+                PointF { X: px(3.8), Y: py(8.0) },
+                PointF { X: px(7.0), Y: py(4.8) },
+                PointF { X: px(10.2), Y: py(8.0) },
+            ];
+            GdipDrawLines(g, pen, arrow.as_ptr(), arrow.len() as i32);
+        }
+        SiteCardAction::Delete => {
+            GdipDrawLine(g, pen, px(2.4), py(3.8), px(11.6), py(3.8));
+            GdipDrawLine(g, pen, px(5.1), py(3.8), px(5.1), py(2.2));
+            GdipDrawLine(g, pen, px(5.1), py(2.2), px(8.9), py(2.2));
+            GdipDrawLine(g, pen, px(8.9), py(2.2), px(8.9), py(3.8));
+            let bin = [
+                PointF { X: px(3.6), Y: py(3.8) },
+                PointF { X: px(4.2), Y: py(11.8) },
+                PointF { X: px(9.8), Y: py(11.8) },
+                PointF { X: px(10.4), Y: py(3.8) },
+            ];
+            GdipDrawLines(g, pen, bin.as_ptr(), bin.len() as i32);
+            GdipDrawLine(g, pen, px(5.9), py(6.0), px(5.9), py(9.7));
+            GdipDrawLine(g, pen, px(8.1), py(6.0), px(8.1), py(9.7));
+        }
+    }
+    GdipDeletePen(pen);
+}
+
+unsafe fn paint_site_card_item(state: &SettingsState, dis: &DRAWITEMSTRUCT) {
+    let idx = dis.itemID as usize;
+    let rc = dis.rcItem;
+    let w = (rc.right - rc.left).max(1);
+    let h = (rc.bottom - rc.top).max(1);
+    let target_dc = dis.hDC;
+
+    let mem_dc = CreateCompatibleDC(target_dc);
+    let bmp = CreateCompatibleBitmap(target_dc, w, h);
+    if mem_dc.is_null() || bmp.is_null() {
+        if !bmp.is_null() {
+            DeleteObject(bmp);
+        }
+        if !mem_dc.is_null() {
+            DeleteDC(mem_dc);
+        }
+        return;
+    }
+    let old_bmp = SelectObject(mem_dc, bmp);
+    let local_rc = RECT {
+        left: 0,
+        top: 0,
+        right: w,
+        bottom: h,
+    };
+    FillRect(mem_dc, &local_rc, state.card_brush);
+
+    if let Some(site) = state.sites_draft.get(idx) {
+        let dpi = state.dpi;
+        let selected = (dis.itemState & ODS_SELECTED) != 0;
+        let hovered = state.site_hover_row == Some(idx);
+        let card = site_card_rect(&local_rc, dpi);
+        let card_r = scale(8, dpi) as f32;
+
+        let card_bg = if selected {
+            blend_color(state.card_col, state.sel_col, if state.is_dark { 0.45 } else { 0.55 })
+        } else if hovered {
+            blend_color(state.card_col, state.hover_col, if state.is_dark { 0.55 } else { 0.65 })
+        } else {
+            state.card_col
+        };
+        let border_col = if selected {
+            state.accent_col
+        } else {
+            state.border_col
+        };
+        let border_w = if selected {
+            1.2 * (dpi as f32 / 96.0)
+        } else {
+            1.0
+        };
+
+        let mut g: *mut GpGraphics = null_mut();
+        if GdipCreateFromHDC(mem_dc, &mut g) == 0 && !g.is_null() {
+            GdipSetSmoothingMode(g, SmoothingModeHighQuality);
+
+            // 卡片底色与圆角描边
+            let cw = (card.right - card.left) as f32;
+            let ch = (card.bottom - card.top) as f32;
+            let mut card_path: *mut GpPath = null_mut();
+            if GdipCreatePath(FillModeAlternate, &mut card_path) == 0 && !card_path.is_null() {
+                add_round_rect_path(card_path, card.left as f32, card.top as f32, cw, ch, card_r);
+                let mut bg_fill: *mut GpSolidFill = null_mut();
+                if GdipCreateSolidFill(colorref_to_argb(card_bg), &mut bg_fill) == 0
+                    && !bg_fill.is_null()
+                {
+                    GdipFillPath(g, bg_fill as *mut GpBrush, card_path);
+                    GdipDeleteBrush(bg_fill as *mut GpBrush);
+                }
+                let mut bpen: *mut GpPen = null_mut();
+                if GdipCreatePen1(colorref_to_argb(border_col), border_w, UnitPixel, &mut bpen) == 0
+                    && !bpen.is_null()
+                {
+                    GdipDrawPath(g, bpen, card_path);
+                    GdipDeletePen(bpen);
+                }
+                GdipDeletePath(card_path);
+            }
+
+            // 左侧 6 点拖拽把手（2×3）
+            let dot_col = blend_color(state.muted_col, card_bg, 0.35);
+            let mut dot_fill: *mut GpSolidFill = null_mut();
+            if GdipCreateSolidFill(colorref_to_argb(dot_col), &mut dot_fill) == 0
+                && !dot_fill.is_null()
+            {
+                let dot_d = (2.3 * (dpi as f32 / 96.0)).max(2.0);
+                let col_gap = 4.6 * (dpi as f32 / 96.0);
+                let row_gap = 5.0 * (dpi as f32 / 96.0);
+                let gx0 = card.left as f32 + scale(12, dpi) as f32 - col_gap * 0.5 - dot_d * 0.5;
+                let gy_mid = card.top as f32 + ch * 0.5;
+                for r in [-1.0f32, 0.0, 1.0] {
+                    for c in [0.0f32, 1.0] {
+                        let dx = gx0 + c * col_gap;
+                        let dy = gy_mid + r * row_gap - dot_d * 0.5;
+                        GdipFillEllipse(g, dot_fill as *mut GpBrush, dx, dy, dot_d, dot_d);
+                    }
+                }
+                GdipDeleteBrush(dot_fill as *mut GpBrush);
+            }
+
+            // 站点真实图标 / 自定义 Favicon / 彩色首字母徽章（22×22 DIP）
+            let icon_sz = scale(22, dpi);
+            let icon_x = card.left + scale(28, dpi);
+            let icon_y = card.top + (card.bottom - card.top - icon_sz) / 2;
+            let icon_rc = RECT {
+                left: icon_x,
+                top: icon_y,
+                right: icon_x + icon_sz,
+                bottom: icon_y + icon_sz,
+            };
+            crate::tab_switcher::draw_site_icon_badge(
+                mem_dc,
+                g,
+                site,
+                &icon_rc,
+                state.small_font,
+            );
+
+            // 右侧 3 个行内操作按钮
+            let (edit_rc, top_rc, del_rc) = site_card_action_rects(&local_rc, dpi);
+            let can_top = idx > 0;
+            let can_del = state.sites_draft.len() > 1;
+            let btn_r = scale(6, dpi) as f32;
+            for (action, brc, enabled) in [
+                (SiteCardAction::Edit, edit_rc, true),
+                (SiteCardAction::Top, top_rc, can_top),
+                (SiteCardAction::Delete, del_rc, can_del),
+            ] {
+                let btn_hover = enabled && hovered && state.site_hover_btn == Some(action);
+                if btn_hover {
+                    let (hbg, hborder) = if action == SiteCardAction::Delete {
+                        (
+                            blend_color(
+                                card_bg,
+                                state.error_col,
+                                if state.is_dark { 0.22 } else { 0.12 },
+                            ),
+                            state.error_col,
+                        )
+                    } else {
+                        (state.hover_col, state.border_col)
+                    };
+                    let mut bp: *mut GpPath = null_mut();
+                    if GdipCreatePath(FillModeAlternate, &mut bp) == 0 && !bp.is_null() {
+                        add_round_rect_path(
+                            bp,
+                            brc.left as f32,
+                            brc.top as f32,
+                            (brc.right - brc.left) as f32,
+                            (brc.bottom - brc.top) as f32,
+                            btn_r,
+                        );
+                        let mut bf: *mut GpSolidFill = null_mut();
+                        if GdipCreateSolidFill(colorref_to_argb(hbg), &mut bf) == 0
+                            && !bf.is_null()
+                        {
+                            GdipFillPath(g, bf as *mut GpBrush, bp);
+                            GdipDeleteBrush(bf as *mut GpBrush);
+                        }
+                        let mut bpen: *mut GpPen = null_mut();
+                        if GdipCreatePen1(colorref_to_argb(hborder), 1.0, UnitPixel, &mut bpen) == 0
+                            && !bpen.is_null()
+                        {
+                            GdipDrawPath(g, bpen, bp);
+                            GdipDeletePen(bpen);
+                        }
+                        GdipDeletePath(bp);
+                    }
+                }
+                let icon_col = if !enabled {
+                    blend_color(state.muted_col, card_bg, 0.6)
+                } else if btn_hover && action == SiteCardAction::Delete {
+                    state.error_col
+                } else if btn_hover {
+                    state.text_col
+                } else {
+                    state.muted_col
+                };
+                draw_card_action_icon(g, action, &brc, dpi, icon_col);
+            }
+
+            // 快捷键胶囊 kbd
+            let mut text_right = edit_rc.left - scale(10, dpi);
+            if let Some(hk) = &site.hotkey {
+                let hk_w = to_wide(&hk.display);
+                let mut sz: SIZE = std::mem::zeroed();
+                let old_f = SelectObject(mem_dc, state.small_font);
+                GetTextExtentPoint32W(
+                    mem_dc,
+                    hk_w.as_ptr(),
+                    (hk_w.len() - 1) as i32,
+                    &mut sz,
+                );
+                SelectObject(mem_dc, old_f);
+                let pill_w = sz.cx + scale(14, dpi);
+                let pill_h = scale(20, dpi);
+                let pill_right = edit_rc.left - scale(8, dpi);
+                let pill_left = pill_right - pill_w;
+                let pill_top = card.top + (card.bottom - card.top - pill_h) / 2;
+                let text_left_min = card.left + scale(120, dpi);
+                if pill_left > text_left_min {
+                    let mut kp: *mut GpPath = null_mut();
+                    if GdipCreatePath(FillModeAlternate, &mut kp) == 0 && !kp.is_null() {
+                        add_round_rect_path(
+                            kp,
+                            pill_left as f32,
+                            pill_top as f32,
+                            pill_w as f32,
+                            pill_h as f32,
+                            scale(5, dpi) as f32,
+                        );
+                        let mut kf: *mut GpSolidFill = null_mut();
+                        if GdipCreateSolidFill(colorref_to_argb(state.hover_col), &mut kf) == 0
+                            && !kf.is_null()
+                        {
+                            GdipFillPath(g, kf as *mut GpBrush, kp);
+                            GdipDeleteBrush(kf as *mut GpBrush);
+                        }
+                        let mut kpen: *mut GpPen = null_mut();
+                        if GdipCreatePen1(
+                            colorref_to_argb(state.border_col),
+                            1.0,
+                            UnitPixel,
+                            &mut kpen,
+                        ) == 0
+                            && !kpen.is_null()
+                        {
+                            GdipDrawPath(g, kpen, kp);
+                            GdipDeletePen(kpen);
+                        }
+                        GdipDeletePath(kp);
+                    }
+                    let mut krc = RECT {
+                        left: pill_left,
+                        top: pill_top,
+                        right: pill_right,
+                        bottom: pill_top + pill_h,
+                    };
+                    let mut hk_mut = hk_w;
+                    SetBkMode(mem_dc, TRANSPARENT as i32);
+                    let old_font = SelectObject(mem_dc, state.small_font);
+                    SetTextColor(mem_dc, state.text_col);
+                    DrawTextW(
+                        mem_dc,
+                        hk_mut.as_mut_ptr(),
+                        -1,
+                        &mut krc,
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                    );
+                    SelectObject(mem_dc, old_font);
+                    text_right = pill_left - scale(10, dpi);
+                }
+            }
+
+            GdipDeleteGraphics(g);
+
+            // 双行文本：上行站点名，下行精简 URL
+            let text_left = card.left + scale(60, dpi);
+            if text_right > text_left {
+                SetBkMode(mem_dc, TRANSPARENT as i32);
+                let top_line_y = card.top + scale(8, dpi);
+                let name_h = scale(18, dpi);
+                let url_h = scale(16, dpi);
+                let mut name_rc = RECT {
+                    left: text_left,
+                    top: top_line_y,
+                    right: text_right,
+                    bottom: top_line_y + name_h,
+                };
+                let mut name_w = to_wide(&site.name);
+                let old_font = SelectObject(mem_dc, state.bold_font);
+                SetTextColor(mem_dc, state.text_col);
+                DrawTextW(
+                    mem_dc,
+                    name_w.as_mut_ptr(),
+                    -1,
+                    &mut name_rc,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+                );
+
+                let url_text = display_site_url(&site.url);
+                let mut url_rc = RECT {
+                    left: text_left,
+                    top: top_line_y + name_h + scale(1, dpi),
+                    right: text_right,
+                    bottom: top_line_y + name_h + scale(1, dpi) + url_h,
+                };
+                let mut url_w = to_wide(&url_text);
+                SelectObject(mem_dc, state.small_font);
+                SetTextColor(mem_dc, state.muted_col);
+                DrawTextW(
+                    mem_dc,
+                    url_w.as_mut_ptr(),
+                    -1,
+                    &mut url_rc,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+                );
+                SelectObject(mem_dc, old_font);
+            }
+        }
+    }
+
+    BitBlt(target_dc, rc.left, rc.top, w, h, mem_dc, 0, 0, SRCCOPY);
+    SelectObject(mem_dc, old_bmp);
+    DeleteObject(bmp);
+    DeleteDC(mem_dc);
+}
+
 unsafe fn site_list_draw_drop_indicator(hwnd: HWND, state: &SettingsState) {
     if !state.site_drag_active {
         return;
@@ -802,11 +1251,11 @@ unsafe fn site_list_draw_drop_indicator(hwnd: HWND, state: &SettingsState) {
     }
     let mut rc: RECT = std::mem::zeroed();
     GetClientRect(hwnd, &mut rc);
-    let item_h = SendMessageW(hwnd, LB_GETITEMHEIGHT, 0, 0).max(1) as i32;
+    let (item_h, _, gap) = site_card_metrics(state.dpi);
     let top_idx = SendMessageW(hwnd, LB_GETTOPINDEX, 0, 0).max(0) as isize;
     let raw_y = ((slot as isize - top_idx) * item_h as isize) as i32;
     let line_h = scale(2, state.dpi).max(2);
-    let y = raw_y.clamp(0, (rc.bottom - line_h).max(0));
+    let y = (raw_y - gap / 2).clamp(0, (rc.bottom - line_h).max(0));
     let hdc = GetDC(hwnd);
     if hdc.is_null() {
         return;
@@ -847,6 +1296,10 @@ unsafe extern "system" fn site_list_subclass_proc(
     match msg {
         WM_GETDLGCODE if (*state_ptr).site_drag_active => DLGC_WANTALLKEYS as LRESULT,
         WM_LBUTTONDBLCLK => {
+            let x = (lparam as i16) as i32;
+            let y = ((lparam >> 16) as i16) as i32;
+            let len = (*state_ptr).sites_draft.len();
+            let dpi = (*state_ptr).dpi;
             {
                 let state = &mut *state_ptr;
                 state.site_drag_from = None;
@@ -856,13 +1309,69 @@ unsafe extern "system" fn site_list_subclass_proc(
             if GetCapture() == hwnd {
                 ReleaseCapture();
             }
+            if let Some(idx) = site_list_item_from_point(hwnd, x, y).filter(|&i| i < len) {
+                let mut item_rc: RECT = std::mem::zeroed();
+                if SendMessageW(hwnd, LB_GETITEMRECT, idx, &mut item_rc as *mut RECT as LPARAM) >= 0
+                    && site_card_hit_action(&item_rc, x, y, dpi).is_some()
+                {
+                    return 0;
+                }
+            }
             call_old(msg, wparam, lparam)
         }
         WM_LBUTTONDOWN => {
             let x = (lparam as i16) as i32;
             let y = ((lparam >> 16) as i16) as i32;
             let len = (*state_ptr).sites_draft.len();
+            let dpi = (*state_ptr).dpi;
             let hit = site_list_item_from_point(hwnd, x, y).filter(|&i| i < len);
+            if let Some(idx) = hit {
+                let mut item_rc: RECT = std::mem::zeroed();
+                if SendMessageW(hwnd, LB_GETITEMRECT, idx, &mut item_rc as *mut RECT as LPARAM) >= 0 {
+                    if let Some(action) = site_card_hit_action(&item_rc, x, y, dpi) {
+                        {
+                            let state = &mut *state_ptr;
+                            state.site_drag_from = None;
+                            state.site_drag_target = None;
+                            state.site_drag_active = false;
+                        }
+                        if GetCapture() == hwnd {
+                            ReleaseCapture();
+                        }
+                        SetFocus(hwnd);
+                        SendMessageW(hwnd, LB_SETCURSEL, idx, 0);
+                        match action {
+                            SiteCardAction::Edit => {
+                                let dlg = GetParent(hwnd);
+                                handle_site_dialog_action(dlg, state_ptr, Some(idx));
+                            }
+                            SiteCardAction::Top => {
+                                if idx > 0 {
+                                    {
+                                        let state = &mut *state_ptr;
+                                        let item = state.sites_draft.remove(idx);
+                                        state.sites_draft.insert(0, item);
+                                    }
+                                    refresh_sites_list(state_ptr, Some(0));
+                                    sync_screenshot_target_combo(state_ptr, None);
+                                }
+                            }
+                            SiteCardAction::Delete => {
+                                if len > 1 {
+                                    let next_sel = {
+                                        let state = &mut *state_ptr;
+                                        state.sites_draft.remove(idx);
+                                        idx.min(state.sites_draft.len() - 1)
+                                    };
+                                    refresh_sites_list(state_ptr, Some(next_sel));
+                                    sync_screenshot_target_combo(state_ptr, None);
+                                }
+                            }
+                        }
+                        return 0;
+                    }
+                }
+            }
             if len > 1 {
                 if let Some(idx) = hit {
                     SetFocus(hwnd);
@@ -874,7 +1383,6 @@ unsafe extern "system" fn site_list_subclass_proc(
                         state.site_drag_target = None;
                         state.site_drag_active = false;
                     }
-                    update_site_action_buttons(&*state_ptr);
                     if GetCapture() != hwnd {
                         SetCapture(hwnd);
                     }
@@ -890,16 +1398,30 @@ unsafe extern "system" fn site_list_subclass_proc(
             call_old(msg, wparam, lparam)
         }
         WM_SETCURSOR => {
-            if (*state_ptr).site_drag_active {
+            let state = &*state_ptr;
+            if state.site_drag_active {
                 SetCursor(LoadCursorW(null_mut(), IDC_SIZENS));
                 return 1;
             }
-            call_old(msg, wparam, lparam)
+            if let (Some(row), Some(btn)) = (state.site_hover_row, state.site_hover_btn) {
+                let enabled = match btn {
+                    SiteCardAction::Edit => true,
+                    SiteCardAction::Top => row > 0,
+                    SiteCardAction::Delete => state.sites_draft.len() > 1,
+                };
+                if enabled {
+                    SetCursor(LoadCursorW(null_mut(), IDC_HAND));
+                    return 1;
+                }
+            }
+            SetCursor(LoadCursorW(null_mut(), IDC_ARROW));
+            1
         }
         WM_MOUSEMOVE => {
+            let x = (lparam as i16) as i32;
+            let y = ((lparam >> 16) as i16) as i32;
             let state = &mut *state_ptr;
             if state.site_drag_from.is_some() && (wparam & MK_LBUTTON) != 0 {
-                let y = ((lparam >> 16) as i16) as i32;
                 if !state.site_drag_active && (y - state.site_drag_start_y).abs() >= scale(5, state.dpi)
                 {
                     state.site_drag_active = true;
@@ -934,7 +1456,47 @@ unsafe extern "system" fn site_list_subclass_proc(
                     return 0;
                 }
             }
+            if !state.site_tracking_leave {
+                state.site_tracking_leave = true;
+                let mut tme: TRACKMOUSEEVENT = std::mem::zeroed();
+                tme.cbSize = std::mem::size_of::<TRACKMOUSEEVENT>() as u32;
+                tme.dwFlags = TME_LEAVE;
+                tme.hwndTrack = hwnd;
+                TrackMouseEvent(&mut tme);
+            }
+            let len = state.sites_draft.len();
+            let new_row = site_list_item_from_point(hwnd, x, y).filter(|&i| i < len);
+            let new_btn = if let Some(idx) = new_row {
+                let mut item_rc: RECT = std::mem::zeroed();
+                if SendMessageW(hwnd, LB_GETITEMRECT, idx, &mut item_rc as *mut RECT as LPARAM) >= 0 {
+                    site_card_hit_action(&item_rc, x, y, state.dpi)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let old_row = state.site_hover_row;
+            let old_btn = state.site_hover_btn;
+            if old_row != new_row || old_btn != new_btn {
+                state.site_hover_row = new_row;
+                state.site_hover_btn = new_btn;
+                invalidate_site_row(hwnd, old_row);
+                if new_row != old_row {
+                    invalidate_site_row(hwnd, new_row);
+                }
+            }
             call_old(msg, wparam, lparam)
+        }
+        WM_MOUSELEAVE => {
+            let old_row = {
+                let state = &mut *state_ptr;
+                state.site_tracking_leave = false;
+                state.site_hover_btn = None;
+                state.site_hover_row.take()
+            };
+            invalidate_site_row(hwnd, old_row);
+            0
         }
         WM_LBUTTONUP => {
             let (had_drag_candidate, was_active, from, slot) = {
@@ -991,6 +1553,28 @@ unsafe extern "system" fn site_list_subclass_proc(
             InvalidateRect(hwnd, null_mut(), 1);
             0
         }
+        WM_KEYDOWN if wparam as u32 == VK_RETURN as u32 && !(*state_ptr).site_drag_active => {
+            let cur = SendMessageW(hwnd, LB_GETCURSEL, 0, 0);
+            if cur >= 0 && (cur as usize) < (*state_ptr).sites_draft.len() {
+                handle_site_dialog_action(GetParent(hwnd), state_ptr, Some(cur as usize));
+            }
+            0
+        }
+        WM_KEYDOWN if wparam as u32 == VK_DELETE as u32 && !(*state_ptr).site_drag_active => {
+            let cur = SendMessageW(hwnd, LB_GETCURSEL, 0, 0);
+            let len = (*state_ptr).sites_draft.len();
+            if len > 1 && cur >= 0 && (cur as usize) < len {
+                let idx = cur as usize;
+                let next_sel = {
+                    let state = &mut *state_ptr;
+                    state.sites_draft.remove(idx);
+                    idx.min(state.sites_draft.len() - 1)
+                };
+                refresh_sites_list(state_ptr, Some(next_sel));
+                sync_screenshot_target_combo(state_ptr, None);
+            }
+            0
+        }
         WM_CAPTURECHANGED => {
             if (lparam as HWND) == hwnd {
                 return 0;
@@ -1034,48 +1618,16 @@ unsafe extern "system" fn site_list_subclass_proc(
     }
 }
 
-fn site_list_label(idx: usize, site: &SiteEntry) -> String {
-    let hk_suffix = match &site.hotkey {
-        Some(hk) => format!("  [{}]", hk.display),
-        None => String::new(),
-    };
-    format!("{}. {}  —  {}{}", idx + 1, site.name, site.url, hk_suffix)
-}
-
-unsafe fn update_site_action_buttons(state: &SettingsState) {
-    if state.site_list.is_null() {
-        return;
-    }
-    let len = state.sites_draft.len();
-    let cur = SendMessageW(state.site_list, LB_GETCURSEL, 0, 0);
-    let sel = (cur >= 0 && (cur as usize) < len).then_some(cur as usize);
-    let has_sel = sel.is_some();
-    let can_delete = has_sel && len > 1;
-    let can_up = sel.is_some_and(|i| i > 0);
-    let can_down = sel.is_some_and(|i| i + 1 < len);
-    for (btn, enabled) in [
-        (state.site_edit_btn, has_sel),
-        (state.site_delete_btn, can_delete),
-        (state.site_up_btn, can_up),
-        (state.site_down_btn, can_down),
-        (state.site_top_btn, can_up),
-    ] {
-        if !btn.is_null() {
-            EnableWindow(btn, i32::from(enabled));
-            InvalidateRect(btn, null_mut(), 0);
-        }
-    }
-}
-
 unsafe fn refresh_sites_list(state_ptr: *mut SettingsState, select_idx: Option<usize>) {
     let state = &mut *state_ptr;
     if state.site_list.is_null() {
         return;
     }
+    state.site_hover_row = None;
+    state.site_hover_btn = None;
     SendMessageW(state.site_list, LB_RESETCONTENT, 0, 0);
-    for (idx, site) in state.sites_draft.iter().enumerate() {
-        let label = site_list_label(idx, site);
-        let wide = to_wide(&label);
+    for site in &state.sites_draft {
+        let wide = to_wide(&site.name);
         SendMessageW(
             state.site_list,
             LB_ADDSTRING,
@@ -1089,7 +1641,7 @@ unsafe fn refresh_sites_list(state_ptr: *mut SettingsState, select_idx: Option<u
             .min(state.sites_draft.len() - 1);
         SendMessageW(state.site_list, LB_SETCURSEL, target, 0);
     }
-    update_site_action_buttons(state);
+    InvalidateRect(state.site_list, null_mut(), 1);
 }
 
 unsafe fn sync_screenshot_target_combo(
@@ -1432,9 +1984,25 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
     if page == PAGE_SITES {
         // ---------- 分页：站点管理 ----------
         let p_sites = PAGE_SITES;
+        let add_w = scale(96, dpi);
+        let add_h = scale(30, dpi);
+        let add_btn = mk_button(
+            dlg,
+            "+ 新增站点",
+            (
+                content_x + content_w - add_w,
+                st.card.top + scale(16, dpi),
+                add_w,
+                add_h,
+            ),
+            ID_SITE_ADD,
+        );
+        register_control(st, add_btn, p_sites, false, false);
+        register_button(st, add_btn, ButtonKind::Primary);
+
         let hint = mk_static(
             dlg,
-            "新增、编辑、删除站点，拖动列表项或用按钮调整顺序（顶栏也支持右键与拖动）。",
+            "拖动卡片调整顶栏顺序，双击或点击右侧图标快速管理（顶栏也支持右键与拖动）。",
             content_x,
             y0,
             content_w,
@@ -1443,8 +2011,9 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
         register_control(st, hint, p_sites, true, true);
 
         let list_y = y0 + scale(26, dpi);
-        let action_y = st.card.bottom - scale(32, dpi) - btn_h;
-        let list_h = (action_y - scale(12, dpi) - list_y).max(scale(120, dpi));
+        let list_bottom = st.card.bottom - scale(14, dpi);
+        let list_h = (list_bottom - list_y).max(scale(120, dpi));
+        let (item_h, _, _) = site_card_metrics(dpi);
         let site_list = CreateWindowExW(
             0,
             to_wide("LISTBOX").as_ptr(),
@@ -1452,9 +2021,10 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
             WS_CHILD
                 | WS_TABSTOP
                 | WS_VSCROLL
-                | WS_BORDER
                 | (LBS_NOTIFY as u32)
-                | (LBS_NOINTEGRALHEIGHT as u32),
+                | (LBS_NOINTEGRALHEIGHT as u32)
+                | (LBS_OWNERDRAWFIXED as u32)
+                | (LBS_HASSTRINGS as u32),
             content_x,
             list_y,
             content_w,
@@ -1467,6 +2037,7 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
         register_control(st, site_list, p_sites, false, false);
         theme_control(st, site_list, "DarkMode_Explorer");
         if !site_list.is_null() {
+            SendMessageW(site_list, LB_SETITEMHEIGHT, 0, item_h as LPARAM);
             SetWindowLongPtrW(site_list, GWLP_USERDATA, state_ptr as isize);
             let old = SetWindowLongPtrW(
                 site_list,
@@ -1476,45 +2047,6 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
             st.site_list_old_proc = old;
         }
         st.site_list = site_list;
-
-        let gap = scale(6, dpi);
-        let add_w = scale(86, dpi);
-        let act_w = ((content_w - add_w - gap * 5) / 5).max(scale(56, dpi));
-        let mut bx = content_x;
-        let add_btn = mk_button(dlg, "新增站点", (bx, action_y, add_w, btn_h), ID_SITE_ADD);
-        register_control(st, add_btn, p_sites, false, false);
-        register_button(st, add_btn, ButtonKind::Primary);
-        bx += add_w + gap;
-
-        let edit_btn = mk_button(dlg, "编辑", (bx, action_y, act_w, btn_h), ID_SITE_EDIT);
-        register_control(st, edit_btn, p_sites, false, false);
-        register_button(st, edit_btn, ButtonKind::Secondary);
-        st.site_edit_btn = edit_btn;
-        bx += act_w + gap;
-
-        let delete_btn = mk_button(dlg, "删除", (bx, action_y, act_w, btn_h), ID_SITE_DELETE);
-        register_control(st, delete_btn, p_sites, false, false);
-        register_button(st, delete_btn, ButtonKind::Secondary);
-        st.site_delete_btn = delete_btn;
-        bx += act_w + gap;
-
-        let up_btn = mk_button(dlg, "上移", (bx, action_y, act_w, btn_h), ID_SITE_UP);
-        register_control(st, up_btn, p_sites, false, false);
-        register_button(st, up_btn, ButtonKind::Secondary);
-        st.site_up_btn = up_btn;
-        bx += act_w + gap;
-
-        let down_btn = mk_button(dlg, "下移", (bx, action_y, act_w, btn_h), ID_SITE_DOWN);
-        register_control(st, down_btn, p_sites, false, false);
-        register_button(st, down_btn, ButtonKind::Secondary);
-        st.site_down_btn = down_btn;
-        bx += act_w + gap;
-
-        let top_w = (content_x + content_w - bx).max(act_w);
-        let top_btn = mk_button(dlg, "置顶", (bx, action_y, top_w, btn_h), ID_SITE_TOP);
-        register_control(st, top_btn, p_sites, false, false);
-        register_button(st, top_btn, ButtonKind::Secondary);
-        st.site_top_btn = top_btn;
 
         refresh_sites_list(state_ptr, Some(0));
     }
@@ -2419,11 +2951,9 @@ pub fn show_settings_dialog(
             site_drag_start_y: 0,
             site_drag_target: None,
             site_drag_active: false,
-            site_edit_btn: null_mut(),
-            site_delete_btn: null_mut(),
-            site_up_btn: null_mut(),
-            site_down_btn: null_mut(),
-            site_top_btn: null_mut(),
+            site_hover_row: None,
+            site_hover_btn: None,
+            site_tracking_leave: false,
             hotzone_summary: null_mut(),
             show_delay_edit: null_mut(),
             hide_delay_edit: null_mut(),
@@ -2745,6 +3275,8 @@ pub fn show_settings_dialog(
                     && GetFocus() == recording_box
                 {
                     SendMessageW(recording_box, msg.message, msg.wParam, msg.lParam);
+                } else if enter && msg.hwnd == state.site_list {
+                    SendMessageW(msg.hwnd, WM_KEYDOWN, msg.wParam, msg.lParam);
                 } else if enter && state.buttons.iter().any(|&(h, _)| h == msg.hwnd) {
                     // BS_OWNERDRAW 不提供默认按钮行为，回车应激活当前按钮而非一律保存。
                     SendMessageW(msg.hwnd, BM_CLICK, 0, 0);
@@ -5199,7 +5731,7 @@ unsafe extern "system" fn settings_dialog_proc(
             handle_site_dialog_action(hwnd, state_ptr, None);
             return 0;
         }
-        if id == ID_SITE_EDIT || (id == ID_SITE_LIST && notify == LBN_DBLCLK) {
+        if id == ID_SITE_LIST && notify == LBN_DBLCLK {
             let sel = {
                 let state = &*state_ptr;
                 if state.site_list.is_null() {
@@ -5538,9 +6070,24 @@ unsafe extern "system" fn settings_dialog_proc(
         }
         WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
             let hdc = wparam as HDC;
+            let ctrl = lparam as HWND;
+            if msg == WM_CTLCOLORLISTBOX && ctrl == state.site_list {
+                SetBkColor(hdc, state.card_col);
+                SetTextColor(hdc, state.text_col);
+                return state.card_brush as LRESULT;
+            }
             SetBkColor(hdc, state.card_col);
             SetTextColor(hdc, state.text_col);
             state.input_brush as LRESULT
+        }
+        WM_MEASUREITEM => {
+            let mis = &mut *(lparam as *mut MEASUREITEMSTRUCT);
+            if mis.CtlID == ID_SITE_LIST as u32 {
+                let (item_h, _, _) = site_card_metrics(state.dpi);
+                mis.itemHeight = item_h as u32;
+                return 1;
+            }
+            0
         }
         WM_CTLCOLORBTN => {
             let hdc = wparam as HDC;
@@ -5550,7 +6097,11 @@ unsafe extern "system" fn settings_dialog_proc(
         }
         WM_DRAWITEM => {
             let dis = &*(lparam as *const DRAWITEMSTRUCT);
-            paint_owner_button(state, dis);
+            if dis.CtlType == ODT_LISTBOX || dis.CtlID == ID_SITE_LIST as u32 {
+                paint_site_card_item(state, dis);
+            } else {
+                paint_owner_button(state, dis);
+            }
             1
         }
         WM_COMMAND => {
@@ -5563,46 +6114,11 @@ unsafe extern "system" fn settings_dialog_proc(
             }
             let ctrl = lparam as HWND;
             if id == ID_SITE_LIST && notify == LBN_SELCHANGE {
-                update_site_action_buttons(state);
                 return 0;
             }
             if notify == CBN_SELCHANGE && ctrl == state.screenshot_target_combo {
                 if let Some(site) = state.sites_draft.get(combo_index(ctrl)) {
                     state.screenshot_target_draft = site.name.clone();
-                }
-                return 0;
-            }
-            if matches!(id, ID_SITE_DELETE | ID_SITE_UP | ID_SITE_DOWN | ID_SITE_TOP) {
-                let len = state.sites_draft.len();
-                let cur = if state.site_list.is_null() {
-                    -1
-                } else {
-                    SendMessageW(state.site_list, LB_GETCURSEL, 0, 0)
-                };
-                let sel = (cur >= 0 && (cur as usize) < len).then_some(cur as usize);
-                let next_sel = match (id, sel) {
-                    (ID_SITE_DELETE, Some(idx)) if len > 1 => {
-                        state.sites_draft.remove(idx);
-                        Some(idx.min(state.sites_draft.len() - 1))
-                    }
-                    (ID_SITE_UP, Some(idx)) if idx > 0 => {
-                        state.sites_draft.swap(idx, idx - 1);
-                        Some(idx - 1)
-                    }
-                    (ID_SITE_DOWN, Some(idx)) if idx + 1 < len => {
-                        state.sites_draft.swap(idx, idx + 1);
-                        Some(idx + 1)
-                    }
-                    (ID_SITE_TOP, Some(idx)) if idx > 0 => {
-                        let item = state.sites_draft.remove(idx);
-                        state.sites_draft.insert(0, item);
-                        Some(0)
-                    }
-                    _ => None,
-                };
-                if let Some(target) = next_sel {
-                    refresh_sites_list(state_ptr, Some(target));
-                    sync_screenshot_target_combo(state_ptr, None);
                 }
                 return 0;
             }

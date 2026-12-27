@@ -227,7 +227,7 @@ fn navigation_target(index: usize, dx: i32, dy: i32, site_count: usize, cols: us
     row_start + (target_col as usize).min(row_len.saturating_sub(1))
 }
 
-fn site_initial(site: &SiteEntry) -> char {
+pub(crate) fn site_initial(site: &SiteEntry) -> char {
     site.name
         .trim()
         .chars()
@@ -382,7 +382,7 @@ pub(crate) fn site_icon(site: &SiteEntry) -> SiteIcon {
     }
 }
 
-fn badge_color(site: &SiteEntry) -> u32 {
+pub(crate) fn badge_color(site: &SiteEntry) -> u32 {
     let mut hash = 0x811C_9DC5u32;
     for byte in site.name.as_bytes().iter().chain(site.url.as_bytes()) {
         hash ^= *byte as u32;
@@ -895,6 +895,61 @@ pub(crate) unsafe fn draw_site_icon(graphics: *mut GpGraphics, badge: &RECT, ico
         badge.bottom - badge.top,
     );
     GdipDisposeImage(bitmap as *mut GpImage);
+}
+
+pub(crate) unsafe fn draw_site_icon_badge(
+    hdc: HDC,
+    graphics: *mut GpGraphics,
+    site: &SiteEntry,
+    rect: &RECT,
+    badge_font: HFONT,
+) {
+    let icon = site_icon(site);
+    if icon != SiteIcon::Initial {
+        draw_site_icon(graphics, rect, icon);
+        return;
+    }
+    if let Some(path) = favicon_cache_path(&site.url) {
+        if draw_custom_favicon(graphics, rect, &path) {
+            return;
+        }
+    }
+    let w = (rect.right - rect.left).max(1) as f32;
+    let h = (rect.bottom - rect.top).max(1) as f32;
+    let r = (h * 0.28).max(2.0);
+    let d = (r * 2.0).min(w).min(h);
+    let x = rect.left as f32;
+    let y = rect.top as f32;
+    let mut path: *mut GpPath = null_mut();
+    if GdipCreatePath(FillModeAlternate, &mut path) == 0 && !path.is_null() {
+        GdipAddPathArc(path, x, y, d, d, 180.0, 90.0);
+        GdipAddPathArc(path, x + w - d, y, d, d, 270.0, 90.0);
+        GdipAddPathArc(path, x + w - d, y + h - d, d, d, 0.0, 90.0);
+        GdipAddPathArc(path, x, y + h - d, d, d, 90.0, 90.0);
+        GdipClosePathFigure(path);
+        let mut brush: *mut GpSolidFill = null_mut();
+        if GdipCreateSolidFill(badge_color(site), &mut brush) == 0 && !brush.is_null() {
+            GdipFillPath(graphics, brush as *mut GpBrush, path);
+            GdipDeleteBrush(brush as *mut GpBrush);
+        }
+        GdipDeletePath(path);
+    }
+    let ch = site_initial(site);
+    let mut text = [ch as u16, 0u16];
+    let old_mode = SetBkMode(hdc, TRANSPARENT as i32);
+    let old_color = SetTextColor(hdc, 0x00FF_FFFF);
+    let old_font = SelectObject(hdc, badge_font);
+    let mut text_rc = *rect;
+    DrawTextW(
+        hdc,
+        text.as_mut_ptr(),
+        1,
+        &mut text_rc,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+    );
+    SelectObject(hdc, old_font);
+    SetTextColor(hdc, old_color);
+    SetBkMode(hdc, old_mode);
 }
 
 unsafe fn create_switcher_font(dip: i32, dpi: u32, semibold: bool) -> HFONT {
