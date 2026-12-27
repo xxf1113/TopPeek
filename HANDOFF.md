@@ -1,8 +1,8 @@
 # TopPeek 项目交接文档
 
-> 基线：`v1.6.2`（标签 `v1.6.2`），Windows 安装版、配置目录分流与默认居中触发区域版本
+> 基线：`v1.6.4`（标签 `v1.6.4`），设置中心 Notion/Linear 风格、站点管理页、安装版一键升级与本地/WebDAV 配置备份版本
 >
-> 整理日期：2026-12-25
+> 整理日期：2026-12-27
 >
 > 适用范围：Windows 10/11 x64，纯 Rust + 原生 Win32 + WebView2/Edge + GDI/GDI+ + DWM
 
@@ -10,25 +10,25 @@
 
 TopPeek 是一个贴靠屏幕顶部的网页面板。鼠标移入顶部热区后，程序把托管的 WebView2 面板（或回退模式下的 Edge `--app` 窗口）以动画方式带到屏幕中央；鼠标移出、前台切换到其他应用或进入全屏时，面板会自动收回。WebView2 是默认宿主，使用独立数据目录；需要旧版行为时可在设置中切到 Edge 回退模式并重启。
 
-当前最新发布为 `v1.6.2`（2026-12-25）：
+当前最新发布为 `v1.6.4`（2026-12-27）：
 
 - 仓库：<https://github.com/xxf1113/TopPeek>
-- 发布页：<https://github.com/xxf1113/TopPeek/releases/tag/v1.6.2>
-- 标签提交：`ebccc95`（`v1.6.2`）
-- 附注标签对象：`8c6b6117f563c6b7cbc173e45af8da4c6e9fab2c`
+- 发布页：<https://github.com/xxf1113/TopPeek/releases/tag/v1.6.4>
+- 标签提交：`f1c5edb0c9657fdd21752be1d4f3213f2c9880e8`（`v1.6.4`）
+- 附注标签对象：`f0d87c64c8a89c3e222db198b0090c35ba9dcfb3`
 - 自动化测试：`53 passed`
-- GitHub Actions Release 运行：`51800401046`（成功，`1m40s`）
-- CI 生成的 `TopPeek-v1.6.2-setup-x64.exe`：2,621,680 字节
-- 安装包 SHA-256：`379de41799cc9081fc82c21fc529244c6851d0f1da4b28384727c34649d73c13`
-- CI 生成的 `TopPeek.exe`：1,245,184 字节
-- EXE SHA-256：`21a1630b5a577808e6fc7649709c0e710e35035fddea990f4e9a70483cd2bf4a`
-- CI 生成的 `TopPeek-v1.6.2-windows-x64.zip`：649,842 字节
-- ZIP SHA-256：`2a9eaff28196badf50f86feb0fa1fba45ad558ebc2c55c4cfb4dcce37d6fa367`
-- `SHA256SUMS.txt` SHA-256：`40d402f60c99a00cd3089ac2816d8f9f21da59edd9c2408e71b6b3e8ef86643d`
+- GitHub Actions Release 运行：`52064100138`（成功，`2m24s`）
+- CI 生成的 `TopPeek-v1.6.4-setup-x64.exe`：2,638,689 字节
+- 安装包 SHA-256：`0bce027edc496279cfe21e8e409c2bd8ef169ae4eb3c270167ee072037496930`
+- CI 生成的 `TopPeek.exe`：1,289,728 字节
+- EXE SHA-256：`a93def2d562b5c597d39f104d5679aa49010d9fc78c621725f10ecba49a0160a`
+- CI 生成的 `TopPeek-v1.6.4-windows-x64.zip`：673,023 字节
+- ZIP SHA-256：`cc91bd503a4c7292a9db2fc74152779e145838022f97e4d0f8f68cc18682032d`
+- `SHA256SUMS.txt` SHA-256：`7de83e43750ef1308651e3895e5d62c155aa58a256e9a35968c05a61d2dee2eb`
 
-Release ZIP 内含 `TopPeek.exe` 和 `README.md`。GitHub Release 另附 `TopPeek-v1.6.2-setup-x64.exe` 安装包与 `SHA256SUMS.txt`。本机部署目录为 `D:\APP\TopHoverPanel`，旧 EXE 备份在 `D:\APP\TopHoverPanel-backup`。
+Release ZIP 内含 `TopPeek.exe` 和 `README.md`。GitHub Release 另附 `TopPeek-v1.6.4-setup-x64.exe` 安装包与 `SHA256SUMS.txt`。本机部署目录为 `D:\APP\TopHoverPanel`，旧 EXE 备份在 `D:\APP\TopHoverPanel-backup`。
 
-`v1.6.2` 主要变化：默认触发区域 `HotZoneStartPct` / `HotZoneEndPct` 由 `75`–`100`（右上角）改为 `22.5`–`77.5`（跟随默认水平居中、宽度 `55%` 的面板，已有 `config.ini` 不受影响）；同步更新中英文 README，补齐安装版下载说明与默认居中热区文案。此前 `v1.6.1` 新增了 Inno Setup 6 安装版（`installer/TopPeek.iss`）、安装版与便携版配置目录分流（`.installed` 指向 `%LOCALAPPDATA%\TopPeek\`）、提权安装后 `runasoriginaluser` 降权启动、自启路径精确校验与迁移接管，以及安装版脚本目录与相对路径修复。更早的 `v1.6.0` 引入了站点直达全局快捷键、5% 步进缩放记忆、标签静音、复制链接、回首页、前进后退、外链打开策略、`AnimProxy` 预建包络画布宽度动画与托盘「重启软件」。
+`v1.6.4` 主要变化：安装版点击「检查更新」发现新版本时支持应用内一键下载 `-setup-x64.exe`、纯 Rust FIPS 180-4 校验 `SHA256SUMS.txt` 并启动升级（便携版保持打开 GitHub 发布页）；设置中心「高级」页新增本地配置导出/导入（默认文件名自动附带日期时间，导入前校验并自动备份为 `config.ini.bak`）以及 WebDAV 配置云备份/恢复（自动 `MKCOL` 创建独立 `TopPeek_Backup/` 目录，优先平级、403 回退子目录，文件名带日期时间 `TopPeek-config-YYYYMMDD-HHMMSS.ini`，恢复时 `PROPFIND` 自动选取最新备份）。此前 `v1.6.3` 新增了设置中心「站点管理」分页（集中增删改、按钮排序与列表拖动排序，修复 `SetCapture` / `WM_CAPTURECHANGED` 重入自取消）并将设置窗口全面重构为 Notion / Linear 极简双栏无卡片风格；`v1.6.2` 将默认热区改为 `22.5%–77.5%` 居中对齐并补齐文档；`v1.6.1` 新增 Inno Setup 6 安装版与配置目录分流；`v1.6.0` 引入站点直达全局快捷键、5% 步进缩放记忆、标签静音、外链策略与 `AnimProxy` 包络画布宽度动画。
 
 历史命名说明：`v1.3.4` 起可执行文件由 `TopHoverPanel.exe` 更名为 `TopPeek.exe`，内部窗口类和单实例互斥量仍保留旧名以兼容旧实例。后续 CI 资产文件名以 `TopPeek.exe` 为准，体积和哈希也因图标与版本信息资源而变化。
 
@@ -75,7 +75,7 @@ C:\Users\Administrator\Documents\Codex\2026-12-08\files-pasted-by-the-user-toppe
 | 文件 | 核心职责 | 修改时的关注点 |
 |---|---|---|
 | `src/main.rs` | 程序入口、单实例、消息循环、`AppState`、面板状态机、拖拽和调宽、键盘与前台钩子、托盘消息、站点生命周期 | 最主要的调度中心。改动常会同时影响焦点、动画、钩子和配置 |
-| `src/config.rs` | INI 默认值、解析、裁剪、保注释写回、安装/便携配置路径分流（`config_path`）、开机自启路径精确校验、站点规范化（含三段式直达快捷键）、`[SiteZoom]`、外链打开策略、热键解析、旧默认迁移 | 保持字段兼容，写回不能破坏用户注释和未知配置；所有写入前确保父目录存在 |
+| `src/config.rs` | INI 默认值、解析、裁剪、校验（`validate_config_ini`）、保注释写回、安装/便携配置路径分流（`config_path`）、开机自启路径精确校验、站点规范化（含三段式直达快捷键）、`[SiteZoom]`、外链打开策略、热键解析、旧默认迁移 | 保持字段兼容，写回不能破坏用户注释和未知配置；所有写入前确保父目录存在 |
 | `src/tabbar.rs` | 顶栏窗口、GDI+ 分段胶囊、按钮矢量图标、标签重排、左右边缘调宽、拖动区、自适应状态胶囊、`muted_sites` 静音角标和 Tooltip（含站点直达快捷键提示） | 绘制、命中测试、鼠标捕获和控制器消息应一起检查 |
 | `src/tab_switcher.rs` | 长按 Tab 的三列站点切换器、自适应布局、方向键与鼠标选择、双缓冲、品牌图标匹配 | 布局、按键状态和销毁清理容易出回归 |
 | `src/hotzone_editor.rs` | 顶部触发区可视化编辑器、拖拽和划选、高度微调、预设 | 编辑器的几何值最终写入 `HotZone*` 配置 |
@@ -83,13 +83,13 @@ C:\Users\Administrator\Documents\Codex\2026-12-08\files-pasted-by-the-user-toppe
 | `src/edge.rs` | Edge 回退模式的探测、启动、窗口捕获、圆角边框、尺寸、Z 序、VSync、刷新和关闭 | Edge 启动参数、进程与窗口映射、窗口样式集中在这里 |
 | `src/webview_host.rs` | 默认 WebView2 宿主：`PanelHost`、每站点 `SiteSession`、共享环境、主题/UA、下载目录、安装版相对路径与配置目录 `scripts/` 扫描、5% 步进缩放与记忆、静音、回到首页、前进后退、外链策略、内存水位、挂起与唤醒、弹窗与脚本注入 | 会话生命周期、COM 回调、`set_visible`、缩放脚本注入与内存水位最容易互相影响 |
 | `src/dialog.rs` | 原生站点新增和编辑弹窗（含自绘直达快捷键录制框与冲突校验）、主题适配、键盘导航 | 弹窗属于模态输入阶段，会暂停自动聚焦和自动收起；录制态须绕过 `IsDialogMessageW` |
-| `src/settings_dialog.rs` | 原生五页设置弹窗、分页懒创建、自绘热键录制框、「站点快捷键...」子弹窗、外链打开方式开关、冲突探测回调、恢复默认/清除 | 录制态要直接路由键盘消息并吞掉 `WM_SYSCHAR`；懒创建页未构建时保存必须沿用原配置 |
+| `src/settings_dialog.rs` | Notion/Linear 极简双栏六页设置弹窗（`700×580` DIP，含 GDI+ 侧栏线性图标、`Ghost` 按钮）、分页懒创建、「站点管理」增删改与列表拖动排序、自绘热键录制框、「站点快捷键...」子弹窗、外链打开方式开关、本地/WebDAV 配置备份与恢复、`SettingsDialogOutcome::{Saved, Imported}` | 录制态要直接路由键盘消息并吞掉 `WM_SYSCHAR`；懒创建页未构建时保存必须沿用原配置；列表拖动须做 `GetCapture`/`WM_CAPTURECHANGED` 守卫 |
 | `src/tray.rs` | 自绘/资源加载托盘图标、系统托盘菜单（含「重启软件」）、宽度和位置菜单 | 菜单命令应回到控制器统一处理 |
 | `src/screenshot.rs` | 两阶段截图覆盖层、选区拖动/缩放、红框/箭头/马赛克标注、快捷提示词工具条、PNG 与 DIB 输出 | 全屏遮罩、选区坐标、撤销栈和剪贴板/网页注入路径必须分别验收 |
-| `src/dav_client.rs` | WebDAV 目录访问、坚果云/篡改猴备份 ZIP 解析、脚本正文下载、系统代理与安全重定向 | 网络访问、目录歧义、脚本大小限制和失败重试 |
-| `src/dav_sync.rs` | WebDAV 凭据保存、同步间隔与状态、待确认/已同步管理、后台 `tick` | Windows 凭据管理器只保存应用密码，不写入 INI |
+| `src/dav_client.rs` | WebDAV 目录访问、坚果云/篡改猴备份 ZIP 解析、脚本正文下载、`MKCOL`/`PUT`/`PROPFIND` 配置云备份至 `TopPeek_Backup/`、系统代理与安全重定向 | 网络访问、目录歧义、脚本大小限制、403 平级回退子目录与失败重试 |
+| `src/dav_sync.rs` | WebDAV 凭据保存、同步间隔与状态、待确认/已同步管理、后台 `tick`、配置备份与恢复封装（`backup_config` / `download_config_backup`） | Windows 凭据管理器只保存应用密码，不写入 INI |
 | `src/userscript.rs` | `.user.js` 元数据解析、脚本作用域与执行时机、`GM_*`/`GM.*` 兼容层、`@require` 缓存 | 仅 WebView2 模式生效；脚本执行在网页上下文，不能暴露本机凭据 |
-| `src/updater.rs` | 通过 GitHub Release API 异步检查更新并打开下载页 | 不自动下载或替换正在运行的 EXE |
+| `src/updater.rs` | 通过 GitHub Release API 异步检查更新；安装版支持应用内一键下载 `-setup-x64.exe`、FIPS 180-4 SHA-256 校验 `SHA256SUMS.txt` 并启动升级；便携版打开下载页 | 仅信任官方 `releases/download/` 前缀，拒绝非 HTTPS 与 HTTPS→HTTP 降级重定向 |
 | `src/monitor.rs` | 主显示器信息、DIP 换算、工作区、触发区和面板几何、全屏判断、缓动 | 坐标错误通常先核对这里，区分物理像素和 DIP |
 | `src/focus.rs` | 强制把窗口带到前台并验证结果、UI Automation 异步聚焦网页输入框 | 必须检查 `GetForegroundWindow()` 的实际结果，不能只看 API 返回 |
 
@@ -335,16 +335,16 @@ WebView2 模式的站点切换使用独立遮罩：先把目标会话显示出�
 
 ### 8.6 设置窗口与热键录制
 
-设置窗口是独立原生模态窗（`src/settings_dialog.rs`），复用 DWM 圆角、双主题、DPI 缩放与独立消息循环。当前有五个页签：外观与布局、触发与动画、快捷键与行为、高级、脚本同步。
+设置窗口是独立原生模态窗（`src/settings_dialog.rs`），采用 Notion / Linear 极简双栏无卡片风格（客户区 `700×580` DIP，`sidebar_w = 176`，`footer_h = 56`，浅色暖纸白 `#F7F7F5` + 纯白画布 `#FFFFFF` / 深色 Linear 炭黑 `#16171A` + `#1C1E22`，GDI+ `14×14` 线性侧栏图标，`ButtonKind::{Primary, Secondary, Ghost}`），复用 DWM 圆角、DPI 缩放与独立消息循环。当前有六个页签（命名常量）：`PAGE_APPEARANCE`（外观与布局）、`PAGE_SITES`（站点管理）、`PAGE_TRIGGER`（触发与动画）、`PAGE_HOTKEYS`（快捷键与行为）、`PAGE_ADVANCED`（高级）、`DAV_PAGE`（脚本同步）。
 
 打开前会关闭切换器、卸载键盘钩子并置 `modal_open`，避免录制期间面板自动收起或 Tab/Esc 被低级钩子截走。打开时把主程序已经查询到的 `initial_autostart` 传入设置窗口，避免在弹窗内重复查询注册表。
 
 分页懒创建（`v1.5.5`）：
 
-- `SettingsState::page_built: [bool; 5]` 记录各页是否已创建；`PageLayout` 缓存 `content_x/content_w/label_w/field_x/field_w/label_h/ctrl_h/btn_h/y0/row_h/edit_w/unit_gap`。
-- `ensure_page_built(state_ptr, page)` 在页号有效且未创建时按 `cfg_snapshot` 创建控件，并登记到 `controls` / `edits` / `buttons`；首次打开只创建导航、标题、底部操作栏和第 0 页。
+- `SettingsState::page_built: [bool; 6]` 记录各页是否已创建；`PageLayout` 缓存 `content_x/content_w/label_w/field_x/field_w/label_h/ctrl_h/btn_h/y0/row_h/edit_w/unit_gap`。
+- `ensure_page_built(state_ptr, page)` 在页号有效且未创建时按 `cfg_snapshot` / `sites_draft` 创建控件，并登记到 `controls` / `edits` / `buttons`；首次打开只创建导航、标题、底部操作栏和第 0 页。
 - `switch_page` 先 `WM_SETREDRAW(0)`，再 `ensure_page_built`，按 `GWL_STYLE & WS_VISIBLE` 判断子控件自身显隐并切换，最后 `WM_SETREDRAW(1)` 和一次 `RedrawWindow(... RDW_ALLCHILDREN | RDW_UPDATENOW)`。不能在内层用 `IsWindowVisible(ctrl)` 判断，因为父窗口暂停重绘时它会误判，导致旧页控件残留。
-- `collect_result` 对未创建的分页直接沿用 `cfg` 原值：触发延迟/收起延迟/动画风格与时长、截图目标站点、行为复选框、开机自启动、预加载上限、宿主、便携模式、数据目录和下载目录。只有 `dav_dirty` 为真时才读取第 4 页的 `dav_draft`。
+- `collect_result` 对未创建的分页直接沿用 `cfg` 原值；`sites` 统一来自单一事实源 `sites_draft`，`screenshot_target_site` 跟踪 `screenshot_target_draft`。只有 `dav_dirty` 为真时才读取 `DAV_PAGE` 的 `dav_draft`。
 - 不要重新加回 `DWMWA_CLOAK` 或 `DWMWA_TRANSITIONS_FORCEDISABLED`；当前按 `ShowWindow` → `UpdateWindow` → `force_foreground_window` → `SetFocus` 的顺序显示，保留 Windows 11 原生弹窗缩放淡入动画。`WS_CLIPCHILDREN` 和 `apply_font` 的 `lParam = 0` 可以保留。
 - 自绘热键录制框 `TopHoverPanelHotkeyBox` 不是只读 EDIT。点击进入录制态后，模态消息循环把 `WM_KEYDOWN` / `WM_SYSKEYDOWN` / `WM_SYSCHAR` 等直接投递给录制框；否则 `IsDialogMessageW` 会把 Alt 组合当作菜单输入吞掉。`WM_SYSCHAR` 必须返回 0，否则 Alt+Space 一类组合会发出系统提示音。
 - 键名映射用 `config::hotkey_from_vk`（与 `parse_hotkey` 互逆），合法性用 `is_valid_global_hotkey`：拒绝纯修饰键、裸字母/数字/Space、Alt+F4、Ctrl+Alt+Del、Win+L，允许带 Ctrl/Alt/Win 的组合和单独 F1–F12。
@@ -388,6 +388,24 @@ WebView2 模式的站点切换使用独立遮罩：先把目标会话显示出�
 - `src/config.rs` 的 `config_path()` 解析优先级：`portable.txt`（显式便携）→ `.installed`（安装版，`%LOCALAPPDATA%\TopPeek\config.ini`）→ 同目录 `config.ini` → 可写目录（便携单文件）→ `%LOCALAPPDATA%\TopPeek\config.ini`（只读目录兜底）→ 当前目录 `config.ini`。全部 5 处 `fs::write` 路径写入前调用 `ensure_parent_dir(path)`。
 - `is_autostart_enabled()` 实际读取 `REG_SZ` 宽字符串、去首尾空白与成对引号、统一 `/`→`\`，与 `current_exe()` 做大小写不敏感精确比对。
 - `src/webview_host.rs` 新增 `resolve_relative_base()`：安装模式（配置目录与 EXE 目录不同）下 `user_data_dir` 与 `resolve_download_dir` 的相对路径基于配置目录解析；`script_dirs` 按 `[data_dir_parent/scripts, cfg_dir/scripts, exe_dir/scripts]` 去重并保证 `exe_dir/scripts` 最高优先级。
+
+### 8.12 站点管理页与列表拖动排序（`v1.6.3`）
+
+- 设置中心以 `sites_draft: Vec<SiteEntry>` 作为唯一站点草稿事实源，返回 `SettingsDialogOutcome::Saved(res)` 中的 `res.sites`；保存时若与 `self.cfg.sites` 不同，按 URL 保留 `active_site`，重建 `site_urls`，WebView2 同步 `sync_web_sites()` + `set_active` + `sync_muted_badges()`，Edge 回退模式按 URL 池迁移 `site_hwnds` / `site_snapshots` 并关闭已删除窗口。
+- `PAGE_SITES` 提供集中新增/编辑（复用 `dialog::show_site_dialog`）/删除/上移/下移/置顶按钮及双击编辑，并与「快捷键与行为」页的 `screenshot_target_combo`、`ID_MANAGE_SITE_HOTKEYS` 双向联动。
+- `site_list_subclass_proc` 子类化 `LISTBOX` 实现拖动排序（`2px` 强调色插入指示线、边缘自动滚动、`IDC_SIZENS` 光标、`Esc` 拦截取消）。`WM_LBUTTONDOWN` 命中有效行且站点 `> 1` 时不再转发 `call_old`，自行 `SetFocus`/`LB_SETCURSEL`/按需 `SetCapture(hwnd)`，并在 `WM_CAPTURECHANGED` 忽略 `(lparam as HWND) == hwnd`，彻底避免原生 `LISTBOX` 与自定义拖动抢捕获导致的重入自取消。
+
+### 8.13 安装版应用内一键下载升级（`v1.6.4`）
+
+- `src/updater.rs` 通过 `is_installed_edition()` 检测同目录是否存在 `.installed`；`fetch_latest_release()` 扫描 `"assets"` 数组提取 `-setup-x64.exe` 与 `SHA256SUMS.txt`（严格校验 `https://github.com/xxf1113/TopPeek/releases/download/` 前缀）。
+- 安装版发现新版本且存在安装包资产时，弹出 `是/否/取消`：「是」流式下载至 `%TEMP%\TopPeek-update\`（`.part` 原子重命名，上限 `64 MiB`，禁 HTTPS→HTTP 降级重定向），用纯 Rust FIPS 180-4 `sha256_file_hex()` 校验 `SHA256SUMS.txt`（不一致则删包并询问是否打开浏览器），随后通过 `ShellExecuteW` 启动安装器；「否」打开 GitHub 发布页。便携版保持原逻辑不变。
+
+### 8.14 本地与 WebDAV 配置备份/恢复（`v1.6.4`）
+
+- 「高级」页新增「配置备份」区：`导出配置…` / `导入配置…` / `WebDAV 备份` / `WebDAV 恢复`。
+- 本地导出通过 `GetSaveFileNameW`，默认文件名使用 `local_timestamp_compact()` 生成 `TopPeek-config-backup-YYYYMMDD-HHMMSS.ini`。
+- 本地导入与 WebDAV 恢复统一经 `apply_config_import()`：校验 `<= 2 MiB`、UTF-8 与 `config::validate_config_ini()`，二次确认后尽力将原文件备份为 `config.ini.bak`，写盘并置 `imported_config = true` 返回 `SettingsDialogOutcome::Imported`，由 `main.rs` 调用 `reload_config()` 热重载。
+- WebDAV 备份复用「脚本同步」页已保存的凭据：`dav_client::put_config_backup()` 先通过 `MKCOL` 自动创建独立的 `TopPeek_Backup/` 目录（与 `Tampermonkey` 等目录平级；平级返回 HTTP `403` 时自动回退至子目录，`200..300` 与 `405` 视为成功），上传带日期时间的 `TopPeek-config-YYYYMMDD-HHMMSS.ini` 并展示完整远端 URL；恢复时 `get_config_backup()` 通过 `PROPFIND` 优先选取时间戳最新的备份并兼容旧版 `TopPeek-config.ini`。
 
 ## 9. 配置、站点与图标
 
@@ -519,6 +537,8 @@ WebView2 模式的站点切换使用独立遮罩：先把目标会话显示出�
 24. **Inno Setup 脚本必须保持 UTF-8 with BOM 且不加 `AppMutex`。** 否则中文乱码或覆盖升级时向导会被直接阻塞；应保留 `CloseRunningTopPeek` 与 `runasoriginaluser`。
 25. **安装版 `config.ini` 写入前必须确保父目录存在。** 首次启动时 `%LOCALAPPDATA%\TopPeek` 可能尚未创建，须经 `ensure_parent_dir`。
 26. **版本号必须使用严格三段式 SemVer（`MAJOR.MINOR.PATCH`）。** `Cargo.toml` 和 `src/updater.rs::parse_semver()` 均不接受四段式版本号（如 `1.6.1.1`）。
+27. **子类化 `LISTBOX` 拖动排序须接管 `WM_LBUTTONDOWN` 并守卫 `WM_CAPTURECHANGED`。** 原生 `LISTBOX` 在 `WM_LBUTTONDOWN` 中会抢占鼠标捕获；须自行选中并按需 `SetCapture`，且在 `WM_CAPTURECHANGED` 忽略 `(lparam as HWND) == hwnd`，否则拖动会瞬间自我取消。
+28. **配置导入/恢复必须先校验并自动备份 `.bak`。** 导入前经 `validate_config_ini` 校验非空、有效节与至少 1 个站点；覆盖前尽力备份为 `config.ini.bak` 并通过 `SettingsDialogOutcome::Imported` 触发 `reload_config()`。
 
 ## 11. 构建、检查和验收
 
@@ -570,7 +590,7 @@ cargo build --release --locked
 12. 在 100%、125%、150% 等 DPI 和主屏分辨率变化后重新触发，圆角、命中区和文本尺寸正确。
 13. `Pop`、`Slide`、`Reveal` 三种动画均能展示；中途快速移出再移入可以从当前进度反向衔接。
 14. 有快照和首次冷启动都没有明显闪烁、透明面板或只有顶栏的情况。
-15. 首次打开设置窗口没有明显卡顿；直接切换五个页签时只显示当前页控件，没有旧页控件重叠。
+15. 首次打开设置窗口没有明显卡顿；直接切换六个页签时只显示当前页控件，没有旧页控件重叠。
 16. 设置窗口打开保留 Windows 11 原生缩放淡入动画；保存未打开过的分页不会把原配置写成默认值。
 17. 顶栏标签右键「在默认浏览器打开」能打开当前站点，面板状态不被意外改变。
 18. 站点直达全局快捷键在顶栏右键编辑弹窗和设置中心均能录制（含 `Alt+...`）并检出冲突；按下直达对应站点，已在当前站点再按一次收起，拖动重排后绑定不乱。
@@ -581,6 +601,10 @@ cargo build --release --locked
 23. 全新默认配置（空 `config.ini`）启动时，默认热区为 `22.5%–77.5%`，与默认居中 `55%` 宽面板对齐。
 24. 安装版（`TopPeek-*-setup-x64.exe`）覆盖升级运行中的 TopPeek 时自动优雅退出旧进程、安装后以原桌面用户启动且配置保留在 `%LOCALAPPDATA%\TopPeek\`。
 25. 卸载安装版时清理 `HKCU\...\Run\TopPeek` 自启项，非静默卸载弹窗默认选「否」不误删用户数据。
+26. 「站点管理」页新增/编辑/删除/上移/下移/置顶与拖动排序均正常工作，保存后顶栏、站点快捷键和「截图目标站点」即时同步。
+27. 设置窗口在浅/深双主题下均呈现 Notion / Linear 无卡片双栏布局，侧栏线性图标清晰、底部 `Ghost` 按钮正常悬停且无控件重叠。
+28. 安装版点击「检查更新」检测到新版本时可一键下载校验并拉起安装器；便携版仍直接打开 GitHub 发布页。
+29. 「高级」页本地导出默认文件名带 `YYYYMMDD-HHMMSS`；WebDAV 备份自动在 `TopPeek_Backup/` 生成带日期时间文件并显示完整路径，恢复时自动拉取最新备份、备份 `config.ini.bak` 并重载生效。
 
 ## 12. 发布流程
 
