@@ -14,6 +14,7 @@ const MIB: usize = 1024 * 1024;
 const MAX_FILES: usize = 128;
 const MAX_SCRIPT: usize = 4 * MIB;
 const MAX_TOTAL: usize = 32 * MIB;
+pub const CONFIG_BACKUP_DIR: &str = "TopPeek_Backup";
 pub const CONFIG_BACKUP_FILE: &str = "TopPeek-config.ini";
 const MAX_CONFIG_BYTES: usize = 2 * MIB;
 const TOO_LARGE: &str = "数据过大：目录限 2 MiB，ZIP 和脚本总量各限 32 MiB，单脚本限 4 MiB。";
@@ -482,30 +483,40 @@ pub fn fetch_library(url: &str, limit: usize) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| "依赖文件不是 UTF-8。".into())
 }
 
-pub fn put_file(
-    url: &str,
-    username: &str,
-    password: &str,
-    file_name: &str,
-    body: &[u8],
-) -> Result<(), String> {
-    if body.len() > MAX_CONFIG_BYTES {
-        return Err("配置文件超过 2 MiB 大小限制。".into());
+fn resolve_backup_folder_path(folder_path: &str) -> String {
+    let trimmed = folder_path.trim_end_matches('/');
+    let segments: Vec<&str> = trimmed.split('/').filter(|s| !s.is_empty()).collect();
+    if let Some(last) = segments.last() {
+        if last.eq_ignore_ascii_case(CONFIG_BACKUP_DIR) {
+            return format!("/{}/", segments.join("/"));
+        }
     }
-    let folder = folder(url)?;
-    let path = encode_path(&format!("{}{}", folder.path, file_name));
-    let client = Client::connect(
-        folder.host,
-        folder.port,
-        Some((username, password)),
-        Instant::now() + Duration::from_secs(30),
-    )?;
-    let headers = "Content-Type: text/plain; charset=utf-8\r\n";
+    if segments.len() >= 2 {
+        let mut parent = segments[..segments.len() - 1].to_vec();
+        parent.push(CONFIG_BACKUP_DIR);
+        format!("/{}/", parent.join("/"))
+    } else if segments.is_empty() {
+        format!("/{CONFIG_BACKUP_DIR}/")
+    } else {
+        format!("/{}/{CONFIG_BACKUP_DIR}/", segments.join("/"))
+    }
+}
+
+fn format_remote_url(folder: &Folder<'_>, path: &str) -> String {
+    if folder.port == 443 {
+        format!("https://{}{}", folder.host, path)
+    } else {
+        format!("https://{}:{}{}", folder.host, folder.port, path)
+    }
+}
+
+fn ensure_dir(client: &Client<'_>, dir_path: &str) -> Result<(), String> {
+    let encoded = encode_path(dir_path);
     unsafe {
         let request = Handle::new(WinHttpOpenRequest(
             client.connection.0,
-            to_wide("PUT").as_ptr(),
-            to_wide(&path).as_ptr(),
+            to_wide("MKCOL").as_ptr(),
+            to_wide(&encoded).as_ptr(),
             null(),
             null(),
             null(),
@@ -525,14 +536,82 @@ pub fn put_file(
             (&autologon as *const u32).cast(),
             4,
         ))?;
-        check(WinHttpSetCredentials(
+        if let Some((username, password)) = client.account {
+            check(WinHttpSetCredentials(
+                request.0,
+                WINHTTP_AUTH_TARGET_SERVER,
+                WINHTTP_AUTH_SCHEME_BASIC,
+                to_wide(username).as_ptr(),
+                to_wide(password).as_ptr(),
+                null_mut(),
+            ))?;
+        }
+        check(WinHttpSendRequest(
             request.0,
-            WINHTTP_AUTH_TARGET_SERVER,
-            WINHTTP_AUTH_SCHEME_BASIC,
-            to_wide(username).as_ptr(),
-            to_wide(password).as_ptr(),
+            null(),
+            0,
+            null(),
+            0,
+            0,
+            0,
+        ))?;
+        check(WinHttpReceiveResponse(request.0, null_mut()))?;
+        let mut code = 0u32;
+        check(WinHttpQueryHeaders(
+            request.0,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            null(),
+            (&mut code as *mut u32).cast(),
+            &mut 4,
             null_mut(),
         ))?;
+        if (200..300).contains(&code) || code == 405 {
+            return Ok(());
+        }
+        Err(match code {
+            401 | 403 => format!("WebDAV 认证失败或无创建目录权限（HTTP {code}）。"),
+            _ => http_error(code),
+        })
+    }
+}
+
+fn put_raw(client: &Client<'_>, path: &str, body: &[u8]) -> Result<(), String> {
+    let encoded = encode_path(path);
+    let headers = "Content-Type: text/plain; charset=utf-8\r\n";
+    unsafe {
+        let request = Handle::new(WinHttpOpenRequest(
+            client.connection.0,
+            to_wide("PUT").as_ptr(),
+            to_wide(&encoded).as_ptr(),
+            null(),
+            null(),
+            null(),
+            WINHTTP_FLAG_SECURE | WINHTTP_FLAG_ESCAPE_DISABLE,
+        ))?;
+        let disable_features = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES;
+        check(WinHttpSetOption(
+            request.0,
+            WINHTTP_OPTION_DISABLE_FEATURE,
+            (&disable_features as *const u32).cast(),
+            4,
+        ))?;
+        let autologon = WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH;
+        check(WinHttpSetOption(
+            request.0,
+            WINHTTP_OPTION_AUTOLOGON_POLICY,
+            (&autologon as *const u32).cast(),
+            4,
+        ))?;
+        if let Some((username, password)) = client.account {
+            check(WinHttpSetCredentials(
+                request.0,
+                WINHTTP_AUTH_TARGET_SERVER,
+                WINHTTP_AUTH_SCHEME_BASIC,
+                to_wide(username).as_ptr(),
+                to_wide(password).as_ptr(),
+                null_mut(),
+            ))?;
+        }
         let len = body.len() as u32;
         check(WinHttpSendRequest(
             request.0,
@@ -567,28 +646,67 @@ pub fn put_file(
     }
 }
 
-pub fn get_file(
+pub fn put_config_backup(
     url: &str,
     username: &str,
     password: &str,
-    file_name: &str,
-    max_bytes: usize,
-) -> Result<Vec<u8>, String> {
+    body: &[u8],
+) -> Result<String, String> {
+    if body.len() > MAX_CONFIG_BYTES {
+        return Err("配置文件超过 2 MiB 大小限制。".into());
+    }
     let folder = folder(url)?;
-    let path = encode_path(&format!("{}{}", folder.path, file_name));
     let client = Client::connect(
         folder.host,
         folder.port,
         Some((username, password)),
         Instant::now() + Duration::from_secs(30),
     )?;
-    match client.request("GET", &path, max_bytes) {
-        Ok(bytes) => Ok(bytes),
-        Err(err) if err.contains("HTTP 404") => {
-            Err(format!("WebDAV 上未找到 {file_name} 备份文件。"))
+    let primary_dir = resolve_backup_folder_path(&folder.path);
+    let fallback_dir = format!("{}{CONFIG_BACKUP_DIR}/", folder.path);
+    let target_dir = match ensure_dir(&client, &primary_dir) {
+        Ok(()) => primary_dir,
+        Err(err) if err.contains("HTTP 403") && primary_dir != fallback_dir => {
+            ensure_dir(&client, &fallback_dir)?;
+            fallback_dir
         }
-        Err(err) => Err(err),
+        Err(err) => return Err(err),
+    };
+    let remote_path = format!("{target_dir}{CONFIG_BACKUP_FILE}");
+    put_raw(&client, &remote_path, body)?;
+    Ok(format_remote_url(&folder, &remote_path))
+}
+
+pub fn get_config_backup(
+    url: &str,
+    username: &str,
+    password: &str,
+    max_bytes: usize,
+) -> Result<(Vec<u8>, String), String> {
+    let folder = folder(url)?;
+    let client = Client::connect(
+        folder.host,
+        folder.port,
+        Some((username, password)),
+        Instant::now() + Duration::from_secs(30),
+    )?;
+    let primary_dir = resolve_backup_folder_path(&folder.path);
+    let fallback_dir = format!("{}{CONFIG_BACKUP_DIR}/", folder.path);
+    let mut candidates = vec![format!("{primary_dir}{CONFIG_BACKUP_FILE}")];
+    if fallback_dir != primary_dir {
+        candidates.push(format!("{fallback_dir}{CONFIG_BACKUP_FILE}"));
     }
+    for remote_path in candidates {
+        let encoded = encode_path(&remote_path);
+        match client.request("GET", &encoded, max_bytes) {
+            Ok(bytes) => return Ok((bytes, format_remote_url(&folder, &remote_path))),
+            Err(err) if err.contains("HTTP 404") => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Err(format!(
+        "WebDAV 上未找到 {CONFIG_BACKUP_DIR}/{CONFIG_BACKUP_FILE} 备份文件。"
+    ))
 }
 
 #[derive(Default)]

@@ -2107,7 +2107,7 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
         }
         let backup_hint = mk_static(
             dlg,
-            "本地导出自动带日期时间；WebDAV 复用「脚本同步」账号，远端保存为 TopPeek-config.ini",
+            "本地导出自动带日期时间；WebDAV 复用「脚本同步」账号，保存至 TopPeek_Backup/TopPeek-config.ini",
             field_x,
             backup_dav_y + btn_h + scale(5, dpi),
             field_w,
@@ -3701,8 +3701,8 @@ unsafe fn handle_dav_restore_config(hwnd: HWND, state_ptr: *mut SettingsState) {
     EnableWindow(hwnd, 0);
     let res = dav_sync::download_config_backup();
     EnableWindow(hwnd, 1);
-    let text = match res {
-        Ok(t) => t,
+    let (text, remote_url) = match res {
+        Ok(pair) => pair,
         Err(err) => {
             MessageBoxW(
                 hwnd,
@@ -3714,13 +3714,11 @@ unsafe fn handle_dav_restore_config(hwnd: HWND, state_ptr: *mut SettingsState) {
             return;
         }
     };
-    apply_config_import(
-        hwnd,
-        state_ptr,
-        &text,
-        "已从 WebDAV 获取 TopPeek-config.ini，确定覆盖当前配置吗？\n\n原配置将自动备份为 config.ini.bak，恢复后将关闭设置窗口并立即重载生效。",
-        "WebDAV 恢复",
+    let confirm = format!(
+        "已从 WebDAV 获取配置：\n{}\n\n确定覆盖当前配置吗？原配置将自动备份为 config.ini.bak，恢复后将关闭设置窗口并立即重载生效。",
+        remote_url
     );
+    apply_config_import(hwnd, state_ptr, &text, &confirm, "WebDAV 恢复");
 }
 
 unsafe fn open_script_directory(hwnd: HWND, dir: &Path) -> Result<(), String> {
