@@ -2107,7 +2107,7 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
         }
         let backup_hint = mk_static(
             dlg,
-            "本地导出自动带日期时间；WebDAV 复用「脚本同步」账号，保存至 TopPeek_Backup/TopPeek-config.ini",
+            "本地导出与 WebDAV 备份均自动带日期时间；恢复时自动选择最新备份",
             field_x,
             backup_dav_y + btn_h + scale(5, dpi),
             field_w,
@@ -3469,7 +3469,7 @@ unsafe fn handle_edit_hotzone(hwnd: HWND, state_ptr: *mut SettingsState) {
     force_foreground_window(hwnd);
 }
 
-fn local_timestamp_compact() -> String {
+pub(crate) fn local_timestamp_compact() -> String {
     #[repr(C)]
     #[derive(Default)]
     struct LocalSystemTime {

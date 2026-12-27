@@ -646,10 +646,82 @@ fn put_raw(client: &Client<'_>, path: &str, body: &[u8]) -> Result<(), String> {
     }
 }
 
+fn is_timestamped_config_backup(name: &str) -> bool {
+    let Some(stamp) = name
+        .strip_prefix("TopPeek-config-")
+        .and_then(|s| s.strip_suffix(".ini"))
+    else {
+        return false;
+    };
+    let pattern = b"00000000-000000";
+    stamp.len() == pattern.len()
+        && stamp.bytes().zip(pattern).all(|(b, &p)| {
+            if p == b'0' {
+                b.is_ascii_digit()
+            } else {
+                b == p
+            }
+        })
+}
+
+fn find_latest_config_backup_in_xml(dir_folder: &Folder<'_>, xml: &str) -> Option<String> {
+    let options = ParsingOptions {
+        allow_dtd: false,
+        nodes_limit: 60_000,
+    };
+    let doc = Document::parse_with_options(xml, options).ok()?;
+    let root = doc.root_element();
+    if !root.has_tag_name((DAV, "multistatus")) {
+        return None;
+    }
+    let mut latest_ts: Option<String> = None;
+    let mut has_legacy = false;
+    for response in root
+        .children()
+        .filter(|n| n.has_tag_name((DAV, "response")))
+    {
+        let Some(href) = response
+            .children()
+            .find(|n| n.has_tag_name((DAV, "href")))
+            .and_then(|n| n.text())
+        else {
+            continue;
+        };
+        let Some(name) = relative_path(dir_folder, href.trim()) else {
+            continue;
+        };
+        let code = status(response).or_else(|| {
+            response
+                .children()
+                .filter(|n| n.has_tag_name((DAV, "propstat")))
+                .filter_map(status)
+                .min_by_key(|code| !(200..300).contains(code))
+        });
+        if !code.is_some_and(|c| (200..300).contains(&c)) {
+            continue;
+        }
+        if response
+            .descendants()
+            .any(|n| n.has_tag_name((DAV, "collection")))
+        {
+            continue;
+        }
+        if is_timestamped_config_backup(&name) {
+            if latest_ts.as_ref().is_none_or(|old| name > *old) {
+                latest_ts = Some(name);
+            }
+        } else if name.eq_ignore_ascii_case(CONFIG_BACKUP_FILE) {
+            has_legacy = true;
+        }
+    }
+    latest_ts.or_else(|| has_legacy.then(|| CONFIG_BACKUP_FILE.to_string()))
+}
+
 pub fn put_config_backup(
     url: &str,
     username: &str,
     password: &str,
+    file_name: &str,
     body: &[u8],
 ) -> Result<String, String> {
     if body.len() > MAX_CONFIG_BYTES {
@@ -672,7 +744,7 @@ pub fn put_config_backup(
         }
         Err(err) => return Err(err),
     };
-    let remote_path = format!("{target_dir}{CONFIG_BACKUP_FILE}");
+    let remote_path = format!("{target_dir}{file_name}");
     put_raw(&client, &remote_path, body)?;
     Ok(format_remote_url(&folder, &remote_path))
 }
@@ -692,11 +764,29 @@ pub fn get_config_backup(
     )?;
     let primary_dir = resolve_backup_folder_path(&folder.path);
     let fallback_dir = format!("{}{CONFIG_BACKUP_DIR}/", folder.path);
-    let mut candidates = vec![format!("{primary_dir}{CONFIG_BACKUP_FILE}")];
+    let mut dir_candidates = vec![primary_dir.clone()];
     if fallback_dir != primary_dir {
-        candidates.push(format!("{fallback_dir}{CONFIG_BACKUP_FILE}"));
+        dir_candidates.push(fallback_dir);
     }
-    for remote_path in candidates {
+    for dir_path in dir_candidates {
+        let encoded_dir = encode_path(&dir_path);
+        let xml_bytes = match client.request("PROPFIND", &encoded_dir, 2 * MIB) {
+            Ok(bytes) => bytes,
+            Err(err) if err.contains("HTTP 404") => continue,
+            Err(err) => return Err(err),
+        };
+        let Ok(xml) = String::from_utf8(xml_bytes) else {
+            continue;
+        };
+        let dir_folder = Folder {
+            host: folder.host,
+            port: folder.port,
+            path: dir_path.clone(),
+        };
+        let Some(latest_name) = find_latest_config_backup_in_xml(&dir_folder, &xml) else {
+            continue;
+        };
+        let remote_path = format!("{dir_path}{latest_name}");
         let encoded = encode_path(&remote_path);
         match client.request("GET", &encoded, max_bytes) {
             Ok(bytes) => return Ok((bytes, format_remote_url(&folder, &remote_path))),
@@ -705,7 +795,7 @@ pub fn get_config_backup(
         }
     }
     Err(format!(
-        "WebDAV 上未找到 {CONFIG_BACKUP_DIR}/{CONFIG_BACKUP_FILE} 备份文件。"
+        "WebDAV 上未找到 {CONFIG_BACKUP_DIR}/ 下的配置备份文件。"
     ))
 }
 

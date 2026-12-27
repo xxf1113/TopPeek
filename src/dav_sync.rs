@@ -33,7 +33,12 @@ pub fn backup_config(cfg_path: &Path) -> Result<String, String> {
         return Err("请先在「脚本同步」页配置并保存 WebDAV 地址、用户名和应用密码。".into());
     }
     let bytes = fs::read(cfg_path).map_err(|e| format!("读取本地配置文件失败：{e}"))?;
-    let remote_url = dav_client::put_config_backup(&cfg.url, &cfg.username, &password, &bytes)?;
+    let file_name = format!(
+        "TopPeek-config-{}.ini",
+        crate::settings_dialog::local_timestamp_compact()
+    );
+    let remote_url =
+        dav_client::put_config_backup(&cfg.url, &cfg.username, &password, &file_name, &bytes)?;
     Ok(format!(
         "已备份配置到 WebDAV：\n{}\n（{} 字节）",
         remote_url,
