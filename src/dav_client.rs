@@ -14,6 +14,8 @@ const MIB: usize = 1024 * 1024;
 const MAX_FILES: usize = 128;
 const MAX_SCRIPT: usize = 4 * MIB;
 const MAX_TOTAL: usize = 32 * MIB;
+pub const CONFIG_BACKUP_FILE: &str = "TopPeek-config.ini";
+const MAX_CONFIG_BYTES: usize = 2 * MIB;
 const TOO_LARGE: &str = "数据过大：目录限 2 MiB，ZIP 和脚本总量各限 32 MiB，单脚本限 4 MiB。";
 const DAV: &str = "DAV:";
 const BAD_URL: &str = "请填写完整的 HTTPS WebDAV 目录地址，不含账号、密码、查询参数或片段。";
@@ -478,6 +480,115 @@ pub fn fetch_library(url: &str, limit: usize) -> Result<String, String> {
     let client = Client::connect(host, port, None, Instant::now() + Duration::from_secs(20))?;
     let bytes = client.request("GET", &encode_path(&path), limit)?;
     String::from_utf8(bytes).map_err(|_| "依赖文件不是 UTF-8。".into())
+}
+
+pub fn put_file(
+    url: &str,
+    username: &str,
+    password: &str,
+    file_name: &str,
+    body: &[u8],
+) -> Result<(), String> {
+    if body.len() > MAX_CONFIG_BYTES {
+        return Err("配置文件超过 2 MiB 大小限制。".into());
+    }
+    let folder = folder(url)?;
+    let path = encode_path(&format!("{}{}", folder.path, file_name));
+    let client = Client::connect(
+        folder.host,
+        folder.port,
+        Some((username, password)),
+        Instant::now() + Duration::from_secs(30),
+    )?;
+    let headers = "Content-Type: text/plain; charset=utf-8\r\n";
+    unsafe {
+        let request = Handle::new(WinHttpOpenRequest(
+            client.connection.0,
+            to_wide("PUT").as_ptr(),
+            to_wide(&path).as_ptr(),
+            null(),
+            null(),
+            null(),
+            WINHTTP_FLAG_SECURE | WINHTTP_FLAG_ESCAPE_DISABLE,
+        ))?;
+        let disable_features = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES;
+        check(WinHttpSetOption(
+            request.0,
+            WINHTTP_OPTION_DISABLE_FEATURE,
+            (&disable_features as *const u32).cast(),
+            4,
+        ))?;
+        let autologon = WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH;
+        check(WinHttpSetOption(
+            request.0,
+            WINHTTP_OPTION_AUTOLOGON_POLICY,
+            (&autologon as *const u32).cast(),
+            4,
+        ))?;
+        check(WinHttpSetCredentials(
+            request.0,
+            WINHTTP_AUTH_TARGET_SERVER,
+            WINHTTP_AUTH_SCHEME_BASIC,
+            to_wide(username).as_ptr(),
+            to_wide(password).as_ptr(),
+            null_mut(),
+        ))?;
+        let len = body.len() as u32;
+        check(WinHttpSendRequest(
+            request.0,
+            to_wide(headers).as_ptr(),
+            headers.len() as u32,
+            if len == 0 {
+                null()
+            } else {
+                body.as_ptr().cast()
+            },
+            len,
+            len,
+            0,
+        ))?;
+        check(WinHttpReceiveResponse(request.0, null_mut()))?;
+        let mut code = 0u32;
+        check(WinHttpQueryHeaders(
+            request.0,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            null(),
+            (&mut code as *mut u32).cast(),
+            &mut 4,
+            null_mut(),
+        ))?;
+        if (200..300).contains(&code) {
+            return Ok(());
+        }
+        Err(match code {
+            401 | 403 => format!("WebDAV 认证失败或无写入权限（HTTP {code}）。"),
+            _ => http_error(code),
+        })
+    }
+}
+
+pub fn get_file(
+    url: &str,
+    username: &str,
+    password: &str,
+    file_name: &str,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    let folder = folder(url)?;
+    let path = encode_path(&format!("{}{}", folder.path, file_name));
+    let client = Client::connect(
+        folder.host,
+        folder.port,
+        Some((username, password)),
+        Instant::now() + Duration::from_secs(30),
+    )?;
+    match client.request("GET", &path, max_bytes) {
+        Ok(bytes) => Ok(bytes),
+        Err(err) if err.contains("HTTP 404") => {
+            Err(format!("WebDAV 上未找到 {file_name} 备份文件。"))
+        }
+        Err(err) => Err(err),
+    }
 }
 
 #[derive(Default)]

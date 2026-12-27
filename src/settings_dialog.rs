@@ -193,6 +193,8 @@ const ID_SITE_DOWN: i32 = 345;
 const ID_SITE_TOP: i32 = 346;
 const ID_EXPORT_CONFIG: i32 = 347;
 const ID_IMPORT_CONFIG: i32 = 348;
+const ID_DAV_BACKUP_CONFIG: i32 = 349;
+const ID_DAV_RESTORE_CONFIG: i32 = 350;
 
 const BOX_CLASS: &str = "TopHoverPanelHotkeyBox";
 const NAV_CLASS: &str = "TopHoverPanelNavItem";
@@ -2090,13 +2092,26 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
             register_control(st, btn, p4, false, false);
             register_button(st, btn, ButtonKind::Secondary);
         }
+        let backup_dav_y = backup_y + btn_h + scale(8, dpi);
+        for (id, text, x) in [
+            (ID_DAV_BACKUP_CONFIG, "WebDAV 备份", field_x),
+            (
+                ID_DAV_RESTORE_CONFIG,
+                "WebDAV 恢复",
+                field_x + backup_btn_w + scale(8, dpi),
+            ),
+        ] {
+            let btn = mk_button(dlg, text, (x, backup_dav_y, backup_btn_w, btn_h), id);
+            register_control(st, btn, p4, false, false);
+            register_button(st, btn, ButtonKind::Secondary);
+        }
         let backup_hint = mk_static(
             dlg,
-            "导出当前 config.ini，或从备份恢复（原文件将自动备份为 .bak）",
+            "本地导出自动带日期时间；WebDAV 复用「脚本同步」账号，远端保存为 TopPeek-config.ini",
             field_x,
-            backup_y + btn_h + scale(5, dpi),
+            backup_dav_y + btn_h + scale(5, dpi),
             field_w,
-            label_h,
+            scale(34, dpi),
         );
         register_control(st, backup_hint, p4, true, true);
 
@@ -2453,9 +2468,9 @@ pub fn show_settings_dialog(
         });
         let state_ptr = Box::into_raw(state);
 
-        // 先建隐藏窗口，再按客户区精确 700×544 DIP 调整外框并居中锚定。
+        // 先建隐藏窗口，再按客户区精确 700×580 DIP 调整外框并居中锚定。
         let want_cw = scale(700, dpi);
-        let want_ch = scale(544, dpi);
+        let want_ch = scale(580, dpi);
         let dlg = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_DLGMODALFRAME,
             class_name.as_ptr(),
@@ -3454,9 +3469,86 @@ unsafe fn handle_edit_hotzone(hwnd: HWND, state_ptr: *mut SettingsState) {
     force_foreground_window(hwnd);
 }
 
+fn local_timestamp_compact() -> String {
+    #[repr(C)]
+    #[derive(Default)]
+    struct LocalSystemTime {
+        year: u16,
+        month: u16,
+        day_of_week: u16,
+        day: u16,
+        hour: u16,
+        minute: u16,
+        second: u16,
+        milliseconds: u16,
+    }
+    extern "system" {
+        fn GetLocalTime(st: *mut LocalSystemTime);
+    }
+    let mut st = LocalSystemTime::default();
+    unsafe { GetLocalTime(&mut st) };
+    format!(
+        "{:04}{:02}{:02}-{:02}{:02}{:02}",
+        st.year, st.month, st.day, st.hour, st.minute, st.second
+    )
+}
+
+unsafe fn apply_config_import(
+    hwnd: HWND,
+    state_ptr: *mut SettingsState,
+    text: &str,
+    confirm_msg: &str,
+    title: &str,
+) {
+    let title_w = to_wide(title);
+    if let Err(err) = crate::config::validate_config_ini(text) {
+        MessageBoxW(
+            hwnd,
+            to_wide(&format!("备份文件校验失败：{err}")).as_ptr(),
+            title_w.as_ptr(),
+            MB_ICONERROR,
+        );
+        force_foreground_window(hwnd);
+        return;
+    }
+    let confirm = MessageBoxW(
+        hwnd,
+        to_wide(confirm_msg).as_ptr(),
+        title_w.as_ptr(),
+        MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+    );
+    if confirm != IDYES {
+        force_foreground_window(hwnd);
+        return;
+    }
+    let cfg_path = (*state_ptr).cfg_path.clone();
+    if cfg_path.exists() {
+        let _ = std::fs::copy(&cfg_path, cfg_path.with_extension("ini.bak"));
+    }
+    if let Some(parent) = cfg_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Err(e) = std::fs::write(&cfg_path, text.as_bytes()) {
+        MessageBoxW(
+            hwnd,
+            to_wide(&format!("写入配置文件失败：{e}")).as_ptr(),
+            title_w.as_ptr(),
+            MB_ICONERROR,
+        );
+        force_foreground_window(hwnd);
+        return;
+    }
+    let state = &mut *state_ptr;
+    state.imported_config = true;
+    state.done = true;
+}
+
 unsafe fn handle_export_config(hwnd: HWND, cfg_path: &Path) {
     let mut path = vec![0u16; 32768];
-    let default_name = to_wide("TopPeek-config-backup.ini");
+    let default_name = to_wide(&format!(
+        "TopPeek-config-backup-{}.ini",
+        local_timestamp_compact()
+    ));
     path[..default_name.len()].copy_from_slice(&default_name);
     let filter = to_wide("配置文件 (*.ini)\0*.ini\0所有文件 (*.*)\0*.*\0");
     let title = to_wide("导出配置备份");
@@ -3512,7 +3604,6 @@ unsafe fn handle_export_config(hwnd: HWND, cfg_path: &Path) {
 }
 
 unsafe fn handle_import_config(hwnd: HWND, state_ptr: *mut SettingsState) {
-    let cfg_path = (*state_ptr).cfg_path.clone();
     let mut path = vec![0u16; 32768];
     let filter = to_wide("配置文件 (*.ini)\0*.ini\0所有文件 (*.*)\0*.*\0");
     let title = to_wide("导入配置备份");
@@ -3580,45 +3671,56 @@ unsafe fn handle_import_config(hwnd: HWND, state_ptr: *mut SettingsState) {
             return;
         }
     };
-    if let Err(err) = crate::config::validate_config_ini(&text) {
-        MessageBoxW(
-            hwnd,
-            to_wide(&format!("备份文件校验失败：{err}")).as_ptr(),
-            title.as_ptr(),
-            MB_ICONERROR,
-        );
-        force_foreground_window(hwnd);
-        return;
-    }
-    let confirm = MessageBoxW(
+    apply_config_import(
         hwnd,
-        to_wide("确定用所选备份覆盖当前配置吗？\n\n原配置将自动备份为 config.ini.bak，导入后将关闭设置窗口并立即重载生效。").as_ptr(),
-        title.as_ptr(),
-        MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+        state_ptr,
+        &text,
+        "确定用所选备份覆盖当前配置吗？\n\n原配置将自动备份为 config.ini.bak，导入后将关闭设置窗口并立即重载生效。",
+        "导入配置备份",
     );
-    if confirm != IDYES {
-        force_foreground_window(hwnd);
-        return;
-    }
-    if cfg_path.exists() {
-        let _ = std::fs::copy(&cfg_path, cfg_path.with_extension("ini.bak"));
-    }
-    if let Some(parent) = cfg_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    if let Err(e) = std::fs::write(&cfg_path, text.as_bytes()) {
-        MessageBoxW(
-            hwnd,
-            to_wide(&format!("写入配置文件失败：{e}")).as_ptr(),
-            title.as_ptr(),
-            MB_ICONERROR,
-        );
-        force_foreground_window(hwnd);
-        return;
-    }
-    let state = &mut *state_ptr;
-    state.imported_config = true;
-    state.done = true;
+}
+
+unsafe fn handle_dav_backup_config(hwnd: HWND, cfg_path: &Path) {
+    EnableWindow(hwnd, 0);
+    let res = dav_sync::backup_config(cfg_path);
+    EnableWindow(hwnd, 1);
+    let (msg, icon) = match res {
+        Ok(ok) => (ok, MB_ICONINFORMATION),
+        Err(err) => (err, MB_ICONERROR),
+    };
+    MessageBoxW(
+        hwnd,
+        to_wide(&msg).as_ptr(),
+        to_wide("WebDAV 备份").as_ptr(),
+        icon,
+    );
+    force_foreground_window(hwnd);
+}
+
+unsafe fn handle_dav_restore_config(hwnd: HWND, state_ptr: *mut SettingsState) {
+    EnableWindow(hwnd, 0);
+    let res = dav_sync::download_config_backup();
+    EnableWindow(hwnd, 1);
+    let text = match res {
+        Ok(t) => t,
+        Err(err) => {
+            MessageBoxW(
+                hwnd,
+                to_wide(&err).as_ptr(),
+                to_wide("WebDAV 恢复").as_ptr(),
+                MB_ICONERROR,
+            );
+            force_foreground_window(hwnd);
+            return;
+        }
+    };
+    apply_config_import(
+        hwnd,
+        state_ptr,
+        &text,
+        "已从 WebDAV 获取 TopPeek-config.ini，确定覆盖当前配置吗？\n\n原配置将自动备份为 config.ini.bak，恢复后将关闭设置窗口并立即重载生效。",
+        "WebDAV 恢复",
+    );
 }
 
 unsafe fn open_script_directory(hwnd: HWND, dir: &Path) -> Result<(), String> {
@@ -5230,6 +5332,15 @@ unsafe extern "system" fn settings_dialog_proc(
         }
         if id == ID_IMPORT_CONFIG {
             handle_import_config(hwnd, state_ptr);
+            return 0;
+        }
+        if id == ID_DAV_BACKUP_CONFIG {
+            let cfg_path = (*state_ptr).cfg_path.clone();
+            handle_dav_backup_config(hwnd, &cfg_path);
+            return 0;
+        }
+        if id == ID_DAV_RESTORE_CONFIG {
+            handle_dav_restore_config(hwnd, state_ptr);
             return 0;
         }
         if matches!(id, ID_INSTALL_SCRIPT | ID_OPEN_SCRIPTS) {

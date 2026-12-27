@@ -27,6 +27,37 @@ pub fn script_dir() -> PathBuf {
     config_path().with_file_name("scripts").join("webdav")
 }
 
+pub fn backup_config(cfg_path: &Path) -> Result<String, String> {
+    let (cfg, password) = read_account()?;
+    if cfg.url.trim().is_empty() || password.is_empty() {
+        return Err("请先在「脚本同步」页配置并保存 WebDAV 地址、用户名和应用密码。".into());
+    }
+    let bytes = fs::read(cfg_path).map_err(|e| format!("读取本地配置文件失败：{e}"))?;
+    dav_client::put_file(
+        &cfg.url,
+        &cfg.username,
+        &password,
+        dav_client::CONFIG_BACKUP_FILE,
+        &bytes,
+    )?;
+    Ok(format!("已备份配置到 WebDAV（{}）。", dav_client::CONFIG_BACKUP_FILE))
+}
+
+pub fn download_config_backup() -> Result<String, String> {
+    let (cfg, password) = read_account()?;
+    if cfg.url.trim().is_empty() || password.is_empty() {
+        return Err("请先在「脚本同步」页配置并保存 WebDAV 地址、用户名和应用密码。".into());
+    }
+    let bytes = dav_client::get_file(
+        &cfg.url,
+        &cfg.username,
+        &password,
+        dav_client::CONFIG_BACKUP_FILE,
+        2 * 1024 * 1024,
+    )?;
+    String::from_utf8(bytes).map_err(|_| "WebDAV 备份文件不是有效的 UTF-8 文本。".to_string())
+}
+
 // 每份便携安装独立保存。地址、账号、间隔和密码同存，避免配置文件被改后向别处发送密码。
 fn target() -> Vec<u16> {
     to_wide(&format!("TopPeek:WebDAV:{}", config_path().display()))
