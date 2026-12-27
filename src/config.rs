@@ -505,6 +505,27 @@ pub fn load_or_create_config(path: &Path) -> Config {
     }
 }
 
+pub fn validate_config_ini(content: &str) -> Result<(), String> {
+    let text = content.strip_prefix('\u{feff}').unwrap_or(content);
+    if text.trim().is_empty() {
+        return Err("配置文件为空。".to_string());
+    }
+    let has_section = text.lines().any(|line| {
+        let t = line.trim();
+        t.eq_ignore_ascii_case("[Window]")
+            || t.eq_ignore_ascii_case("[Trigger]")
+            || t.eq_ignore_ascii_case("[Sites]")
+            || t.eq_ignore_ascii_case("[Hotkey]")
+    });
+    if !has_section {
+        return Err("缺少有效的 TopPeek 配置节（如 [Sites] / [Trigger]）。".to_string());
+    }
+    if parse_ini(text).sites.is_empty() {
+        return Err("配置中未包含任何有效站点。".to_string());
+    }
+    Ok(())
+}
+
 pub fn parse_ini(content: &str) -> Config {
     let mut cfg = Config::default();
     let mut section = String::new();

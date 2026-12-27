@@ -37,8 +37,8 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::UI::Controls::Dialogs::{
-    CommDlgExtendedError, GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR,
-    OFN_PATHMUSTEXIST, OPENFILENAMEW,
+    CommDlgExtendedError, GetOpenFileNameW, GetSaveFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST,
+    OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
 use windows_sys::Win32::UI::Controls::{
     BST_CHECKED, DRAWITEMSTRUCT, EM_SETMARGINS, EM_SETPASSWORDCHAR, ODS_DISABLED, ODS_FOCUS,
@@ -81,6 +81,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 /// 设置窗口返回的完整配置草稿（保存时由 main.rs 写回 config.ini 并热生效）。
+pub enum SettingsDialogOutcome {
+    Saved(SettingsDialogResult),
+    Imported,
+}
+
 pub struct SettingsDialogResult {
     pub theme: Theme,
     pub width: Dimension,
@@ -186,6 +191,8 @@ const ID_SITE_DELETE: i32 = 343;
 const ID_SITE_UP: i32 = 344;
 const ID_SITE_DOWN: i32 = 345;
 const ID_SITE_TOP: i32 = 346;
+const ID_EXPORT_CONFIG: i32 = 347;
+const ID_IMPORT_CONFIG: i32 = 348;
 
 const BOX_CLASS: &str = "TopHoverPanelHotkeyBox";
 const NAV_CLASS: &str = "TopHoverPanelNavItem";
@@ -369,6 +376,7 @@ struct SettingsState {
     orig_height_pct: i32,
     recording_target: Option<HotkeyTarget>,
     validate: Box<dyn FnMut(&HotkeySpec) -> bool>,
+    imported_config: bool,
     done: bool,
     result: Option<SettingsDialogResult>,
 }
@@ -2059,6 +2067,39 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
         );
         register_control(st, script_hint, p4, true, true);
 
+        let backup_y = script_y + btn_h + scale(30, dpi);
+        let backup_label = mk_static(
+            dlg,
+            "配置备份",
+            content_x,
+            backup_y + scale(3, dpi),
+            label_w,
+            label_h,
+        );
+        register_control(st, backup_label, p4, false, false);
+        let backup_btn_w = scale(120, dpi);
+        for (id, text, x) in [
+            (ID_EXPORT_CONFIG, "导出配置…", field_x),
+            (
+                ID_IMPORT_CONFIG,
+                "导入配置…",
+                field_x + backup_btn_w + scale(8, dpi),
+            ),
+        ] {
+            let btn = mk_button(dlg, text, (x, backup_y, backup_btn_w, btn_h), id);
+            register_control(st, btn, p4, false, false);
+            register_button(st, btn, ButtonKind::Secondary);
+        }
+        let backup_hint = mk_static(
+            dlg,
+            "导出当前 config.ini，或从备份恢复（原文件将自动备份为 .bak）",
+            field_x,
+            backup_y + btn_h + scale(5, dpi),
+            field_w,
+            label_h,
+        );
+        register_control(st, backup_hint, p4, true, true);
+
         for (i, text) in ["预加载站点上限", "宿主引擎"].iter().enumerate() {
             let lbl = mk_static(
                 dlg,
@@ -2198,7 +2239,7 @@ pub fn show_settings_dialog(
     anchor_x: i32,
     anchor_y: i32,
     validate: Box<dyn FnMut(&HotkeySpec) -> bool>,
-) -> Option<SettingsDialogResult> {
+) -> Option<SettingsDialogOutcome> {
     unsafe {
         let dpi = mon.dpi;
         let dark_mode = if cfg.theme == Theme::Dark { 1i32 } else { 0i32 };
@@ -2406,6 +2447,7 @@ pub fn show_settings_dialog(
             orig_height_pct,
             recording_target: None,
             validate,
+            imported_config: false,
             done: false,
             result: None,
         });
@@ -2703,6 +2745,7 @@ pub fn show_settings_dialog(
             }
         }
 
+        let imported = (*state_ptr).imported_config;
         let result = (*state_ptr).result.take();
         DestroyWindow(dlg);
         DeleteObject(font);
@@ -2713,7 +2756,11 @@ pub fn show_settings_dialog(
         DeleteObject(card_brush);
         DeleteObject(input_brush);
         drop(Box::from_raw(state_ptr));
-        result
+        if imported {
+            Some(SettingsDialogOutcome::Imported)
+        } else {
+            result.map(SettingsDialogOutcome::Saved)
+        }
     }
 }
 
@@ -3405,6 +3452,173 @@ unsafe fn handle_edit_hotzone(hwnd: HWND, state_ptr: *mut SettingsState) {
         InvalidateRect(state.hotzone_summary, null_mut(), 1);
     }
     force_foreground_window(hwnd);
+}
+
+unsafe fn handle_export_config(hwnd: HWND, cfg_path: &Path) {
+    let mut path = vec![0u16; 32768];
+    let default_name = to_wide("TopPeek-config-backup.ini");
+    path[..default_name.len()].copy_from_slice(&default_name);
+    let filter = to_wide("配置文件 (*.ini)\0*.ini\0所有文件 (*.*)\0*.*\0");
+    let title = to_wide("导出配置备份");
+    let def_ext = to_wide("ini");
+    let mut picker = OPENFILENAMEW {
+        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: hwnd,
+        lpstrFilter: filter.as_ptr(),
+        lpstrTitle: title.as_ptr(),
+        lpstrFile: path.as_mut_ptr(),
+        nMaxFile: path.len() as u32,
+        lpstrDefExt: def_ext.as_ptr(),
+        Flags: OFN_EXPLORER | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+        ..std::mem::zeroed()
+    };
+    EnableWindow(hwnd, 0);
+    let picked = GetSaveFileNameW(&mut picker) != 0;
+    EnableWindow(hwnd, 1);
+    if !picked {
+        let code = CommDlgExtendedError();
+        if code != 0 {
+            MessageBoxW(
+                hwnd,
+                to_wide(&format!("无法打开保存窗口（错误码 {code:#x}）。")).as_ptr(),
+                title.as_ptr(),
+                MB_ICONERROR,
+            );
+        }
+        force_foreground_window(hwnd);
+        return;
+    }
+    let len = path.iter().position(|&ch| ch == 0).unwrap_or(path.len());
+    let dest = PathBuf::from(OsString::from_wide(&path[..len]));
+    match std::fs::copy(cfg_path, &dest) {
+        Ok(_) => {
+            MessageBoxW(
+                hwnd,
+                to_wide(&format!("已导出配置备份到：\n{}", dest.display())).as_ptr(),
+                title.as_ptr(),
+                MB_ICONINFORMATION,
+            );
+        }
+        Err(e) => {
+            MessageBoxW(
+                hwnd,
+                to_wide(&format!("导出配置失败：{e}")).as_ptr(),
+                title.as_ptr(),
+                MB_ICONERROR,
+            );
+        }
+    }
+    force_foreground_window(hwnd);
+}
+
+unsafe fn handle_import_config(hwnd: HWND, state_ptr: *mut SettingsState) {
+    let cfg_path = (*state_ptr).cfg_path.clone();
+    let mut path = vec![0u16; 32768];
+    let filter = to_wide("配置文件 (*.ini)\0*.ini\0所有文件 (*.*)\0*.*\0");
+    let title = to_wide("导入配置备份");
+    let mut picker = OPENFILENAMEW {
+        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: hwnd,
+        lpstrFilter: filter.as_ptr(),
+        lpstrTitle: title.as_ptr(),
+        lpstrFile: path.as_mut_ptr(),
+        nMaxFile: path.len() as u32,
+        Flags: OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+        ..std::mem::zeroed()
+    };
+    EnableWindow(hwnd, 0);
+    let picked = GetOpenFileNameW(&mut picker) != 0;
+    EnableWindow(hwnd, 1);
+    if !picked {
+        let code = CommDlgExtendedError();
+        if code != 0 {
+            MessageBoxW(
+                hwnd,
+                to_wide(&format!("无法打开文件选择窗口（错误码 {code:#x}）。")).as_ptr(),
+                title.as_ptr(),
+                MB_ICONERROR,
+            );
+        }
+        force_foreground_window(hwnd);
+        return;
+    }
+    let len = path.iter().position(|&ch| ch == 0).unwrap_or(path.len());
+    let src = PathBuf::from(OsString::from_wide(&path[..len]));
+    let meta = match std::fs::metadata(&src) {
+        Ok(m) => m,
+        Err(e) => {
+            MessageBoxW(
+                hwnd,
+                to_wide(&format!("无法读取备份文件信息：{e}")).as_ptr(),
+                title.as_ptr(),
+                MB_ICONERROR,
+            );
+            force_foreground_window(hwnd);
+            return;
+        }
+    };
+    if meta.len() > 2 * 1024 * 1024 {
+        MessageBoxW(
+            hwnd,
+            to_wide("配置文件超过 2 MB 大小限制，已取消导入。").as_ptr(),
+            title.as_ptr(),
+            MB_ICONERROR,
+        );
+        force_foreground_window(hwnd);
+        return;
+    }
+    let text = match std::fs::read_to_string(&src) {
+        Ok(t) => t,
+        Err(e) => {
+            MessageBoxW(
+                hwnd,
+                to_wide(&format!("配置文件必须为 UTF-8 编码：{e}")).as_ptr(),
+                title.as_ptr(),
+                MB_ICONERROR,
+            );
+            force_foreground_window(hwnd);
+            return;
+        }
+    };
+    if let Err(err) = crate::config::validate_config_ini(&text) {
+        MessageBoxW(
+            hwnd,
+            to_wide(&format!("备份文件校验失败：{err}")).as_ptr(),
+            title.as_ptr(),
+            MB_ICONERROR,
+        );
+        force_foreground_window(hwnd);
+        return;
+    }
+    let confirm = MessageBoxW(
+        hwnd,
+        to_wide("确定用所选备份覆盖当前配置吗？\n\n原配置将自动备份为 config.ini.bak，导入后将关闭设置窗口并立即重载生效。").as_ptr(),
+        title.as_ptr(),
+        MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+    );
+    if confirm != IDYES {
+        force_foreground_window(hwnd);
+        return;
+    }
+    if cfg_path.exists() {
+        let _ = std::fs::copy(&cfg_path, cfg_path.with_extension("ini.bak"));
+    }
+    if let Some(parent) = cfg_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Err(e) = std::fs::write(&cfg_path, text.as_bytes()) {
+        MessageBoxW(
+            hwnd,
+            to_wide(&format!("写入配置文件失败：{e}")).as_ptr(),
+            title.as_ptr(),
+            MB_ICONERROR,
+        );
+        force_foreground_window(hwnd);
+        return;
+    }
+    let state = &mut *state_ptr;
+    state.imported_config = true;
+    state.done = true;
 }
 
 unsafe fn open_script_directory(hwnd: HWND, dir: &Path) -> Result<(), String> {
@@ -5007,6 +5221,15 @@ unsafe extern "system" fn settings_dialog_proc(
                 dav_sync::manage(hwnd);
             }
             refresh_dav_status((*state_ptr).dav_status);
+            return 0;
+        }
+        if id == ID_EXPORT_CONFIG {
+            let cfg_path = (*state_ptr).cfg_path.clone();
+            handle_export_config(hwnd, &cfg_path);
+            return 0;
+        }
+        if id == ID_IMPORT_CONFIG {
+            handle_import_config(hwnd, state_ptr);
             return 0;
         }
         if matches!(id, ID_INSTALL_SCRIPT | ID_OPEN_SCRIPTS) {

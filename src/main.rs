@@ -894,7 +894,17 @@ impl AppState {
             Box::new(validate),
         );
 
-        if let Some(res) = result {
+        match result {
+            Some(settings_dialog::SettingsDialogOutcome::Imported) => {
+                self.reload_config();
+                if let Some(tray) = &self.tray {
+                    tray.show_balloon(
+                        "TopPeek",
+                        "已导入配置备份并重载生效（宿主或数据目录变更需重启后生效）。",
+                    );
+                }
+            }
+            Some(settings_dialog::SettingsDialogOutcome::Saved(res)) => {
             // ---- 写回 config.ini（节名/键名与 config.rs 解析保持一致） ----
             update_ini_key(
                 &self.cfg_path,
@@ -1233,11 +1243,13 @@ impl AppState {
             let restart_needed = res.host_type != old_host_type
                 || res.portable != old_portable
                 || self.cfg.user_data_dir != old_user_data_dir;
-            if restart_needed {
-                if let Some(tray) = &self.tray {
-                    tray.show_balloon("TopPeek", "宿主/数据目录修改将在重启 TopPeek 后生效。");
+                if restart_needed {
+                    if let Some(tray) = &self.tray {
+                        tray.show_balloon("TopPeek", "宿主/数据目录修改将在重启 TopPeek 后生效。");
+                    }
                 }
             }
+            None => {}
         }
 
         // 取消或保存后统一恢复/补回所有全局热键注册（总热键 + 截图热键 + 站点热键）。
