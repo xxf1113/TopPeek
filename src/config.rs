@@ -31,6 +31,7 @@ pub struct SiteEntry {
     pub name: String,
     pub url: String,
     pub hotkey: Option<HotkeySpec>,
+    pub auto_focus: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -237,16 +238,19 @@ impl Default for Config {
                     name: "Muse".to_string(),
                     url: "https://muse.ai".to_string(),
                     hotkey: None,
+                    auto_focus: true,
                 },
                 SiteEntry {
                     name: "ChatGPT".to_string(),
                     url: "https://chatgpt.com".to_string(),
                     hotkey: None,
+                    auto_focus: true,
                 },
                 SiteEntry {
                     name: "Gemini".to_string(),
                     url: "https://gemini.google.com".to_string(),
                     hotkey: None,
+                    auto_focus: true,
                 },
             ],
             hot_zone_px: 2,
@@ -751,6 +755,7 @@ pub fn parse_ini(content: &str) -> Config {
                 name: infer_site_name(&cfg.fallback_url),
                 url: cfg.fallback_url.clone(),
                 hotkey: None,
+                auto_focus: true,
             }];
         } else {
             raw_sites.sort_by_key(|(num, line_idx, _)| (num.unwrap_or(i32::MAX), *line_idx));
@@ -948,10 +953,25 @@ pub fn save_ini_sites(path: &Path, sites: &[SiteEntry]) -> bool {
 
     let append_site_lines = |dst: &mut Vec<String>| {
         for (idx, site) in sites.iter().enumerate() {
-            if let Some(hk) = &site.hotkey {
-                dst.push(format!("{}={}|{}|{}", idx + 1, site.name, site.url, hk.display));
-            } else {
-                dst.push(format!("{}={}|{}", idx + 1, site.name, site.url));
+            match (&site.hotkey, site.auto_focus) {
+                (Some(hk), true) => {
+                    dst.push(format!("{}={}|{}|{}", idx + 1, site.name, site.url, hk.display));
+                }
+                (None, true) => {
+                    dst.push(format!("{}={}|{}", idx + 1, site.name, site.url));
+                }
+                (Some(hk), false) => {
+                    dst.push(format!(
+                        "{}={}|{}|{}|nofocus",
+                        idx + 1,
+                        site.name,
+                        site.url,
+                        hk.display
+                    ));
+                }
+                (None, false) => {
+                    dst.push(format!("{}={}|{}||nofocus", idx + 1, site.name, site.url));
+                }
             }
         }
     };
@@ -1245,10 +1265,28 @@ fn parse_site_entry(val: &str) -> Option<SiteEntry> {
         return None;
     }
     if let Some((name, rest)) = s.split_once('|') {
-        let (url, hotkey) = if let Some((u, hk_str)) = rest.split_once('|') {
-            (u.trim(), parse_hotkey(hk_str.trim()))
+        let (url, hotkey, auto_focus) = if let Some((u, after_url)) = rest.split_once('|') {
+            if let Some((hk_str, flags_str)) = after_url.split_once('|') {
+                let hk_trimmed = hk_str.trim();
+                let hotkey = if hk_trimmed.is_empty() {
+                    None
+                } else {
+                    parse_hotkey(hk_trimmed)
+                };
+                let flag = flags_str.trim().to_ascii_lowercase();
+                let auto_focus = !matches!(flag.as_str(), "nofocus" | "false" | "0" | "focus=0");
+                (u.trim(), hotkey, auto_focus)
+            } else {
+                let hk_trimmed = after_url.trim();
+                let hotkey = if hk_trimmed.is_empty() {
+                    None
+                } else {
+                    parse_hotkey(hk_trimmed)
+                };
+                (u.trim(), hotkey, true)
+            }
         } else {
-            (rest.trim(), None)
+            (rest.trim(), None, true)
         };
         if url.is_empty() {
             return None;
@@ -1263,12 +1301,14 @@ fn parse_site_entry(val: &str) -> Option<SiteEntry> {
             name: display,
             url: url.to_string(),
             hotkey,
+            auto_focus,
         })
     } else {
         Some(SiteEntry {
             name: infer_site_name(s),
             url: s.to_string(),
             hotkey: None,
+            auto_focus: true,
         })
     }
 }
@@ -1731,16 +1771,19 @@ mod tests {
                 name: "ChatGPT".to_string(),
                 url: "https://chatgpt.com".to_string(),
                 hotkey: None,
+                auto_focus: true,
             },
             SiteEntry {
                 name: "Claude".to_string(),
                 url: "https://claude.ai".to_string(),
                 hotkey: None,
+                auto_focus: true,
             },
             SiteEntry {
                 name: "Muse".to_string(),
                 url: "https://muse.ai".to_string(),
                 hotkey: None,
+                auto_focus: true,
             },
         ];
         assert!(save_ini_sites(&dir, &reordered));

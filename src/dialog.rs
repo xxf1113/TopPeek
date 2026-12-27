@@ -18,7 +18,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     PAINTSTRUCT, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::UI::Controls::EM_SETSEL;
+use windows_sys::Win32::UI::Controls::{BST_CHECKED, EM_SETSEL};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyState, SetFocus, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, VK_BACK,
     VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
@@ -27,18 +27,20 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
     GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, IsDialogMessageW, LoadCursorW,
     PostQuitMessage, RegisterClassExW, SendMessageW, SetWindowLongPtrW, SetWindowTextW, ShowWindow,
-    TranslateMessage, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CREATESTRUCTW, DLGC_WANTALLKEYS,
-    ES_AUTOHSCROLL, GWLP_USERDATA, IDCANCEL, IDC_ARROW, IDOK, MSG, SW_SHOW, WM_CHAR, WM_CLOSE,
-    WM_COMMAND, WM_CREATE, WM_CTLCOLORDLG, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_ERASEBKGND,
-    WM_GETDLGCODE, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_PAINT, WM_SETFOCUS,
-    WM_SETFONT, WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSEXW, WS_BORDER, WS_CAPTION,
-    WS_CHILD, WS_EX_DLGMODALFRAME, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    TranslateMessage, BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, BS_PUSHBUTTON,
+    CREATESTRUCTW, DLGC_WANTALLKEYS, ES_AUTOHSCROLL, GWLP_USERDATA, IDCANCEL, IDC_ARROW, IDOK, MSG,
+    SW_SHOW, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_CTLCOLORBTN, WM_CTLCOLORDLG,
+    WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_ERASEBKGND, WM_GETDLGCODE, WM_KEYDOWN, WM_KEYUP,
+    WM_KILLFOCUS, WM_LBUTTONDOWN, WM_PAINT, WM_SETFOCUS, WM_SETFONT, WM_SYSCHAR, WM_SYSKEYDOWN,
+    WM_SYSKEYUP, WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_DLGMODALFRAME, WS_EX_TOPMOST,
+    WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
 
 pub struct SiteDialogResult {
     pub name: String,
     pub url: String,
     pub hotkey: Option<HotkeySpec>,
+    pub auto_focus: bool,
 }
 
 const fn rgb(r: u8, g: u8, b: u8) -> u32 {
@@ -70,6 +72,7 @@ struct DialogState {
     url_edit: HWND,
     name_edit: HWND,
     hotkey_box: HWND,
+    auto_focus_cb: HWND,
     err_label: HWND,
     dpi: u32,
     font: HFONT,
@@ -100,6 +103,7 @@ pub fn show_site_dialog(
     initial_url: &str,
     initial_name: &str,
     initial_hotkey: Option<&HotkeySpec>,
+    initial_auto_focus: bool,
     taken_hotkeys: &[(String, HotkeySpec)],
     validate: Box<dyn FnMut(&HotkeySpec) -> bool>,
     anchor_x: i32,
@@ -165,7 +169,7 @@ pub fn show_site_dialog(
         RegisterClassExW(&hwc);
 
         let win_w = scale(390, dpi);
-        let win_h = scale(276, dpi);
+        let win_h = scale(304, dpi);
         let mon = primary_monitor();
         let x = anchor_x.clamp(
             mon.work_left + 8,
@@ -183,6 +187,7 @@ pub fn show_site_dialog(
             url_edit: null_mut(),
             name_edit: null_mut(),
             hotkey_box: null_mut(),
+            auto_focus_cb: null_mut(),
             err_label: null_mut(),
             dpi,
             font,
@@ -371,7 +376,36 @@ pub fn show_site_dialog(
             null_mut(),
         );
 
-        let y7 = y6 + edit_h + scale(6, dpi);
+        let y6_cb = y6 + edit_h + scale(10, dpi);
+        let cb_h = scale(20, dpi);
+        let auto_focus_cb = CreateWindowExW(
+            0,
+            btn_cls.as_ptr(),
+            to_wide("弹出或切到该站点时自动聚焦输入框").as_ptr(),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | (BS_AUTOCHECKBOX as u32),
+            pad,
+            y6_cb,
+            cw,
+            cb_h,
+            dlg,
+            null_mut(),
+            hinst,
+            null_mut(),
+        );
+        if !auto_focus_cb.is_null() {
+            SendMessageW(
+                auto_focus_cb,
+                BM_SETCHECK,
+                if initial_auto_focus {
+                    BST_CHECKED as usize
+                } else {
+                    0
+                },
+                0,
+            );
+        }
+
+        let y7 = y6_cb + cb_h + scale(4, dpi);
         let err_label = CreateWindowExW(
             0,
             static_cls.as_ptr(),
@@ -418,8 +452,17 @@ pub fn show_site_dialog(
         );
 
         for ctrl in [
-            lbl_url, url_edit, lbl_name, name_edit, lbl_hk, hotkey_box, clear_btn, err_label,
-            ok_btn, cancel_btn,
+            lbl_url,
+            url_edit,
+            lbl_name,
+            name_edit,
+            lbl_hk,
+            hotkey_box,
+            clear_btn,
+            auto_focus_cb,
+            err_label,
+            ok_btn,
+            cancel_btn,
         ] {
             if !ctrl.is_null() {
                 SendMessageW(ctrl, WM_SETFONT, font as usize, 1);
@@ -431,6 +474,7 @@ pub fn show_site_dialog(
             st.url_edit = url_edit;
             st.name_edit = name_edit;
             st.hotkey_box = hotkey_box;
+            st.auto_focus_cb = auto_focus_cb;
             st.err_label = err_label;
         }
 
@@ -669,6 +713,12 @@ unsafe extern "system" fn site_dialog_proc(
             SetTextColor(hdc, state.text_col);
             state.input_brush as LRESULT
         }
+        WM_CTLCOLORBTN => {
+            let hdc = wparam as HDC;
+            SetBkColor(hdc, state.bg_col);
+            SetTextColor(hdc, state.text_col);
+            state.bg_brush as LRESULT
+        }
         WM_COMMAND => {
             let id = (wparam & 0xFFFF) as i32;
             if id == ID_CLEAR_HOTKEY {
@@ -707,10 +757,13 @@ unsafe extern "system" fn site_dialog_proc(
                     } else {
                         trimmed_name.to_string()
                     };
+                    let auto_focus =
+                        SendMessageW(state.auto_focus_cb, BM_GETCHECK, 0, 0) as u32 == BST_CHECKED;
                     state.result = Some(SiteDialogResult {
                         name,
                         url,
                         hotkey: state.hotkey_draft.clone(),
+                        auto_focus,
                     });
                     state.done = true;
                 } else {

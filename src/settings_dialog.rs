@@ -2029,8 +2029,10 @@ unsafe fn paint_site_card_item(state: &SettingsState, dis: &DRAWITEMSTRUCT) {
                 draw_card_action_icon(g, action, &brc, dpi, icon_col);
             }
 
-            // 快捷键胶囊 kbd
+            // 快捷键胶囊 kbd 与「不聚焦」徽章
             let mut text_right = edit_rc.left - scale(10, dpi);
+            let mut pill_anchor_right = edit_rc.left - scale(8, dpi);
+            let text_left_min = card.left + scale(120, dpi);
             if let Some(hk) = &site.hotkey {
                 let hk_w = to_wide(&hk.display);
                 let mut sz: SIZE = std::mem::zeroed();
@@ -2044,10 +2046,9 @@ unsafe fn paint_site_card_item(state: &SettingsState, dis: &DRAWITEMSTRUCT) {
                 SelectObject(mem_dc, old_f);
                 let pill_w = sz.cx + scale(14, dpi);
                 let pill_h = scale(20, dpi);
-                let pill_right = edit_rc.left - scale(8, dpi);
+                let pill_right = pill_anchor_right;
                 let pill_left = pill_right - pill_w;
                 let pill_top = card.top + (card.bottom - card.top - pill_h) / 2;
-                let text_left_min = card.left + scale(120, dpi);
                 if pill_left > text_left_min {
                     let mut kp: *mut GpPath = null_mut();
                     if GdipCreatePath(FillModeAlternate, &mut kp) == 0 && !kp.is_null() {
@@ -2095,6 +2096,77 @@ unsafe fn paint_site_card_item(state: &SettingsState, dis: &DRAWITEMSTRUCT) {
                         hk_mut.as_mut_ptr(),
                         -1,
                         &mut krc,
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                    );
+                    SelectObject(mem_dc, old_font);
+                    pill_anchor_right = pill_left - scale(6, dpi);
+                    text_right = pill_left - scale(10, dpi);
+                }
+            }
+
+            if !site.auto_focus {
+                let badge_w = to_wide("不聚焦");
+                let mut sz: SIZE = std::mem::zeroed();
+                let old_f = SelectObject(mem_dc, state.small_font);
+                GetTextExtentPoint32W(
+                    mem_dc,
+                    badge_w.as_ptr(),
+                    (badge_w.len() - 1) as i32,
+                    &mut sz,
+                );
+                SelectObject(mem_dc, old_f);
+                let pill_w = sz.cx + scale(12, dpi);
+                let pill_h = scale(20, dpi);
+                let pill_right = pill_anchor_right;
+                let pill_left = pill_right - pill_w;
+                let pill_top = card.top + (card.bottom - card.top - pill_h) / 2;
+                if pill_left > text_left_min {
+                    let mut bp: *mut GpPath = null_mut();
+                    if GdipCreatePath(FillModeAlternate, &mut bp) == 0 && !bp.is_null() {
+                        add_round_rect_path(
+                            bp,
+                            pill_left as f32,
+                            pill_top as f32,
+                            pill_w as f32,
+                            pill_h as f32,
+                            scale(5, dpi) as f32,
+                        );
+                        let mut bf: *mut GpSolidFill = null_mut();
+                        if GdipCreateSolidFill(colorref_to_argb(state.hover_col), &mut bf) == 0
+                            && !bf.is_null()
+                        {
+                            GdipFillPath(g, bf as *mut GpBrush, bp);
+                            GdipDeleteBrush(bf as *mut GpBrush);
+                        }
+                        let mut bpen: *mut GpPen = null_mut();
+                        if GdipCreatePen1(
+                            colorref_to_argb(state.border_col),
+                            1.0,
+                            UnitPixel,
+                            &mut bpen,
+                        ) == 0
+                            && !bpen.is_null()
+                        {
+                            GdipDrawPath(g, bpen, bp);
+                            GdipDeletePen(bpen);
+                        }
+                        GdipDeletePath(bp);
+                    }
+                    let mut brc = RECT {
+                        left: pill_left,
+                        top: pill_top,
+                        right: pill_right,
+                        bottom: pill_top + pill_h,
+                    };
+                    let mut bm = badge_w;
+                    SetBkMode(mem_dc, TRANSPARENT as i32);
+                    let old_font = SelectObject(mem_dc, state.small_font);
+                    SetTextColor(mem_dc, state.muted_col);
+                    DrawTextW(
+                        mem_dc,
+                        bm.as_mut_ptr(),
+                        -1,
+                        &mut brc,
                         DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
                     );
                     SelectObject(mem_dc, old_font);
@@ -2632,7 +2704,7 @@ unsafe fn handle_site_dialog_action(
     state_ptr: *mut SettingsState,
     edit_idx: Option<usize>,
 ) {
-    let (title, initial_url, initial_name, initial_hotkey, taken, dpi, theme) = {
+    let (title, initial_url, initial_name, initial_hotkey, initial_auto_focus, taken, dpi, theme) = {
         let state = &mut *state_ptr;
         end_recording(state);
         let theme = if state.bg_col == COL_DARK_BG {
@@ -2640,20 +2712,27 @@ unsafe fn handle_site_dialog_action(
         } else {
             Theme::Light
         };
-        let (title, url, name, hk) = match edit_idx {
+        let (title, url, name, hk, af) = match edit_idx {
             Some(idx) => {
                 let Some(site) = state.sites_draft.get(idx) else {
                     return;
                 };
-                ("编辑网址", site.url.clone(), site.name.clone(), site.hotkey.clone())
+                (
+                    "编辑网址",
+                    site.url.clone(),
+                    site.name.clone(),
+                    site.hotkey.clone(),
+                    site.auto_focus,
+                )
             }
-            None => ("新增网址", String::new(), String::new(), None),
+            None => ("新增网址", String::new(), String::new(), None, true),
         };
         (
             title,
             url,
             name,
             hk,
+            af,
             collect_taken_hotkeys(state, edit_idx),
             state.dpi,
             theme,
@@ -2662,7 +2741,7 @@ unsafe fn handle_site_dialog_action(
     let mut wr: RECT = std::mem::zeroed();
     GetWindowRect(hwnd, &mut wr);
     let pop_w = scale(390, dpi);
-    let pop_h = scale(276, dpi);
+    let pop_h = scale(304, dpi);
     let anchor_x = wr.left + ((wr.right - wr.left) - pop_w) / 2;
     let anchor_y = wr.top + ((wr.bottom - wr.top) - pop_h) / 2;
     let validate_ptr = (*state_ptr).validate.as_mut() as *mut dyn FnMut(&HotkeySpec) -> bool;
@@ -2674,6 +2753,7 @@ unsafe fn handle_site_dialog_action(
         &initial_url,
         &initial_name,
         initial_hotkey.as_ref(),
+        initial_auto_focus,
         &taken,
         Box::new(validator),
         anchor_x,
@@ -2694,6 +2774,7 @@ unsafe fn handle_site_dialog_action(
                         name: res.name,
                         url: res.url,
                         hotkey: res.hotkey,
+                        auto_focus: res.auto_focus,
                     };
                     let renamed = (old_name != new_name).then_some((old_name, new_name));
                     (Some(idx), renamed)
@@ -2703,6 +2784,7 @@ unsafe fn handle_site_dialog_action(
                         name: res.name,
                         url: res.url,
                         hotkey: res.hotkey,
+                        auto_focus: res.auto_focus,
                     });
                     (Some(state.sites_draft.len() - 1), None)
                 }

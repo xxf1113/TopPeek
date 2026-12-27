@@ -2655,6 +2655,7 @@ fn configure_page(
         name: String::new(),
         url: site_url.to_string(),
         hotkey: None,
+        auto_focus: true,
     }) == crate::tab_switcher::SiteIcon::Initial
     {
         crate::tab_switcher::favicon_cache_path(site_url)

@@ -1394,6 +1394,14 @@ impl AppState {
         }
     }
 
+    fn should_auto_focus_site(&self, idx: usize) -> bool {
+        self.cfg.auto_focus_on_show && self.cfg.sites.get(idx).is_none_or(|s| s.auto_focus)
+    }
+
+    fn should_auto_focus_active_site(&self) -> bool {
+        self.should_auto_focus_site(self.active_site)
+    }
+
     fn activate_web_panel(&mut self, activate: bool) {
         let Some(hwnd) = self.host.as_ref().map(|h| h.hwnd()) else {
             return;
@@ -1402,7 +1410,7 @@ impl AppState {
             if !focus::force_foreground_window(hwnd) {
                 set_edge_topmost(hwnd, true);
             }
-            if self.cfg.auto_focus_on_show {
+            if self.should_auto_focus_active_site() {
                 if let Some(host) = &mut self.host {
                     host.focus_active_input();
                 }
@@ -2033,7 +2041,7 @@ impl AppState {
                             if unsafe { GetForegroundWindow() } != hwnd {
                                 self.activate_and_focus(hwnd);
                             } else {
-                                if self.cfg.auto_focus_on_show {
+                                if self.should_auto_focus_active_site() {
                                     focus::focus_webpage_input_async(
                                         hwnd,
                                         self.mon.top + self.geom.tab_bar_h,
@@ -2071,7 +2079,7 @@ impl AppState {
                             if unsafe { GetForegroundWindow() } != hwnd {
                                 self.activate_and_focus(hwnd);
                             } else {
-                                if self.cfg.auto_focus_on_show {
+                                if self.should_auto_focus_active_site() {
                                     focus::focus_webpage_input_async(
                                         hwnd,
                                         self.mon.top + self.geom.tab_bar_h,
@@ -2161,7 +2169,7 @@ impl AppState {
                     if unsafe { GetForegroundWindow() } != hwnd {
                         self.activate_and_focus(hwnd);
                     } else {
-                        if self.cfg.auto_focus_on_show {
+                        if self.should_auto_focus_active_site() {
                             focus::focus_webpage_input_async(
                                 hwnd,
                                 self.mon.top + self.geom.tab_bar_h,
@@ -2202,7 +2210,7 @@ impl AppState {
     }
 
     fn focus_shown_edge(&self, hwnd: HWND) {
-        if self.cfg.auto_focus_on_show {
+        if self.should_auto_focus_active_site() {
             if !focus::force_foreground_window(hwnd) {
                 set_edge_topmost(hwnd, true);
             }
@@ -3200,6 +3208,7 @@ impl AppState {
                     "",
                     "",
                     None,
+                    true,
                     &taken,
                     Box::new(validate),
                     anchor_x,
@@ -3212,6 +3221,7 @@ impl AppState {
                         name: res.name,
                         url: res.url.clone(),
                         hotkey: res.hotkey,
+                        auto_focus: res.auto_focus,
                     });
                     self.site_urls.push(res.url);
                     self.site_hwnds.push(None);
@@ -3237,6 +3247,7 @@ impl AppState {
                     let cur_name = self.cfg.sites[idx].name.clone();
                     let cur_url = self.cfg.sites[idx].url.clone();
                     let cur_hotkey = self.cfg.sites[idx].hotkey.clone();
+                    let cur_auto_focus = self.cfg.sites[idx].auto_focus;
                     self.unregister_all_hotkeys();
                     let taken = self.collect_taken_hotkeys(Some(idx));
                     let controller = self.controller_hwnd;
@@ -3253,6 +3264,7 @@ impl AppState {
                         &cur_url,
                         &cur_name,
                         cur_hotkey.as_ref(),
+                        cur_auto_focus,
                         &taken,
                         Box::new(validate),
                         anchor_x,
@@ -3264,6 +3276,7 @@ impl AppState {
                         self.cfg.sites[idx].name = res.name;
                         self.cfg.sites[idx].url = res.url.clone();
                         self.cfg.sites[idx].hotkey = res.hotkey;
+                        self.cfg.sites[idx].auto_focus = res.auto_focus;
                         if idx < self.site_urls.len() {
                             self.site_urls[idx] = res.url;
                         }
@@ -3702,7 +3715,7 @@ impl AppState {
                     if let Some(tb) = &self.tab_bar {
                         tb.bring_to_top();
                     }
-                    if self.cfg.auto_focus_on_show {
+                    if self.should_auto_focus_active_site() {
                         focus::focus_webpage_input_async(
                             new_hwnd,
                             self.mon.top + self.geom.tab_bar_h,
@@ -3796,7 +3809,7 @@ impl AppState {
                 self.focus_lost_since = None;
                 self.away_since = None;
             } else {
-                if self.cfg.auto_focus_on_show {
+                if self.should_auto_focus_active_site() {
                     if let Some(host) = &mut self.host {
                         host.focus_active_input();
                     }
@@ -4103,7 +4116,7 @@ impl AppState {
                     let now = Instant::now();
                     let since = *self.hot_since.get_or_insert(now);
                     if now.duration_since(since).as_millis() >= self.cfg.show_delay_ms as u128 {
-                        self.start_slide_in(self.cfg.auto_focus_on_show, false);
+                        self.start_slide_in(self.should_auto_focus_active_site(), false);
                     }
                 } else {
                     self.hot_since = None;

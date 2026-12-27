@@ -1028,6 +1028,7 @@ mod tests {
             name: name.to_string(),
             url: url.to_string(),
             hotkey: None,
+            auto_focus: true,
         }
     }
 
