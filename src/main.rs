@@ -2,6 +2,7 @@
 
 mod animator;
 mod config;
+mod context_menu;
 mod dav_client;
 mod dav_sync;
 mod dialog;
@@ -54,10 +55,10 @@ use tabbar::{
     WM_TAB_SWITCH_SITE, WM_TAB_TOGGLE_PIN, WM_TAB_WIDEN,
 };
 use tray::{
-    append_width_pos_submenu, TrayIcon, ID_EDIT_HOTZONE, ID_EXIT, ID_OPEN_CONFIG, ID_PAUSE, ID_PIN,
-    ID_POS_CENTER, ID_POS_LEFT, ID_POS_RIGHT, ID_REFRESH, ID_RELOAD_CONFIG, ID_RESTART,
-    ID_SETTINGS, ID_SITE_BASE, ID_TOGGLE, ID_TOGGLE_THEME, ID_WIDTH_100, ID_WIDTH_24, ID_WIDTH_35,
-    ID_WIDTH_50, ID_WIDTH_75, WM_APP_TRAY,
+    TrayIcon, ID_EDIT_HOTZONE, ID_EXIT, ID_OPEN_CONFIG, ID_PAUSE, ID_PIN, ID_POS_CENTER,
+    ID_POS_LEFT, ID_POS_RIGHT, ID_REFRESH, ID_RELOAD_CONFIG, ID_RESTART, ID_SETTINGS, ID_SITE_BASE,
+    ID_TOGGLE, ID_TOGGLE_THEME, ID_WIDTH_100, ID_WIDTH_24, ID_WIDTH_35, ID_WIDTH_50, ID_WIDTH_75,
+    WM_APP_TRAY,
 };
 use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
@@ -87,17 +88,14 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CallNextHookEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
-    DestroyWindow, DispatchMessageW, GetCursorPos, GetForegroundWindow, GetMessageW,
-    GetWindowLongPtrW, KillTimer, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW,
-    SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowsHookExW, TrackPopupMenu,
+    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
+    GetForegroundWindow, GetMessageW, GetWindowLongPtrW, KillTimer, PeekMessageW, PostMessageW,
+    PostQuitMessage, RegisterClassExW, SetTimer, SetWindowLongPtrW, SetWindowsHookExW,
     TranslateMessage, UnhookWindowsHookEx, WindowFromPoint, CREATESTRUCTW, EVENT_SYSTEM_FOREGROUND,
-    GWLP_USERDATA, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MF_GRAYED, MF_POPUP, MF_SEPARATOR,
-    MF_STRING, MSG,
-    PM_REMOVE, SW_SHOWNORMAL, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TPM_TOPALIGN,
+    GWLP_USERDATA, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, PM_REMOVE, SW_SHOWNORMAL,
     WH_KEYBOARD_LL, WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY,
-    WM_DISPLAYCHANGE, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONUP, WM_NULL, WM_QUIT,
-    WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW,
+    WM_DISPLAYCHANGE, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONUP, WM_QUIT, WM_RBUTTONUP,
+    WM_TIMER, WNDCLASSEXW,
 };
 
 const TIMER_POLL: usize = 1;
@@ -3033,118 +3031,206 @@ impl AppState {
             .take(64)
             .collect::<Vec<_>>();
 
-        let cmd = unsafe {
-            let menu = CreatePopupMenu();
-            if menu.is_null() {
-                self.modal_open = false;
-                self.sync_keyboard_hook();
-                return;
-            }
-            AppendMenuW(menu, MF_STRING, 1, to_wide("新增网址...").as_ptr());
+        let cmd = {
+            use context_menu::{MenuIcon, MenuItem, QuickAction};
+
+            let mut quick_actions = Vec::new();
+            let mut items: Vec<MenuItem> = Vec::new();
+
             if let Some(idx) = valid_site_idx {
-                let site = &self.cfg.sites[idx];
-                let webview_flags = if self.webview_mode() { 0 } else { MF_GRAYED };
-                AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
-                AppendMenuW(menu, MF_STRING, 5, to_wide("在默认浏览器打开").as_ptr());
-                AppendMenuW(menu, MF_STRING, 6, to_wide("复制当前链接").as_ptr());
-                AppendMenuW(
-                    menu,
-                    MF_STRING | webview_flags,
-                    7,
-                    to_wide("回到首页").as_ptr(),
-                );
+                let webview = self.webview_mode();
                 let is_muted = self
                     .host
                     .as_ref()
                     .map(|h| h.site_is_muted(idx))
                     .unwrap_or(false);
-                let mute_label = if is_muted {
-                    "取消静音"
-                } else {
-                    "静音此标签"
-                };
-                AppendMenuW(
-                    menu,
-                    MF_STRING | webview_flags,
-                    8,
-                    to_wide(mute_label).as_ptr(),
-                );
+                quick_actions.push(QuickAction {
+                    id: 5,
+                    icon: MenuIcon::ExternalLink,
+                    label: "浏览器".to_string(),
+                    enabled: true,
+                    active: false,
+                });
+                quick_actions.push(QuickAction {
+                    id: 6,
+                    icon: MenuIcon::Copy,
+                    label: "复制".to_string(),
+                    enabled: true,
+                    active: false,
+                });
+                quick_actions.push(QuickAction {
+                    id: 7,
+                    icon: MenuIcon::Home,
+                    label: "首页".to_string(),
+                    enabled: webview,
+                    active: false,
+                });
+                quick_actions.push(QuickAction {
+                    id: 8,
+                    icon: if is_muted {
+                        MenuIcon::Unmute
+                    } else {
+                        MenuIcon::Mute
+                    },
+                    label: if is_muted {
+                        "取消静音".to_string()
+                    } else {
+                        "静音".to_string()
+                    },
+                    enabled: webview,
+                    active: is_muted,
+                });
+            }
+
+            items.push(MenuItem::Action {
+                id: 1,
+                icon: Some(MenuIcon::Plus),
+                label: "新增网址...".to_string(),
+                badge: None,
+                enabled: true,
+                danger: false,
+                checked: false,
+            });
+
+            if let Some(idx) = valid_site_idx {
+                let site = &self.cfg.sites[idx];
+                items.push(MenuItem::Action {
+                    id: 2,
+                    icon: Some(MenuIcon::Edit),
+                    label: format!("编辑「{}」...", site.name),
+                    badge: None,
+                    enabled: true,
+                    danger: false,
+                    checked: false,
+                });
+                items.push(MenuItem::Action {
+                    id: 3,
+                    icon: Some(MenuIcon::Trash),
+                    label: format!("删除「{}」", site.name),
+                    badge: None,
+                    enabled: self.cfg.sites.len() > 1,
+                    danger: true,
+                    checked: false,
+                });
                 if self.webview_mode()
                     && self
                         .host
                         .as_ref()
                         .is_some_and(|h| h.site_zoom_pct(idx) != 100)
                 {
-                    AppendMenuW(menu, MF_STRING, 9, to_wide("重置缩放 (100%)").as_ptr());
-                }
-                AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
-                AppendMenuW(
-                    menu,
-                    MF_STRING,
-                    2,
-                    to_wide(&format!("编辑「{}」...", site.name)).as_ptr(),
-                );
-                let del_flags = MF_STRING
-                    | if self.cfg.sites.len() <= 1 {
-                        MF_GRAYED
-                    } else {
-                        0
-                    };
-                AppendMenuW(
-                    menu,
-                    del_flags,
-                    3,
-                    to_wide(&format!("删除「{}」", site.name)).as_ptr(),
-                );
-            }
-            AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
-            AppendMenuW(menu, MF_STRING, 4, to_wide("调节触发区域...").as_ptr());
-            append_width_pos_submenu(menu, &self.cfg, self.geom.width_pct);
-            if !script_menus.is_empty() {
-                let sub = CreatePopupMenu();
-                if !sub.is_null() {
-                    for (i, item) in script_menus.iter().enumerate() {
-                        let label = format!("{} · {}", item.script, item.caption)
-                            .chars()
-                            .take(80)
-                            .collect::<String>()
-                            .replace('&', "&&");
-                        AppendMenuW(
-                            sub,
-                            MF_STRING,
-                            SCRIPT_MENU_BASE + i,
-                            to_wide(&label).as_ptr(),
-                        );
-                    }
-                    AppendMenuW(
-                        menu,
-                        MF_POPUP,
-                        sub as usize,
-                        to_wide("油猴脚本菜单").as_ptr(),
-                    );
+                    items.push(MenuItem::Action {
+                        id: 9,
+                        icon: Some(MenuIcon::ZoomReset),
+                        label: "重置缩放 (100%)".to_string(),
+                        badge: None,
+                        enabled: true,
+                        danger: false,
+                        checked: false,
+                    });
                 }
             }
 
-            SetForegroundWindow(menu_owner);
-            let selected = TrackPopupMenu(
-                menu,
-                TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON | TPM_RETURNCMD,
+            items.push(MenuItem::Separator);
+            items.push(MenuItem::Action {
+                id: 4,
+                icon: Some(MenuIcon::Target),
+                label: "调节触发区域...".to_string(),
+                badge: None,
+                enabled: true,
+                danger: false,
+                checked: false,
+            });
+
+            let pos_short = match self.cfg.pos_x {
+                HorizontalPos::Left => "居左",
+                HorizontalPos::Center => "居中",
+                HorizontalPos::Right => "居右",
+                _ => "自定义",
+            };
+            let layout_badge = format!("{}% · {}", self.geom.width_pct, pos_short);
+            let mut layout_sub: Vec<MenuItem> = Vec::new();
+            for (id, label, pct) in [
+                (ID_WIDTH_24, "窄卡片 (24%)", 24),
+                (ID_WIDTH_35, "较窄 (35%)", 35),
+                (ID_WIDTH_50, "半屏 (50%)", 50),
+                (ID_WIDTH_75, "较宽 (75%)", 75),
+                (ID_WIDTH_100, "全屏宽 (100%)", 100),
+            ] {
+                layout_sub.push(MenuItem::Action {
+                    id,
+                    icon: None,
+                    label: label.to_string(),
+                    badge: None,
+                    enabled: true,
+                    danger: false,
+                    checked: self.geom.width_pct == pct,
+                });
+            }
+            layout_sub.push(MenuItem::Separator);
+            for (id, label, pos) in [
+                (ID_POS_RIGHT, "贴靠右上角", HorizontalPos::Right),
+                (ID_POS_CENTER, "水平居中", HorizontalPos::Center),
+                (ID_POS_LEFT, "贴靠左上角", HorizontalPos::Left),
+            ] {
+                layout_sub.push(MenuItem::Action {
+                    id,
+                    icon: None,
+                    label: label.to_string(),
+                    badge: None,
+                    enabled: true,
+                    danger: false,
+                    checked: self.cfg.pos_x == pos,
+                });
+            }
+            items.push(MenuItem::Submenu {
+                icon: Some(MenuIcon::Layout),
+                label: "面板宽度与位置".to_string(),
+                badge: Some(layout_badge),
+                items: layout_sub,
+            });
+
+            if !script_menus.is_empty() {
+                let sub_items = script_menus
+                    .iter()
+                    .enumerate()
+                    .map(|(i, item)| MenuItem::Action {
+                        id: SCRIPT_MENU_BASE + i,
+                        icon: None,
+                        label: format!("{} · {}", item.script, item.caption)
+                            .chars()
+                            .take(80)
+                            .collect::<String>(),
+                        badge: None,
+                        enabled: true,
+                        danger: false,
+                        checked: false,
+                    })
+                    .collect();
+                items.push(MenuItem::Submenu {
+                    icon: Some(MenuIcon::Bolt),
+                    label: "油猴脚本菜单".to_string(),
+                    badge: None,
+                    items: sub_items,
+                });
+            }
+
+            context_menu::show_context_menu(
+                menu_owner,
                 pt.x,
                 pt.y,
-                0,
-                menu_owner,
-                null_mut(),
-            );
-            PostMessageW(menu_owner, WM_NULL, 0, 0);
-            DestroyMenu(menu);
-            selected
+                quick_actions,
+                items,
+                self.mon.dpi,
+                self.cfg.theme,
+            )
+            .unwrap_or(0)
         };
 
         let anchor_x = pt.x - 40;
         let anchor_y = self.mon.top + self.geom.tab_bar_h + 8;
 
         let mut opened_external = false;
-        match cmd as usize {
+        match cmd {
             5 => {
                 if let Some(idx) = valid_site_idx {
                     opened_external = self.open_site_in_default_browser(idx);
