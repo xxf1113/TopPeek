@@ -146,8 +146,8 @@ pub const DEFAULT_CONFIG_INI: &str = r#"[Panel]
 Url=https://chatgpt.com
 ; 面板总高度：支持百分比（如 72%）或物理像素（如 640）
 Height=72%
-; 面板宽度：Full（全屏宽）或百分比（如 55%）或像素值；也可通过顶部控制条按钮或边缘拖拽实时调节
-Width=55%
+; 面板宽度：Full（全屏宽）或百分比（如 58%）或像素值；也可通过顶部控制条按钮或边缘拖拽实时调节
+Width=58%
 ; 面板水平位置（当宽度小于 Full 时生效）：Center（水平居中，默认）/ Right（右上角）/ Left / 百分比（如 70%）
 PosX=Center
 ; Edge App 顶部标题栏裁剪高度（逻辑像素 DIP，自动按显示器 DPI 缩放；设为 0 则保留标题栏）
@@ -171,9 +171,9 @@ OpacityPct=100
 [Trigger]
 ; 顶部热区高度（物理像素）
 HotZonePx=2
-; 顶部热区水平起始与结束百分比（默认 22.5~77.5，跟随默认水平居中、宽度 55% 的面板）
-HotZoneStartPct=22.5
-HotZoneEndPct=77.5
+; 顶部热区水平起始与结束百分比（默认 21~79，跟随默认水平居中、宽度 58% 的面板）
+HotZoneStartPct=21.0
+HotZoneEndPct=79.0
 ; 鼠标停留在顶部热区多久后滑出（ms）
 ShowDelayMs=200
 ; 鼠标移出面板多久后自动收起（ms）
@@ -227,7 +227,7 @@ impl Default for Config {
         Self {
             fallback_url: "https://chatgpt.com".to_string(),
             height: Dimension::Percent(72.0),
-            width: Dimension::Percent(55.0),
+            width: Dimension::Percent(58.0),
             pos_x: HorizontalPos::Center,
             titlebar_crop_dip: 36,
             tab_bar_height_dip: 40,
@@ -254,8 +254,8 @@ impl Default for Config {
                 },
             ],
             hot_zone_px: 2,
-            hot_zone_start_pct: 22.5,
-            hot_zone_end_pct: 77.5,
+            hot_zone_start_pct: 21.0,
+            hot_zone_end_pct: 79.0,
             show_delay_ms: 200,
             hide_delay_ms: DEFAULT_HIDE_DELAY_MS,
             anim_duration_ms: DEFAULT_ANIM_DURATION_MS,
@@ -1556,14 +1556,14 @@ mod tests {
         assert_eq!(cfg.sites[1].name, "ChatGPT");
         assert_eq!(cfg.sites[2].name, "Gemini");
         assert_eq!(cfg.height, Dimension::Percent(72.0));
-        assert_eq!(cfg.width, Dimension::Percent(55.0));
+        assert_eq!(cfg.width, Dimension::Percent(58.0));
         assert_eq!(cfg.pos_x, HorizontalPos::Center);
         assert_eq!(cfg.titlebar_crop_dip, 36);
         assert_eq!(cfg.tab_bar_height_dip, 40);
         assert_eq!(cfg.theme, Theme::Light);
         assert_eq!(cfg.hot_zone_px, 2);
-        assert_eq!(cfg.hot_zone_start_pct, 22.5);
-        assert_eq!(cfg.hot_zone_end_pct, 77.5);
+        assert_eq!(cfg.hot_zone_start_pct, 21.0);
+        assert_eq!(cfg.hot_zone_end_pct, 79.0);
         assert_eq!(cfg.show_delay_ms, 200);
         assert_eq!(cfg.hide_delay_ms, 120);
         assert_eq!(cfg.anim_duration_ms, 160);

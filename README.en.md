@@ -11,7 +11,7 @@ TopPeek slides down from the top edge of your screen. Put the pointer on the top
 ## Highlights
 
 - **Bring your own sites**: ChatGPT, Gemini, DeepSeek, Todoist, documentation sites, or anything else you open in a browser. TopPeek shows the real web pages and uses your existing site logins; no model API key is required.
-- **Hover or hotkey**: Move the pointer to the top edge of the primary monitor (centered to match the default 55% panel, 22.5%–77.5%), or press `Ctrl + Alt + Space` to toggle the panel.
+- **Hover or hotkey**: Move the pointer to the top edge of the primary monitor (centered to match the default 58% panel, 21%–79%), or press `Ctrl + Alt + Space` to toggle the panel.
 - **Screenshot to AI**: Press `Ctrl + Alt + A`, drag a screen region, and TopPeek expands the configured target site and attempts to paste the image into its input box. It never presses Enter for you.
 - **Site switching**: Click tabs or use short `Tab` / `Shift + Tab`. Hold `Tab` for about 180 ms to open the three-column site switcher.
 - **Pin, move, resize, fade**: Pin the panel to keep it open, drag the top bar to move it horizontally, drag its side edges to resize, and scroll over the top bar to adjust panel opacity in 5% steps (30–100%).
@@ -23,7 +23,7 @@ TopPeek slides down from the top edge of your screen. Put the pointer on the top
 ## First Run
 
 1. **Install or run**: Download the `TopPeek-*-setup-x64.exe` installer from [Releases](https://github.com/xxf1113/TopPeek/releases/latest) (recommended; installs per-user without UAC by default and stores config/data in `%LOCALAPPDATA%\TopPeek\`), or download the portable `TopPeek.exe` into a permanent writable folder (creates `config.ini` next to itself on first launch).
-2. Move the pointer to the top edge of the primary monitor (centered 22.5%–77.5% by default), or press `Ctrl + Alt + Space`.
+2. Move the pointer to the top edge of the primary monitor (centered 21%–79% by default), or press `Ctrl + Alt + Space`.
 3. Right-click the top bar and choose **Add URL...** to add your sites. Drag tabs to reorder, or right-click a tab to edit/delete it.
 4. Move the pointer away to auto-hide, or pin the panel to keep it visible. Press `Esc` or click the hide button to close it immediately.
 
@@ -115,7 +115,7 @@ Use **Settings → Script Sync** to configure an HTTPS WebDAV folder (for exampl
 ```ini
 [Panel]
 Url=https://chatgpt.com
-Width=55%
+Width=58%
 Height=72%
 PosX=Center
 TabBarHeightDip=40
@@ -132,8 +132,8 @@ OpacityPct=100
 
 [Trigger]
 HotZonePx=2
-HotZoneStartPct=22.5
-HotZoneEndPct=77.5
+HotZoneStartPct=21.0
+HotZoneEndPct=79.0
 ShowDelayMs=200
 HideDelayMs=120
 AnimDurationMs=160

@@ -15,7 +15,7 @@ TopPeek 是一个从 Windows 屏幕顶边滑出的网页面板。写文档、开
 ## TopPeek 能做什么
 
 - **问 AI、记待办、查资料**：把 ChatGPT、Gemini、DeepSeek、Todoist、文档站等常用网页放在一起，不用在多个浏览器窗口间来回切换。TopPeek 直接打开网站页面，不需要给它配置模型 API Key。
-- **全局热键呼出**：默认按 `Ctrl + Alt + Space` 随时展开或收起面板；也可以把鼠标贴到主显示器顶边热区触发（默认跟随面板水平居中，宽度 `55%`，即 `22.5%–77.5%`）。
+- **全局热键呼出**：默认按 `Ctrl + Alt + Space` 随时展开或收起面板；也可以把鼠标贴到主显示器顶边热区触发（默认跟随面板水平居中，宽度 `58%`，即 `21%–79%`）。
 - **截图直接发给 AI**：默认按 `Ctrl + Alt + A` 框选屏幕区域，TopPeek 会展开指定站点，并尝试把截图粘贴进网页输入框，不会自动按回车发送。
 - **多站点切换**：点击标签、短按 `Tab` / `Shift + Tab` 切换站点；长按 `Tab` 弹出三列磁贴切换器，适合收藏了较多站点时快速定位。
 - **固定与缩放**：点击图钉把面板固定在屏幕上；拖动顶栏空白处调整水平位置，拖动左右边缘调整宽度；在顶栏滚动滚轮还能调节面板不透明度。
@@ -27,7 +27,7 @@ TopPeek 是一个从 Windows 屏幕顶边滑出的网页面板。写文档、开
 ## 第一次使用
 
 1. **安装或运行程序**：推荐在 [Releases](https://github.com/xxf1113/TopPeek/releases/latest) 下载 `TopPeek-*-setup-x64.exe` 安装版（默认免管理员权限安装，配置与数据保存在 `%LOCALAPPDATA%\TopPeek\`）；也可以直接下载单文件便携版 `TopPeek.exe`，放进有写入权限的固定文件夹双击运行（首次运行会在同目录生成 `config.ini`）。
-2. **展开面板**：把鼠标贴到**主显示器顶边**（默认跟随面板水平居中，即 `22.5%–77.5%` 区域），停留约 200 毫秒；也可以直接按 `Ctrl + Alt + Space`。
+2. **展开面板**：把鼠标贴到**主显示器顶边**（默认跟随面板水平居中，即 `21%–79%` 区域），停留约 200 毫秒；也可以直接按 `Ctrl + Alt + Space`。
 3. **安排站点**：在顶栏右键 →「新增网址」，加入常用的 AI 网站、待办清单或文档站。拖动标签可以调整顺序，右键已有标签可以编辑或删除。
 4. **收起面板**：鼠标移开约 120 毫秒后自动收起。想对照原文慢慢看，先点图钉固定；需要立即收起时按 `Esc` 或点顶栏右侧的收起按钮。
 
@@ -122,7 +122,7 @@ TopPeek 是一个从 Windows 屏幕顶边滑出的网页面板。写文档、开
 ```ini
 [Panel]
 Url=https://chatgpt.com
-Width=55%
+Width=58%
 Height=72%
 PosX=Center
 TabBarHeightDip=40
@@ -139,8 +139,8 @@ OpacityPct=100
 
 [Trigger]
 HotZonePx=2
-HotZoneStartPct=22.5
-HotZoneEndPct=77.5
+HotZoneStartPct=21.0
+HotZoneEndPct=79.0
 ShowDelayMs=200
 HideDelayMs=120
 AnimDurationMs=160
