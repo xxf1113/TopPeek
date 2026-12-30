@@ -155,6 +155,9 @@ const NAV_TITLES: [&str; 6] = [
 ];
 const DAV_MINUTES: [u32; 5] = [0, 15, 30, 60, 120];
 const TIMER_DAV_STATUS: usize = 1;
+const TIMER_NAV_ANIM: usize = 2;
+const NAV_ANIM_MS: f32 = 180.0;
+const SEG_ANIM_MS: f32 = 150.0;
 
 const ID_RESTORE_DEFAULT: i32 = 301;
 const ID_CLEAR_HOTKEY: i32 = 302;
@@ -252,6 +255,9 @@ struct SegControl {
     items: Vec<SegItem>,
     selected: usize,
     hover: Option<usize>,
+    anim_from: f32,
+    anim_cur: f32,
+    anim_start: Option<std::time::Instant>,
 }
 
 const fn colorref_to_argb(c: u32) -> u32 {
@@ -365,8 +371,14 @@ struct SettingsState {
     page_built: [bool; NAV_TITLES.len()],
     layout: PageLayout,
     initial_autostart: bool,
-    nav: [HWND; NAV_TITLES.len()],
-    nav_hover: [bool; NAV_TITLES.len()],
+    nav_panel: HWND,
+    nav_hover_idx: Option<usize>,
+    nav_tracking_leave: bool,
+    nav_anim_from_y: f32,
+    nav_anim_to_y: f32,
+    nav_anim_cur_y: f32,
+    nav_anim_start: Option<std::time::Instant>,
+    nav_anim_stretch: f32,
     controls: Vec<(HWND, usize)>,
     muted: Vec<HWND>,
     // 分页 1：外观与布局
@@ -994,6 +1006,9 @@ unsafe fn mk_seg(
             items,
             selected: sel,
             hover: None,
+            anim_from: sel as f32,
+            anim_cur: sel as f32,
+            anim_start: None,
         });
     }
     hwnd
@@ -1063,10 +1078,38 @@ unsafe extern "system" fn seg_control_proc(
             if let Some(hit) = hit_segment(x, rc.right - rc.left, seg.items.len(), state.dpi) {
                 if seg.selected != hit {
                     seg.selected = hit;
+                    seg.anim_from = seg.anim_cur;
+                    seg.anim_start = Some(std::time::Instant::now());
+                    SetTimer(hwnd, 1, 10, None);
                     InvalidateRect(hwnd, null_mut(), 0);
                 }
             }
             SetFocus(hwnd);
+            0
+        }
+        WM_TIMER if wparam == 1 => {
+            let seg = &mut state.segs[idx];
+            let target = seg.selected as f32;
+            let done = match seg.anim_start {
+                Some(start) => {
+                    let elapsed = start.elapsed().as_secs_f32() * 1000.0;
+                    let t = (elapsed / SEG_ANIM_MS).clamp(0.0, 1.0);
+                    let eased = 1.0 - (1.0 - t).powi(3);
+                    seg.anim_cur = seg.anim_from + (target - seg.anim_from) * eased;
+                    t >= 1.0
+                }
+                None => true,
+            };
+            if done {
+                seg.anim_cur = target;
+                seg.anim_start = None;
+                KillTimer(hwnd, 1);
+            }
+            InvalidateRect(hwnd, null_mut(), 0);
+            0
+        }
+        WM_DESTROY => {
+            KillTimer(hwnd, 1);
             0
         }
         WM_PAINT => {
@@ -1178,8 +1221,8 @@ unsafe fn paint_seg_control(hdc: HDC, hwnd: HWND, state: &SettingsState, seg: &S
             GdipDeletePath(outer_p);
         }
 
-        // 选中段圆角胶囊（6 DIP）
-        let sx = pad as f32 + seg.selected as f32 * seg_w;
+        // 选中段圆角胶囊（6 DIP，随 anim_cur 水平滑动）
+        let sx = pad as f32 + seg.anim_cur * seg_w;
         let sy = pad as f32;
         let sh = (h - pad * 2).max(1) as f32;
         let mut sel_p: *mut GpPath = null_mut();
@@ -1668,6 +1711,22 @@ unsafe fn switch_page(state_ptr: *mut SettingsState, page: usize) {
             KillTimer(dlg, TIMER_DAV_STATUS);
         }
     }
+    let (_, _, stride) = nav_item_metrics(state.dpi);
+    let target_y = (page as i32 * stride) as f32;
+    let page_changed = state.page != page;
+    if was_visible && page_changed {
+        state.nav_anim_from_y = state.nav_anim_cur_y;
+        state.nav_anim_to_y = target_y;
+        state.nav_anim_start = Some(std::time::Instant::now());
+        state.nav_anim_stretch = 0.0;
+        SetTimer(dlg, TIMER_NAV_ANIM, 10, None);
+    } else if !was_visible {
+        state.nav_anim_from_y = target_y;
+        state.nav_anim_to_y = target_y;
+        state.nav_anim_cur_y = target_y;
+        state.nav_anim_start = None;
+        state.nav_anim_stretch = 0.0;
+    }
     state.page = page;
     if !state.title_label.is_null() {
         SetWindowTextW(state.title_label, to_wide(NAV_TITLES[page]).as_ptr());
@@ -1679,10 +1738,8 @@ unsafe fn switch_page(state_ptr: *mut SettingsState, page: usize) {
             ShowWindow(ctrl, if should_show { SW_SHOW } else { SW_HIDE });
         }
     }
-    for &nav in &state.nav {
-        if !nav.is_null() {
-            InvalidateRect(nav, null_mut(), 0);
-        }
+    if !state.nav_panel.is_null() {
+        InvalidateRect(state.nav_panel, null_mut(), 0);
     }
     if was_visible {
         SendMessageW(dlg, WM_SETREDRAW, 1, 0);
@@ -4175,9 +4232,9 @@ pub fn show_settings_dialog(
         let nav_class = to_wide(NAV_CLASS);
         let mut nwc: WNDCLASSEXW = std::mem::zeroed();
         nwc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
-        nwc.lpfnWndProc = Some(nav_item_proc);
+        nwc.lpfnWndProc = Some(nav_panel_proc);
         nwc.hInstance = hinst;
-        nwc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
+        nwc.hCursor = LoadCursorW(null_mut(), IDC_HAND);
         nwc.lpszClassName = nav_class.as_ptr();
         RegisterClassExW(&nwc);
 
@@ -4270,8 +4327,14 @@ pub fn show_settings_dialog(
                 unit_gap: 0,
             },
             initial_autostart,
-            nav: [null_mut(); NAV_TITLES.len()],
-            nav_hover: [false; NAV_TITLES.len()],
+            nav_panel: null_mut(),
+            nav_hover_idx: None,
+            nav_tracking_leave: false,
+            nav_anim_from_y: 0.0,
+            nav_anim_to_y: 0.0,
+            nav_anim_cur_y: 0.0,
+            nav_anim_start: None,
+            nav_anim_stretch: 0.0,
             controls: Vec::new(),
             muted: Vec::new(),
             theme_seg: null_mut(),
@@ -4460,31 +4523,30 @@ pub fn show_settings_dialog(
             unit_gap,
         };
 
-        // ---------- 左侧导航（顶部预留品牌头） ----------
+        // ---------- 左侧导航（单块双缓冲画布 + 滑动选中胶囊） ----------
         let nav_x = scale(10, dpi);
-        let nav_item_w = sidebar_w - scale(20, dpi);
-        let nav_item_h = scale(34, dpi);
-        let nav_gap = scale(4, dpi);
-        for (i, title) in NAV_TITLES.iter().enumerate() {
-            let item = CreateWindowExW(
-                0,
-                nav_class.as_ptr(),
-                to_wide(title).as_ptr(),
-                WS_CHILD | WS_VISIBLE,
-                nav_x,
-                scale(72, dpi) + (i as i32) * (nav_item_h + nav_gap),
-                nav_item_w,
-                nav_item_h,
-                dlg,
-                null_mut(),
-                hinst,
-                null_mut(),
-            );
-            if !item.is_null() {
-                SetWindowLongPtrW(item, GWLP_USERDATA, state_ptr as isize);
-                apply_font(item, st.font);
-                st.nav[i] = item;
-            }
+        let nav_y = scale(72, dpi);
+        let nav_w = sidebar_w - scale(20, dpi);
+        let (nav_item_h, nav_gap, _) = nav_item_metrics(dpi);
+        let nav_count = NAV_TITLES.len() as i32;
+        let nav_h = nav_item_h * nav_count + nav_gap * (nav_count - 1);
+        let nav_panel = CreateWindowExW(
+            0,
+            nav_class.as_ptr(),
+            to_wide("").as_ptr(),
+            WS_CHILD | WS_VISIBLE,
+            nav_x,
+            nav_y,
+            nav_w,
+            nav_h,
+            dlg,
+            null_mut(),
+            hinst,
+            null_mut(),
+        );
+        if !nav_panel.is_null() {
+            SetWindowLongPtrW(nav_panel, GWLP_USERDATA, state_ptr as isize);
+            st.nav_panel = nav_panel;
         }
 
         // 右侧画布顶部：当前页签大标题（17 DIP Semibold），切换页签时更新文本。
@@ -4649,12 +4711,21 @@ unsafe fn add_round_rect_path(path: *mut GpPath, x: f32, y: f32, w: f32, h: f32,
     GdipClosePathFigure(path);
 }
 
-unsafe fn draw_nav_icon(hdc: HDC, page: usize, x: f32, y: f32, size: f32, dpi: u32, colorref: u32) {
-    let mut g: *mut GpGraphics = null_mut();
-    if GdipCreateFromHDC(hdc, &mut g) != 0 || g.is_null() {
-        return;
-    }
-    GdipSetSmoothingMode(g, SmoothingModeHighQuality);
+fn nav_item_metrics(dpi: u32) -> (i32, i32, i32) {
+    let item_h = scale(34, dpi);
+    let gap = scale(4, dpi);
+    (item_h, gap, item_h + gap)
+}
+
+unsafe fn draw_nav_icon_g(
+    g: *mut GpGraphics,
+    page: usize,
+    x: f32,
+    y: f32,
+    size: f32,
+    dpi: u32,
+    colorref: u32,
+) {
     let pen_w = 1.35 * (dpi as f32 / 96.0);
     let mut pen: *mut GpPen = null_mut();
     if GdipCreatePen1(colorref_to_argb(colorref), pen_w, UnitPixel, &mut pen) == 0 && !pen.is_null() {
@@ -4723,67 +4794,167 @@ unsafe fn draw_nav_icon(hdc: HDC, page: usize, x: f32, y: f32, size: f32, dpi: u
         }
         GdipDeletePen(pen);
     }
-    GdipDeleteGraphics(g);
 }
 
-unsafe fn paint_nav_item(hdc: HDC, hwnd: HWND, state: &SettingsState, idx: usize) {
+unsafe fn paint_nav_panel(hdc: HDC, hwnd: HWND, state: &SettingsState) {
     let mut rc: RECT = std::mem::zeroed();
     GetClientRect(hwnd, &mut rc);
-    FillRect(hdc, &rc, state.bg_brush);
+    let w = (rc.right - rc.left).max(1);
+    let h = (rc.bottom - rc.top).max(1);
+    let mem_dc = CreateCompatibleDC(hdc);
+    let bmp = CreateCompatibleBitmap(hdc, w, h);
+    if mem_dc.is_null() || bmp.is_null() {
+        if !bmp.is_null() {
+            DeleteObject(bmp);
+        }
+        if !mem_dc.is_null() {
+            DeleteDC(mem_dc);
+        }
+        return;
+    }
+    let old_bmp = SelectObject(mem_dc, bmp);
+    let local = RECT {
+        left: 0,
+        top: 0,
+        right: w,
+        bottom: h,
+    };
+    FillRect(mem_dc, &local, state.bg_brush);
 
-    let selected = state.page == idx;
-    if selected || state.nav_hover[idx] {
-        let brush = CreateSolidBrush(if selected {
-            state.sel_col
-        } else {
-            state.hover_col
-        });
-        let old_pen = SelectObject(hdc, GetStockObject(NULL_PEN));
-        let old_brush = SelectObject(hdc, brush);
-        let radius = scale(12, state.dpi);
-        RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, radius, radius);
-        SelectObject(hdc, old_brush);
-        SelectObject(hdc, old_pen);
-        DeleteObject(brush);
+    let dpi = state.dpi;
+    let (item_h, _, stride) = nav_item_metrics(dpi);
+    let item_hf = item_h as f32;
+    let pill_r = scale(8, dpi) as f32;
+    let cur_y = state.nav_anim_cur_y;
+    let icon_sz = scale(14, dpi) as f32;
+    let icon_x = scale(12, dpi) as f32;
+
+    // 纯 GDI+ 阶段：悬停胶囊 + 滑动选中胶囊 + 强调竖条 + 6 个图标
+    let mut g: *mut GpGraphics = null_mut();
+    if GdipCreateFromHDC(mem_dc, &mut g) == 0 && !g.is_null() {
+        GdipSetSmoothingMode(g, SmoothingModeHighQuality);
+
+        // 1. 悬停项圆角底（非当前选中项）
+        if let Some(hov) = state.nav_hover_idx {
+            if hov != state.page && hov < NAV_TITLES.len() {
+                let hy = (hov as i32 * stride) as f32;
+                let mut hp: *mut GpPath = null_mut();
+                if GdipCreatePath(FillModeAlternate, &mut hp) == 0 && !hp.is_null() {
+                    add_round_rect_path(hp, 0.0, hy, w as f32, item_hf, pill_r);
+                    let mut hfill: *mut GpSolidFill = null_mut();
+                    if GdipCreateSolidFill(colorref_to_argb(state.hover_col), &mut hfill) == 0
+                        && !hfill.is_null()
+                    {
+                        GdipFillPath(g, hfill as *mut GpBrush, hp);
+                        GdipDeleteBrush(hfill as *mut GpBrush);
+                    }
+                    GdipDeletePath(hp);
+                }
+            }
+        }
+
+        // 2. 滑动中的选中胶囊
+        let mut sp: *mut GpPath = null_mut();
+        if GdipCreatePath(FillModeAlternate, &mut sp) == 0 && !sp.is_null() {
+            add_round_rect_path(sp, 0.0, cur_y, w as f32, item_hf, pill_r);
+            let mut sfill: *mut GpSolidFill = null_mut();
+            if GdipCreateSolidFill(colorref_to_argb(state.sel_col), &mut sfill) == 0
+                && !sfill.is_null()
+            {
+                GdipFillPath(g, sfill as *mut GpBrush, sp);
+                GdipDeleteBrush(sfill as *mut GpBrush);
+            }
+            GdipDeletePath(sp);
+        }
+
+        // 3. 左侧圆角强调竖条（滑动中段动态微拉伸）
+        let bar_w = scale(3, dpi).max(2) as f32;
+        let bar_h = (scale(16, dpi) as f32 + scale(5, dpi) as f32 * state.nav_anim_stretch)
+            .min(item_hf - scale(4, dpi) as f32);
+        let bar_x = scale(3, dpi) as f32;
+        let bar_y = cur_y + (item_hf - bar_h) * 0.5;
+        let mut bp: *mut GpPath = null_mut();
+        if GdipCreatePath(FillModeAlternate, &mut bp) == 0 && !bp.is_null() {
+            add_round_rect_path(bp, bar_x, bar_y, bar_w, bar_h, bar_w * 0.5);
+            let mut bfill: *mut GpSolidFill = null_mut();
+            if GdipCreateSolidFill(colorref_to_argb(state.accent_col), &mut bfill) == 0
+                && !bfill.is_null()
+            {
+                GdipFillPath(g, bfill as *mut GpBrush, bp);
+                GdipDeleteBrush(bfill as *mut GpBrush);
+            }
+            GdipDeletePath(bp);
+        }
+
+        // 4. 6 个导航图标（随胶囊重叠度平滑插值颜色）
+        for i in 0..NAV_TITLES.len() {
+            let item_y = (i as i32 * stride) as f32;
+            let active_weight = (1.0 - (cur_y - item_y).abs() / item_hf).clamp(0.0, 1.0);
+            let icon_col = blend_color(state.muted_col, state.text_col, active_weight);
+            let icon_y = item_y + (item_hf - icon_sz) * 0.5;
+            draw_nav_icon_g(g, i, icon_x, icon_y, icon_sz, dpi, icon_col);
+        }
+
+        GdipDeleteGraphics(g);
     }
 
-    let icon_size = scale(14, state.dpi) as f32;
-    let icon_x = (rc.left + scale(12, state.dpi)) as f32;
-    let icon_y = rc.top as f32 + ((rc.bottom - rc.top) as f32 - icon_size) * 0.5;
-    let icon_col = if selected {
-        state.text_col
-    } else {
-        state.muted_col
-    };
-    draw_nav_icon(hdc, idx, icon_x, icon_y, icon_size, state.dpi, icon_col);
+    // 纯 GDI 阶段：绘制 6 个导航标题
+    SetBkMode(mem_dc, TRANSPARENT as i32);
+    let old_font = SelectObject(mem_dc, state.font);
+    let text_left = scale(34, dpi);
+    let text_right = (w - scale(8, dpi)).max(text_left);
+    for (i, title) in NAV_TITLES.iter().enumerate() {
+        let item_top = i as i32 * stride;
+        let item_y = item_top as f32;
+        let active_weight = (1.0 - (cur_y - item_y).abs() / item_hf).clamp(0.0, 1.0);
+        let base_inactive = blend_color(state.text_col, state.muted_col, 0.35);
+        let text_col = blend_color(base_inactive, state.text_col, active_weight);
+        SelectObject(
+            mem_dc,
+            if i == state.page {
+                state.bold_font
+            } else {
+                state.font
+            },
+        );
+        SetTextColor(mem_dc, text_col);
+        let mut wide = to_wide(title);
+        let mut trc = RECT {
+            left: text_left,
+            top: item_top,
+            right: text_right,
+            bottom: item_top + item_h,
+        };
+        DrawTextW(
+            mem_dc,
+            wide.as_mut_ptr(),
+            -1,
+            &mut trc,
+            DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX,
+        );
+    }
+    SelectObject(mem_dc, old_font);
 
-    SetBkMode(hdc, TRANSPARENT as i32);
-    SelectObject(hdc, if selected { state.bold_font } else { state.font });
-    SetTextColor(
-        hdc,
-        if selected {
-            state.text_col
-        } else {
-            blend_color(state.text_col, state.muted_col, 0.35)
-        },
-    );
-    let mut wide = to_wide(NAV_TITLES[idx]);
-    let mut text_rect = RECT {
-        left: rc.left + scale(34, state.dpi),
-        right: rc.right - scale(8, state.dpi),
-        top: rc.top,
-        bottom: rc.bottom,
-    };
-    DrawTextW(
-        hdc,
-        wide.as_mut_ptr(),
-        -1,
-        &mut text_rect,
-        DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX,
-    );
+    BitBlt(hdc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY);
+    SelectObject(mem_dc, old_bmp);
+    DeleteObject(bmp);
+    DeleteDC(mem_dc);
 }
 
-unsafe extern "system" fn nav_item_proc(
+unsafe fn nav_hit_test(y: i32, dpi: u32) -> Option<usize> {
+    if y < 0 {
+        return None;
+    }
+    let (item_h, _, stride) = nav_item_metrics(dpi);
+    let idx = (y / stride) as usize;
+    if idx < NAV_TITLES.len() && (y % stride) < item_h {
+        Some(idx)
+    } else {
+        None
+    }
+}
+
+unsafe extern "system" fn nav_panel_proc(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
@@ -4794,39 +4965,50 @@ unsafe extern "system" fn nav_item_proc(
         return DefWindowProcW(hwnd, msg, wparam, lparam);
     }
     let state = &mut *state_ptr;
-    let Some(idx) = state.nav.iter().position(|&h| h == hwnd) else {
-        return DefWindowProcW(hwnd, msg, wparam, lparam);
-    };
     match msg {
         WM_ERASEBKGND => 1,
+        WM_SETCURSOR => {
+            SetCursor(LoadCursorW(null_mut(), IDC_HAND));
+            1
+        }
         WM_PAINT => {
             let mut ps: PAINTSTRUCT = std::mem::zeroed();
             let hdc = BeginPaint(hwnd, &mut ps);
-            paint_nav_item(hdc, hwnd, state, idx);
+            paint_nav_panel(hdc, hwnd, state);
             EndPaint(hwnd, &ps);
             0
         }
         WM_MOUSEMOVE => {
-            if !state.nav_hover[idx] {
-                state.nav_hover[idx] = true;
+            if !state.nav_tracking_leave {
+                state.nav_tracking_leave = true;
                 let mut tme: TRACKMOUSEEVENT = std::mem::zeroed();
                 tme.cbSize = std::mem::size_of::<TRACKMOUSEEVENT>() as u32;
                 tme.dwFlags = TME_LEAVE;
                 tme.hwndTrack = hwnd;
                 TrackMouseEvent(&mut tme);
+            }
+            let y = ((lparam >> 16) as i16) as i32;
+            let hit = nav_hit_test(y, state.dpi);
+            if state.nav_hover_idx != hit {
+                state.nav_hover_idx = hit;
                 InvalidateRect(hwnd, null_mut(), 0);
             }
             0
         }
         WM_MOUSELEAVE => {
-            state.nav_hover[idx] = false;
-            InvalidateRect(hwnd, null_mut(), 0);
+            state.nav_tracking_leave = false;
+            if state.nav_hover_idx.take().is_some() {
+                InvalidateRect(hwnd, null_mut(), 0);
+            }
             0
         }
         WM_LBUTTONDOWN => {
-            let parent = GetParent(hwnd);
-            if !parent.is_null() {
-                SendMessageW(parent, WM_APP_SETTINGS_PAGE, idx, 0);
+            let y = ((lparam >> 16) as i16) as i32;
+            if let Some(idx) = nav_hit_test(y, state.dpi) {
+                let parent = GetParent(hwnd);
+                if !parent.is_null() {
+                    SendMessageW(parent, WM_APP_SETTINGS_PAGE, idx, 0);
+                }
             }
             0
         }
@@ -7392,6 +7574,30 @@ unsafe extern "system" fn settings_dialog_proc(
             refresh_dav_status(state.dav_status);
             0
         }
+        WM_TIMER if wparam == TIMER_NAV_ANIM => {
+            let done = match state.nav_anim_start {
+                Some(start) => {
+                    let elapsed = start.elapsed().as_secs_f32() * 1000.0;
+                    let t = (elapsed / NAV_ANIM_MS).clamp(0.0, 1.0);
+                    let eased = 1.0 - (1.0 - t).powi(3);
+                    state.nav_anim_cur_y = state.nav_anim_from_y
+                        + (state.nav_anim_to_y - state.nav_anim_from_y) * eased;
+                    state.nav_anim_stretch = (t * std::f32::consts::PI).sin().max(0.0);
+                    t >= 1.0
+                }
+                None => true,
+            };
+            if done {
+                state.nav_anim_cur_y = state.nav_anim_to_y;
+                state.nav_anim_stretch = 0.0;
+                state.nav_anim_start = None;
+                KillTimer(hwnd, TIMER_NAV_ANIM);
+            }
+            if !state.nav_panel.is_null() {
+                InvalidateRect(state.nav_panel, null_mut(), 0);
+            }
+            0
+        }
         WM_ERASEBKGND => 1,
         WM_SIZE => {
             InvalidateRect(hwnd, null_mut(), 0);
@@ -7963,8 +8169,13 @@ unsafe extern "system" fn settings_dialog_proc(
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_CLOSE => {
+            KillTimer(hwnd, TIMER_NAV_ANIM);
             state.result = None;
             state.done = true;
+            0
+        }
+        WM_DESTROY => {
+            KillTimer(hwnd, TIMER_NAV_ANIM);
             0
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
