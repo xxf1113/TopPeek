@@ -30,13 +30,14 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
     GetWindowLongPtrW, GetWindowRect, KillTimer, LoadCursorW, PostQuitMessage, RegisterClassExW,
     SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, ShowWindow, TranslateMessage,
-    CREATESTRUCTW, CS_DROPSHADOW, GWLP_USERDATA, IDC_ARROW, IDC_HAND, MSG, SW_SHOW, WA_INACTIVE,
-    WM_ACTIVATE, WM_CANCELMODE, WM_CREATE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CREATESTRUCTW, CS_DROPSHADOW, GWLP_USERDATA, IDC_ARROW, IDC_HAND, MA_NOACTIVATE, MSG, SW_SHOW,
+    SW_SHOWNOACTIVATE, WA_INACTIVE, WM_ACTIVATE, WM_CANCELMODE, WM_CREATE, WM_DESTROY,
+    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -86,7 +87,9 @@ pub enum MenuItem {
 
 const MENU_CLASS: &str = "TopPeekContextMenu";
 const TIMER_OPEN_SUBMENU: usize = 1;
+const TIMER_CLOSE_SUBMENU: usize = 2;
 const SUBMENU_DELAY_MS: u32 = 120;
+const SUBMENU_CLOSE_DELAY_MS: u32 = 220;
 const CLEARTYPE_NATURAL_QUALITY: u32 = 6;
 
 const fn rgb(r: u8, g: u8, b: u8) -> u32 {
@@ -590,12 +593,14 @@ fn hit_test(data: &MenuWindowData, x: i32, y: i32) -> Option<HoverTarget> {
             return Some(HoverTarget::Quick(i));
         }
     }
-    for (i, rc) in data.row_rects.iter().enumerate() {
-        if pt_in_rect(rc, x, y) {
-            if !matches!(data.items.get(i), Some(MenuItem::Separator)) {
-                return Some(HoverTarget::Row(i));
+    if x >= 0 && x < data.width {
+        for (i, rc) in data.row_rects.iter().enumerate() {
+            if y >= rc.top && y < rc.bottom {
+                if !matches!(data.items.get(i), Some(MenuItem::Separator)) {
+                    return Some(HoverTarget::Row(i));
+                }
+                return None;
             }
-            return None;
         }
     }
     None
@@ -658,10 +663,9 @@ unsafe fn open_submenu_for_row(parent: &mut MenuWindowData, row_idx: usize) {
         }
     };
 
-    let gap = scale(2, session.dpi);
-    let mut sx = wr.right + gap;
+    let mut sx = wr.right;
     if sx + sub_w > work.right - 4 {
-        sx = wr.left - sub_w - gap;
+        sx = wr.left - sub_w;
     }
     sx = sx.clamp(work.left + 4, (work.right - sub_w - 4).max(work.left + 4));
     let mut sy = wr.top + row_rc.top - scale(6, session.dpi);
@@ -691,7 +695,7 @@ unsafe fn open_submenu_for_row(parent: &mut MenuWindowData, row_idx: usize) {
     (*sub_ptr).hwnd = hwnd;
     session.sub_hwnd = hwnd;
     session.sub_owner_row = Some(row_idx);
-    ShowWindow(hwnd, SW_SHOW);
+    ShowWindow(hwnd, SW_SHOWNOACTIVATE);
 }
 
 unsafe fn create_menu_window(
@@ -1166,6 +1170,7 @@ unsafe extern "system" fn menu_wnd_proc(
 
     match msg {
         WM_ERASEBKGND => 1,
+        WM_MOUSEACTIVATE if data.is_submenu => MA_NOACTIVATE as LRESULT,
         WM_SETCURSOR => {
             let cur = if data.hover.is_some_and(|t| target_enabled(data, t)) {
                 IDC_HAND
@@ -1191,6 +1196,12 @@ unsafe extern "system" fn menu_wnd_proc(
                 tme.hwndTrack = hwnd;
                 TrackMouseEvent(&mut tme);
             }
+            if data.is_submenu {
+                let root = (*data.session).root_hwnd;
+                if !root.is_null() {
+                    KillTimer(root, TIMER_CLOSE_SUBMENU);
+                }
+            }
             let x = (lparam as i16) as i32;
             let y = ((lparam >> 16) as i16) as i32;
             let new_hover = hit_test(data, x, y);
@@ -1198,17 +1209,23 @@ unsafe extern "system" fn menu_wnd_proc(
                 data.hover = new_hover;
                 InvalidateRect(hwnd, null_mut(), 0);
                 if !data.is_submenu {
+                    let session = &mut *data.session;
                     match new_hover {
                         Some(HoverTarget::Row(r))
                             if matches!(data.items.get(r), Some(MenuItem::Submenu { .. })) =>
                         {
-                            data.pending_sub_row = Some(r);
-                            SetTimer(hwnd, TIMER_OPEN_SUBMENU, SUBMENU_DELAY_MS, None);
+                            KillTimer(hwnd, TIMER_CLOSE_SUBMENU);
+                            if session.sub_owner_row != Some(r) {
+                                data.pending_sub_row = Some(r);
+                                SetTimer(hwnd, TIMER_OPEN_SUBMENU, SUBMENU_DELAY_MS, None);
+                            }
                         }
                         _ => {
                             KillTimer(hwnd, TIMER_OPEN_SUBMENU);
                             data.pending_sub_row = None;
-                            close_submenu(&mut *data.session);
+                            if !session.sub_hwnd.is_null() {
+                                SetTimer(hwnd, TIMER_CLOSE_SUBMENU, SUBMENU_CLOSE_DELAY_MS, None);
+                            }
                         }
                     }
                 }
@@ -1236,6 +1253,25 @@ unsafe extern "system" fn menu_wnd_proc(
             }
             0
         }
+        WM_TIMER if wparam == TIMER_CLOSE_SUBMENU => {
+            KillTimer(hwnd, TIMER_CLOSE_SUBMENU);
+            let session = &mut *data.session;
+            if !session.sub_hwnd.is_null() {
+                let mut pt: POINT = std::mem::zeroed();
+                let mut sub_rc: RECT = std::mem::zeroed();
+                let in_sub = GetCursorPos(&mut pt) != 0
+                    && GetWindowRect(session.sub_hwnd, &mut sub_rc) != 0
+                    && pt_in_rect(&sub_rc, pt.x, pt.y);
+                let on_owner = session
+                    .sub_owner_row
+                    .is_some_and(|r| data.hover == Some(HoverTarget::Row(r)));
+                if !in_sub && !on_owner {
+                    close_submenu(session);
+                    InvalidateRect(hwnd, null_mut(), 0);
+                }
+            }
+            0
+        }
         WM_LBUTTONDOWN => 0,
         WM_LBUTTONUP => {
             let x = (lparam as i16) as i32;
@@ -1252,8 +1288,35 @@ unsafe extern "system" fn menu_wnd_proc(
         }
         WM_KEYDOWN => {
             let vk = wparam as u16;
+            let session = &mut *data.session;
+            // 若子菜单已展开，将键盘导航优先路由到子菜单
+            if !data.is_submenu && !session.sub_hwnd.is_null() {
+                let sub_hwnd = session.sub_hwnd;
+                if vk == VK_ESCAPE || vk == VK_LEFT {
+                    close_submenu(session);
+                    InvalidateRect(hwnd, null_mut(), 0);
+                    return 0;
+                }
+                let sub_ptr = GetWindowLongPtrW(sub_hwnd, GWLP_USERDATA) as *mut MenuWindowData;
+                if !sub_ptr.is_null() {
+                    let sub_data = &mut *sub_ptr;
+                    if vk == VK_UP || vk == VK_DOWN {
+                        let dir = if vk == VK_DOWN { 1 } else { -1 };
+                        if let Some(next) = step_row_hover(sub_data, dir) {
+                            sub_data.hover = Some(next);
+                            InvalidateRect(sub_hwnd, null_mut(), 0);
+                        }
+                        return 0;
+                    }
+                    if vk == VK_RETURN {
+                        if let Some(target) = sub_data.hover {
+                            activate_target(sub_data, target);
+                        }
+                        return 0;
+                    }
+                }
+            }
             if vk == VK_ESCAPE {
-                let session = &mut *data.session;
                 if data.is_submenu {
                     close_submenu(session);
                 } else {
@@ -1279,7 +1342,7 @@ unsafe extern "system" fn menu_wnd_proc(
                 return 0;
             }
             if vk == VK_LEFT && data.is_submenu {
-                close_submenu(&mut *data.session);
+                close_submenu(session);
                 return 0;
             }
             if vk == VK_RETURN {
@@ -1308,6 +1371,7 @@ unsafe extern "system" fn menu_wnd_proc(
         }
         WM_DESTROY => {
             KillTimer(hwnd, TIMER_OPEN_SUBMENU);
+            KillTimer(hwnd, TIMER_CLOSE_SUBMENU);
             let _ = Box::from_raw(data_ptr);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             0
