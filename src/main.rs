@@ -3362,12 +3362,37 @@ impl AppState {
                         self.cfg.theme,
                     ) {
                         let url_changed = res.url != cur_url;
-                        self.cfg.sites[idx].name = res.name;
+                        let name_changed = res.name != cur_name;
+                        self.cfg.sites[idx].name = res.name.clone();
                         self.cfg.sites[idx].url = res.url.clone();
                         self.cfg.sites[idx].hotkey = res.hotkey;
                         self.cfg.sites[idx].auto_focus = res.auto_focus;
                         if idx < self.site_urls.len() {
                             self.site_urls[idx] = res.url;
+                        }
+                        if name_changed {
+                            if self.cfg.screenshot_target_site == cur_name {
+                                self.cfg.screenshot_target_site = res.name.clone();
+                                let _ = update_ini_key(
+                                    &self.cfg_path,
+                                    "Behavior",
+                                    "ScreenshotTargetSite",
+                                    &self.cfg.screenshot_target_site,
+                                );
+                            }
+                            let mut prompts_changed = false;
+                            for prompt in &mut self.cfg.screenshot_prompts {
+                                if prompt.target_site.as_deref() == Some(cur_name.as_str()) {
+                                    prompt.target_site = Some(res.name.clone());
+                                    prompts_changed = true;
+                                }
+                            }
+                            if prompts_changed {
+                                let _ = save_ini_screenshot_prompts(
+                                    &self.cfg_path,
+                                    &self.cfg.screenshot_prompts,
+                                );
+                            }
                         }
                         if url_changed && !self.webview_mode() {
                             if let Some(old_h) = self.site_hwnds[idx].take() {

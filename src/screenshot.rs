@@ -1761,8 +1761,26 @@ unsafe fn handle_bar_action(hwnd: HWND, state: &mut OverlayState, action: BarAct
             }
         }
         BarAction::Prompt(idx) => {
-            let prompt = state.prompts.get(idx).map(|item| item.prompt.clone());
-            finish_confirm(hwnd, state, prompt);
+            if let Some(item) = state.prompts.get(idx) {
+                let prompt = Some(item.prompt.clone());
+                if let Some(target_name) = item
+                    .target_site
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    if let Some(site_idx) = state
+                        .site_names
+                        .iter()
+                        .position(|name| name == target_name)
+                    {
+                        state.selected_site_idx = site_idx;
+                    }
+                }
+                finish_confirm(hwnd, state, prompt);
+            } else {
+                finish_confirm(hwnd, state, None);
+            }
         }
         BarAction::TargetSite => {
             state.site_menu_mode = SiteMenuMode::SelectOnly;

@@ -2710,6 +2710,11 @@ unsafe fn sync_screenshot_target_combo(
         if state.screenshot_target_draft == old_name {
             state.screenshot_target_draft = new_name.to_string();
         }
+        for prompt in &mut state.screenshot_prompts_draft {
+            if prompt.target_site.as_deref() == Some(old_name) {
+                prompt.target_site = Some(new_name.to_string());
+            }
+        }
     }
     if !state.page_built[PAGE_HOTKEYS] || state.screenshot_target_combo.is_null() {
         return;
@@ -6038,12 +6043,33 @@ struct PromptManagerState {
     font: HFONT,
     list: HWND,
     name_edit: HWND,
+    target_combo: HWND,
     text_edit: HWND,
+    site_names: Vec<String>,
     prompts: Vec<ScreenshotPrompt>,
     selected: Option<usize>,
     syncing: bool,
     done: bool,
     result: Option<Vec<ScreenshotPrompt>>,
+}
+
+fn pm_list_item_text(item: &ScreenshotPrompt) -> String {
+    let label = item.label.trim();
+    let base = if label.is_empty() {
+        "（未命名）"
+    } else {
+        label
+    };
+    if let Some(site) = item
+        .target_site
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        format!("{base}  [{site}]")
+    } else {
+        base.to_string()
+    }
 }
 
 unsafe fn pm_set_multiline(hwnd: HWND, text: &str) {
@@ -6061,9 +6087,8 @@ unsafe fn pm_get_multiline(hwnd: HWND) -> String {
 unsafe fn pm_refresh_list(state: &PromptManagerState) {
     SendMessageW(state.list, LB_RESETCONTENT, 0, 0);
     for item in &state.prompts {
-        let label = item.label.trim();
-        let shown = if label.is_empty() { "（未命名）" } else { label };
-        let wide_label = to_wide(shown);
+        let shown = pm_list_item_text(item);
+        let wide_label = to_wide(&shown);
         SendMessageW(state.list, LB_ADDSTRING, 0, wide_label.as_ptr() as LPARAM);
     }
     if let Some(idx) = state.selected {
@@ -6078,9 +6103,17 @@ unsafe fn pm_load_selected(state: &mut PromptManagerState) {
     if let Some(item) = state.selected.and_then(|idx| state.prompts.get(idx)) {
         SetWindowTextW(state.name_edit, to_wide(&item.label).as_ptr());
         pm_set_multiline(state.text_edit, &item.prompt);
+        let sel = item
+            .target_site
+            .as_deref()
+            .and_then(|name| state.site_names.iter().position(|s| s == name))
+            .map(|idx| idx + 1)
+            .unwrap_or(0);
+        combo_select(state.target_combo, sel);
     } else {
         SetWindowTextW(state.name_edit, to_wide("").as_ptr());
         SetWindowTextW(state.text_edit, to_wide("").as_ptr());
+        combo_select(state.target_combo, 0);
     }
     state.syncing = false;
 }
@@ -6097,11 +6130,17 @@ unsafe fn pm_sync_current(state: &mut PromptManagerState) {
     }
     let label = get_text(state.name_edit);
     let prompt = pm_get_multiline(state.text_edit);
+    let combo_sel = combo_index(state.target_combo);
+    let target_site = if combo_sel == 0 {
+        None
+    } else {
+        state.site_names.get(combo_sel - 1).cloned()
+    };
     state.prompts[idx].label = label;
     state.prompts[idx].prompt = prompt;
-    let label = state.prompts[idx].label.trim();
-    let shown = if label.is_empty() { "（未命名）" } else { label };
-    let wide_label = to_wide(shown);
+    state.prompts[idx].target_site = target_site;
+    let shown = pm_list_item_text(&state.prompts[idx]);
+    let wide_label = to_wide(&shown);
     state.syncing = true;
     SendMessageW(state.list, LB_DELETESTRING, idx, 0);
     SendMessageW(
@@ -6209,6 +6248,10 @@ unsafe extern "system" fn prompt_manager_proc(
                 pm_sync_current(state);
                 return 0;
             }
+            if notify == CBN_SELCHANGE && ctrl == state.target_combo {
+                pm_sync_current(state);
+                return 0;
+            }
             if notify == LBN_SELCHANGE && ctrl == state.list {
                 let cur = SendMessageW(state.list, LB_GETCURSEL, 0, 0);
                 state.selected = if cur >= 0 && (cur as usize) < state.prompts.len() {
@@ -6225,6 +6268,7 @@ unsafe extern "system" fn prompt_manager_proc(
                     state.prompts.push(ScreenshotPrompt {
                         label: "新提示词".to_string(),
                         prompt: String::new(),
+                        target_site: None,
                     });
                     state.selected = Some(state.prompts.len() - 1);
                     pm_refresh_list(state);
@@ -6298,6 +6342,12 @@ unsafe extern "system" fn prompt_manager_proc(
                         .map(|item| ScreenshotPrompt {
                             label: item.label.trim().to_string(),
                             prompt: item.prompt.trim().to_string(),
+                            target_site: item
+                                .target_site
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(|s| s.to_string()),
                         })
                         .collect::<Vec<_>>();
                     state.result = Some(cleaned);
@@ -6330,6 +6380,7 @@ unsafe extern "system" fn prompt_manager_proc(
 unsafe fn show_prompt_manager_dialog(
     owner: HWND,
     initial: &[ScreenshotPrompt],
+    site_names: &[String],
     dark_mode: bool,
     dpi: u32,
 ) -> Option<Vec<ScreenshotPrompt>> {
@@ -6357,7 +6408,9 @@ unsafe fn show_prompt_manager_dialog(
         font,
         list: null_mut(),
         name_edit: null_mut(),
+        target_combo: null_mut(),
         text_edit: null_mut(),
+        site_names: site_names.to_vec(),
         prompts: initial.to_vec(),
         selected: if initial.is_empty() { None } else { Some(0) },
         syncing: false,
@@ -6375,8 +6428,8 @@ unsafe fn show_prompt_manager_dialog(
     wc.lpszClassName = class_name.as_ptr();
     RegisterClassExW(&wc);
 
-    let want_cw = scale(540, dpi);
-    let want_ch = scale(400, dpi);
+    let want_cw = scale(560, dpi);
+    let want_ch = scale(452, dpi);
     let hwnd = CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_DLGMODALFRAME,
         class_name.as_ptr(),
@@ -6452,7 +6505,7 @@ unsafe fn show_prompt_manager_dialog(
     let margin = scale(14, dpi);
     let bottom_h = scale(30, dpi);
     let bottom_y = ch - margin - bottom_h;
-    let list_w = scale(150, dpi);
+    let list_w = scale(170, dpi);
     let small_h = scale(26, dpi);
     let small_gap = scale(6, dpi);
     let list_top = margin;
@@ -6463,13 +6516,24 @@ unsafe fn show_prompt_manager_dialog(
     let label_h = scale(20, dpi);
     let edit_h = scale(26, dpi);
     let name_edit_y = margin + label_h;
-    let prompt_label_y = name_edit_y + edit_h + scale(12, dpi);
+    let target_label_y = name_edit_y + edit_h + scale(12, dpi);
+    let target_combo_y = target_label_y + label_h;
+    let prompt_label_y = target_combo_y + scale(28, dpi) + scale(12, dpi);
     let prompt_edit_y = prompt_label_y + label_h;
     let prompt_h = (bottom_y - scale(10, dpi) - prompt_edit_y).max(scale(80, dpi));
 
     let st = &mut *state_ptr;
     let name_label = mk_static(hwnd, "按钮名称", right_x, margin, right_w, label_h);
     apply_font(name_label, st.font);
+    let target_label = mk_static(
+        hwnd,
+        "目标站点（可选）",
+        right_x,
+        target_label_y,
+        right_w,
+        label_h,
+    );
+    apply_font(target_label, st.font);
     let prompt_label = mk_static(
         hwnd,
         "提示词内容",
@@ -6524,6 +6588,21 @@ unsafe fn show_prompt_manager_dialog(
     );
     apply_font(name_edit, st.font);
     st.name_edit = name_edit;
+
+    let mut combo_items: Vec<&str> = Vec::with_capacity(st.site_names.len() + 1);
+    combo_items.push("跟随默认站点");
+    for name in &st.site_names {
+        combo_items.push(name.as_str());
+    }
+    let target_combo = mk_combo(hwnd, right_x, target_combo_y, right_w, &combo_items, dpi);
+    if !target_combo.is_null() {
+        apply_font(target_combo, st.font);
+        if let Some(set) = theme_fn {
+            let class = to_wide("DarkMode_CFD");
+            set(target_combo, class.as_ptr(), null_mut());
+        }
+    }
+    st.target_combo = target_combo;
 
     let prompt_edit = CreateWindowExW(
         WS_EX_CLIENTEDGE,
@@ -7423,17 +7502,23 @@ unsafe extern "system" fn settings_dialog_proc(
             return 0;
         }
         if id == ID_MANAGE_SHOT_PROMPTS {
-            let (initial, dark_mode, dpi) = {
+            let (initial, site_names, dark_mode, dpi) = {
                 let state = &mut *state_ptr;
                 end_recording(state);
+                let names = state
+                    .sites_draft
+                    .iter()
+                    .map(|s| s.name.clone())
+                    .collect::<Vec<_>>();
                 (
                     state.screenshot_prompts_draft.clone(),
+                    names,
                     state.bg_col == COL_DARK_BG,
                     state.dpi,
                 )
             };
             EnableWindow(hwnd, 0);
-            let updated = show_prompt_manager_dialog(hwnd, &initial, dark_mode, dpi);
+            let updated = show_prompt_manager_dialog(hwnd, &initial, &site_names, dark_mode, dpi);
             EnableWindow(hwnd, 1);
             if let Some(items) = updated {
                 (*state_ptr).screenshot_prompts_draft = items;

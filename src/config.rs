@@ -38,6 +38,7 @@ pub struct SiteEntry {
 pub struct ScreenshotPrompt {
     pub label: String,
     pub prompt: String,
+    pub target_site: Option<String>,
 }
 
 pub fn default_screenshot_prompts() -> Vec<ScreenshotPrompt> {
@@ -45,14 +46,17 @@ pub fn default_screenshot_prompts() -> Vec<ScreenshotPrompt> {
         ScreenshotPrompt {
             label: "讲解".to_string(),
             prompt: "详细讲解这道题".to_string(),
+            target_site: None,
         },
         ScreenshotPrompt {
             label: "整理".to_string(),
             prompt: "整理，简单符号用unicode，公式行内用 $...$，独立公式用 $$...$$".to_string(),
+            target_site: None,
         },
         ScreenshotPrompt {
             label: "翻译".to_string(),
             prompt: "翻译成自然流畅的中文".to_string(),
+            target_site: None,
         },
     ]
 }
@@ -611,15 +615,17 @@ pub fn parse_ini(content: &str) -> Config {
                 }
             }
             "screenshotprompts" => {
-                if let Some((label, prompt)) = val.split_once('|') {
+                if let Some((label, rest)) = val.split_once('|') {
                     let label = label.trim();
                     if !label.is_empty() {
+                        let (prompt_raw, target_site) = split_prompt_target_site(rest);
                         raw_prompts.push((
                             key.parse::<i32>().ok(),
                             idx,
                             ScreenshotPrompt {
                                 label: label.to_string(),
-                                prompt: unescape_prompt_value(prompt),
+                                prompt: unescape_prompt_value(prompt_raw),
+                                target_site,
                             },
                         ));
                     }
@@ -1033,6 +1039,7 @@ pub fn escape_prompt_value(s: &str) -> String {
             '\r' => {}
             '\\' => out.push_str("\\\\"),
             '\n' => out.push_str("\\n"),
+            '|' => out.push_str("\\|"),
             _ => out.push(ch),
         }
     }
@@ -1047,6 +1054,7 @@ pub fn unescape_prompt_value(s: &str) -> String {
             match chars.next() {
                 Some('n') => out.push('\n'),
                 Some('\\') => out.push('\\'),
+                Some('|') => out.push('|'),
                 Some(other) => {
                     out.push('\\');
                     out.push(other);
@@ -1058,6 +1066,36 @@ pub fn unescape_prompt_value(s: &str) -> String {
         }
     }
     out
+}
+
+fn split_prompt_target_site(rest: &str) -> (&str, Option<String>) {
+    let bytes = rest.as_bytes();
+    let mut i = 0;
+    let mut split_at: Option<usize> = None;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        if bytes[i] == b'|' && i + 1 < bytes.len() && bytes[i + 1] == b'@' {
+            split_at = Some(i);
+            i += 2;
+            continue;
+        }
+        i += 1;
+    }
+    if let Some(pos) = split_at {
+        let prompt_part = &rest[..pos];
+        let site = rest[pos + 2..].trim();
+        let target_site = if site.is_empty() {
+            None
+        } else {
+            Some(site.to_string())
+        };
+        (prompt_part, target_site)
+    } else {
+        (rest, None)
+    }
 }
 
 pub fn save_ini_screenshot_prompts(path: &Path, prompts: &[ScreenshotPrompt]) -> bool {
@@ -1075,12 +1113,21 @@ pub fn save_ini_screenshot_prompts(path: &Path, prompts: &[ScreenshotPrompt]) ->
 
     let append_prompt_lines = |dst: &mut Vec<String>| {
         for (idx, item) in prompts.iter().enumerate() {
-            dst.push(format!(
-                "{}={}|{}",
-                idx + 1,
-                item.label,
-                escape_prompt_value(&item.prompt)
-            ));
+            let escaped = escape_prompt_value(&item.prompt);
+            let target = item
+                .target_site
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let Some(site) = target {
+                let clean_site: String = site
+                    .chars()
+                    .filter(|&c| c != '\r' && c != '\n')
+                    .collect();
+                dst.push(format!("{}={}|{}|@{}", idx + 1, item.label, escaped, clean_site));
+            } else {
+                dst.push(format!("{}={}|{}", idx + 1, item.label, escaped));
+            }
         }
     };
 
@@ -1848,5 +1895,38 @@ mod tests {
         );
         assert_eq!(format_theme(Theme::Light), "light");
         assert_eq!(format_theme(Theme::Dark), "dark");
+    }
+
+    #[test]
+    fn screenshot_prompts_target_site_roundtrip_and_compat() {
+        // 旧格式（含未转义竖线）向下兼容
+        let legacy = "[ScreenshotPrompts]\n1=整理|把 A | B 整理成表格\n2=讲解|详细讲解\n";
+        let cfg = parse_ini(legacy);
+        assert_eq!(cfg.screenshot_prompts.len(), 2);
+        assert_eq!(cfg.screenshot_prompts[0].label, "整理");
+        assert_eq!(cfg.screenshot_prompts[0].prompt, "把 A | B 整理成表格");
+        assert_eq!(cfg.screenshot_prompts[0].target_site, None);
+
+        // 带目标站点绑定与转义字符往返读写
+        let dir = std::env::temp_dir().join("tophover_prompts_target_test.ini");
+        fs::write(&dir, "[ScreenshotPrompts]\n").unwrap();
+        let prompts = vec![
+            ScreenshotPrompt {
+                label: "整理".to_string(),
+                prompt: "第一行\n含 | 和 |@符号".to_string(),
+                target_site: Some("DeepSeek".to_string()),
+            },
+            ScreenshotPrompt {
+                label: "翻译".to_string(),
+                prompt: "翻译成中文".to_string(),
+                target_site: None,
+            },
+        ];
+        assert!(save_ini_screenshot_prompts(&dir, &prompts));
+        let saved = fs::read_to_string(&dir).unwrap();
+        let _ = fs::remove_file(&dir);
+        assert!(saved.contains("|@DeepSeek"));
+        let reparsed = parse_ini(&saved);
+        assert_eq!(reparsed.screenshot_prompts, prompts);
     }
 }
