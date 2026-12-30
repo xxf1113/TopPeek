@@ -2714,7 +2714,7 @@ impl AppState {
             if matches!(self.panel_state, PanelState::Shown) {
                 if self.webview_mode() {
                     if let Some(host) = &mut self.host {
-                        host.set_geometry(&self.geom, self.mon.top);
+                        host.set_geometry_live(&self.geom, self.mon.top);
                     }
                     if let Some(tb) = &mut self.tab_bar {
                         tb.position(&self.geom, self.mon.top, true);

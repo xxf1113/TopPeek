@@ -752,21 +752,30 @@ impl HostCore {
         }
     }
 
-    /// 所有已创建的站点统一应用当前网页区 bounds，避免后台标签尺寸滞留导致切回时重排黑闪。
-    fn apply_bounds_all(&self) {
-        for session in &self.sessions {
-            let Some(ctrl) = &session.controller else {
-                continue;
-            };
-            unsafe {
-                let _ = ctrl.SetBounds(WinRect {
-                    left: self.web_bounds.left,
-                    top: self.web_bounds.top,
-                    right: self.web_bounds.right,
-                    bottom: self.web_bounds.bottom,
-                });
+    /// 收集需要更新 bounds 的控制器（始终跳过已挂起/挂起中的后台标签，避免对挂起渲染进程
+    /// 同步调用 `SetBounds` 导致 UI 线程卡死；同时由调用方释放 `RefCell` 借用后再发 COM IPC，
+    /// 彻底杜绝 STA 消息泵重入导致 `RefCell` 借用冲突）。
+    fn collect_bounds_controllers(&self, active_only: bool) -> Vec<ICoreWebView2Controller> {
+        let mut out = Vec::new();
+        if let Some(s) = self.sessions.get(self.active) {
+            if !s.suspended && !s.suspending {
+                if let Some(ctrl) = &s.controller {
+                    out.push(ctrl.clone());
+                }
             }
         }
+        if active_only {
+            return out;
+        }
+        for (i, session) in self.sessions.iter().enumerate() {
+            if i == self.active || session.suspended || session.suspending {
+                continue;
+            }
+            if let Some(ctrl) = &session.controller {
+                out.push(ctrl.clone());
+            }
+        }
+        out
     }
 
     fn apply_theme_to_pages(&self, theme: Theme) {
@@ -900,6 +909,20 @@ fn pending_plan(
         alive += 1;
     }
     out
+}
+
+fn apply_bounds_to_controllers(controllers: &[ICoreWebView2Controller], bounds: RECT) {
+    let win_rect = WinRect {
+        left: bounds.left,
+        top: bounds.top,
+        right: bounds.right,
+        bottom: bounds.bottom,
+    };
+    for ctrl in controllers {
+        unsafe {
+            let _ = ctrl.SetBounds(win_rect);
+        }
+    }
 }
 
 fn close_session(session: SiteSession) {
@@ -1340,8 +1363,8 @@ impl PanelHost {
         start_pending_controllers(&self.core);
     }
 
-    /// 在宽度动画第 0ms 立即将所有 WebView2 会话预扩至目标宽度，让 Chromium 在遮罩后方
-    /// 并行完成重排与光栅化，避免逐帧 SetBounds 造成的 SwapChain 撕裂与黑影。
+    /// 在宽度动画第 0ms 立即将当前活动 WebView2 会话预扩至目标宽度（先释放 RefCell 借用
+    /// 再执行 COM `SetBounds`，且跳过已挂起后台标签防止卡死）。
     pub fn prepare_width_target(&mut self, target_w: i32, h: i32, tab_bar_h: i32) {
         let bounds = RECT {
             left: WEB_INSET_PX,
@@ -1349,14 +1372,18 @@ impl PanelHost {
             right: (target_w - WEB_INSET_PX).max(WEB_INSET_PX + 1),
             bottom: (h - WEB_INSET_PX).max(tab_bar_h + 1),
         };
-        let mut core = self.core.borrow_mut();
-        core.web_bounds = bounds;
-        core.apply_bounds_all();
+        let ctrls = {
+            let mut core = self.core.borrow_mut();
+            core.web_bounds = bounds;
+            core.collect_bounds_controllers(true)
+        };
+        apply_bounds_to_controllers(&ctrls, bounds);
     }
 
     /// 宽度缩放动画帧更新：
     /// - 中间帧（`sync_all == false`）只更新父窗口轮廓，不再逐帧调用 `ctrl.SetBounds`；
-    /// - 结束帧（`sync_all == true`）确保父窗口落到最终 `(x, y, w, h)` 并 `InvalidateRect` + `UpdateWindow`。
+    /// - 结束帧（`sync_all == true`）确保父窗口落到最终 `(x, y, w, h)`、补齐非挂起后台标签
+    ///   的 bounds，并重绘边框与底色。
     pub fn set_anim_width(&mut self, x: i32, y: i32, w: i32, h: i32, sync_all: bool) {
         unsafe {
             SetWindowPos(
@@ -1370,12 +1397,36 @@ impl PanelHost {
             );
             if sync_all {
                 InvalidateRect(self.hwnd, std::ptr::null(), 1);
-                UpdateWindow(self.hwnd);
             }
+        }
+        if sync_all {
+            let (bounds, bg_ctrls) = {
+                let core = self.core.borrow();
+                let mut bg = Vec::new();
+                for (i, s) in core.sessions.iter().enumerate() {
+                    if i == core.active || s.suspended || s.suspending {
+                        continue;
+                    }
+                    if let Some(ctrl) = &s.controller {
+                        bg.push(ctrl.clone());
+                    }
+                }
+                (core.web_bounds, bg)
+            };
+            apply_bounds_to_controllers(&bg_ctrls, bounds);
         }
     }
 
     pub fn set_geometry(&mut self, geom: &PanelGeometry, window_y: i32) {
+        self.set_geometry_impl(geom, window_y, false);
+    }
+
+    /// 拖动边缘实时缩放时仅更新活动站点 bounds，松手提交时再同步其余非挂起后台站点。
+    pub fn set_geometry_live(&mut self, geom: &PanelGeometry, window_y: i32) {
+        self.set_geometry_impl(geom, window_y, true);
+    }
+
+    fn set_geometry_impl(&mut self, geom: &PanelGeometry, window_y: i32, active_only: bool) {
         unsafe {
             let visible = self.core.borrow().visible;
             let mut flags = SWP_NOACTIVATE;
@@ -1405,14 +1456,21 @@ impl PanelHost {
             right: (geom.vis_w - WEB_INSET_PX).max(WEB_INSET_PX + 1),
             bottom: (geom.vis_h - WEB_INSET_PX).max(geom.tab_bar_h + 1),
         };
-        let mut core = self.core.borrow_mut();
-        if core.web_bounds.left != bounds.left
-            || core.web_bounds.top != bounds.top
-            || core.web_bounds.right != bounds.right
-            || core.web_bounds.bottom != bounds.bottom
-        {
-            core.web_bounds = bounds;
-            core.apply_bounds_all();
+        let ctrls = {
+            let mut core = self.core.borrow_mut();
+            let changed = core.web_bounds.left != bounds.left
+                || core.web_bounds.top != bounds.top
+                || core.web_bounds.right != bounds.right
+                || core.web_bounds.bottom != bounds.bottom;
+            if changed || !active_only {
+                core.web_bounds = bounds;
+                core.collect_bounds_controllers(active_only)
+            } else {
+                Vec::new()
+            }
+        };
+        if !ctrls.is_empty() {
+            apply_bounds_to_controllers(&ctrls, bounds);
         }
         unsafe {
             InvalidateRect(self.hwnd, std::ptr::null(), 1);
@@ -1432,22 +1490,27 @@ impl PanelHost {
             right: (geom.vis_w - WEB_INSET_PX).max(WEB_INSET_PX + 1),
             bottom: (geom.vis_h - WEB_INSET_PX).max(geom.tab_bar_h + 1),
         };
-        let (visible, active_controller, target_alpha) = {
+        let (visible, active_controller, target_alpha, bounds_ctrls) = {
             let mut core = self.core.borrow_mut();
-            if core.web_bounds.left != bounds.left
+            let bounds_ctrls = if core.web_bounds.left != bounds.left
                 || core.web_bounds.top != bounds.top
                 || core.web_bounds.right != bounds.right
                 || core.web_bounds.bottom != bounds.bottom
             {
                 core.web_bounds = bounds;
-                core.apply_bounds_all();
-            }
+                core.collect_bounds_controllers(true)
+            } else {
+                Vec::new()
+            };
             let ctrl = core
                 .sessions
                 .get(core.active)
                 .and_then(|s| s.controller.clone());
-            (core.visible, ctrl, core.target_alpha())
+            (core.visible, ctrl, core.target_alpha(), bounds_ctrls)
         };
+        if !bounds_ctrls.is_empty() {
+            apply_bounds_to_controllers(&bounds_ctrls, bounds);
+        }
         let alpha = ((frame.alpha as u32 * target_alpha as u32) / 255) as u8;
         unsafe {
             SetLayeredWindowAttributes(self.hwnd, 0, alpha, LWA_ALPHA);
