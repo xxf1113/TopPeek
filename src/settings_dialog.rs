@@ -180,6 +180,10 @@ const ID_PM_DELETE: i32 = 321;
 const ID_PM_UP: i32 = 322;
 const ID_PM_DOWN: i32 = 323;
 const ID_PM_RESTORE: i32 = 324;
+const ID_PM_LIST: i32 = 325;
+const ID_PM_NAME: i32 = 326;
+const ID_PM_TARGET: i32 = 327;
+const ID_PM_TEXT: i32 = 328;
 const PM_WINDOW_CLASS: &str = "TopPeekPromptManager";
 const ID_SH_CLEAR: i32 = 330;
 const SH_WINDOW_CLASS: &str = "TopPeekSiteHotkeysDialog";
@@ -6118,29 +6122,13 @@ unsafe fn pm_load_selected(state: &mut PromptManagerState) {
     state.syncing = false;
 }
 
-unsafe fn pm_sync_current(state: &mut PromptManagerState) {
-    if state.syncing {
+unsafe fn pm_refresh_list_row(state: &mut PromptManagerState, idx: usize) {
+    if idx >= state.prompts.len() || state.list.is_null() {
         return;
     }
-    let Some(idx) = state.selected else {
-        return;
-    };
-    if idx >= state.prompts.len() {
-        return;
-    }
-    let label = get_text(state.name_edit);
-    let prompt = pm_get_multiline(state.text_edit);
-    let combo_sel = combo_index(state.target_combo);
-    let target_site = if combo_sel == 0 {
-        None
-    } else {
-        state.site_names.get(combo_sel - 1).cloned()
-    };
-    state.prompts[idx].label = label;
-    state.prompts[idx].prompt = prompt;
-    state.prompts[idx].target_site = target_site;
     let shown = pm_list_item_text(&state.prompts[idx]);
     let wide_label = to_wide(&shown);
+    let prev = state.syncing;
     state.syncing = true;
     SendMessageW(state.list, LB_DELETESTRING, idx, 0);
     SendMessageW(
@@ -6150,7 +6138,78 @@ unsafe fn pm_sync_current(state: &mut PromptManagerState) {
         wide_label.as_ptr() as LPARAM,
     );
     SendMessageW(state.list, LB_SETCURSEL, idx, 0);
-    state.syncing = false;
+    state.syncing = prev;
+}
+
+unsafe fn pm_sync_name(state: &mut PromptManagerState) {
+    if state.syncing || state.name_edit.is_null() {
+        return;
+    }
+    let Some(idx) = state.selected else {
+        return;
+    };
+    if idx >= state.prompts.len() {
+        return;
+    }
+    state.prompts[idx].label = get_text(state.name_edit);
+    pm_refresh_list_row(state, idx);
+}
+
+unsafe fn pm_sync_prompt(state: &mut PromptManagerState) {
+    if state.syncing || state.text_edit.is_null() {
+        return;
+    }
+    let Some(idx) = state.selected else {
+        return;
+    };
+    if idx >= state.prompts.len() {
+        return;
+    }
+    state.prompts[idx].prompt = pm_get_multiline(state.text_edit);
+}
+
+unsafe fn pm_sync_target(state: &mut PromptManagerState) {
+    if state.syncing || state.target_combo.is_null() {
+        return;
+    }
+    let Some(idx) = state.selected else {
+        return;
+    };
+    if idx >= state.prompts.len() {
+        return;
+    }
+    let combo_sel = combo_index(state.target_combo);
+    state.prompts[idx].target_site = if combo_sel == 0 {
+        None
+    } else {
+        state.site_names.get(combo_sel - 1).cloned()
+    };
+    pm_refresh_list_row(state, idx);
+}
+
+unsafe fn pm_sync_current(state: &mut PromptManagerState) {
+    if state.syncing
+        || state.name_edit.is_null()
+        || state.text_edit.is_null()
+        || state.target_combo.is_null()
+    {
+        return;
+    }
+    let Some(idx) = state.selected else {
+        return;
+    };
+    if idx >= state.prompts.len() {
+        return;
+    }
+    state.prompts[idx].label = get_text(state.name_edit);
+    state.prompts[idx].prompt = pm_get_multiline(state.text_edit);
+    let combo_sel = combo_index(state.target_combo);
+    state.prompts[idx].target_site = if combo_sel == 0 {
+        None
+    } else {
+        state.site_names.get(combo_sel - 1).cloned()
+    };
+    pm_refresh_list_row(state, idx);
 }
 
 unsafe fn pm_mk_button(
@@ -6244,12 +6303,16 @@ unsafe extern "system" fn prompt_manager_proc(
             if state.syncing {
                 return 0;
             }
-            if notify == EN_CHANGE && (ctrl == state.name_edit || ctrl == state.text_edit) {
-                pm_sync_current(state);
+            if notify == EN_CHANGE && ctrl == state.name_edit {
+                pm_sync_name(state);
+                return 0;
+            }
+            if notify == EN_CHANGE && ctrl == state.text_edit {
+                pm_sync_prompt(state);
                 return 0;
             }
             if notify == CBN_SELCHANGE && ctrl == state.target_combo {
-                pm_sync_current(state);
+                pm_sync_target(state);
                 return 0;
             }
             if notify == LBN_SELCHANGE && ctrl == state.list {
@@ -6324,13 +6387,25 @@ unsafe extern "system" fn prompt_manager_proc(
                 }
                 IDOK => {
                     pm_sync_current(state);
-                    let invalid = state.prompts.iter().any(|item| {
+                    if let Some(bad_idx) = state.prompts.iter().position(|item| {
                         item.label.trim().is_empty() || item.prompt.trim().is_empty()
-                    });
-                    if invalid {
+                    }) {
+                        state.selected = Some(bad_idx);
+                        SendMessageW(state.list, LB_SETCURSEL, bad_idx, 0);
+                        pm_load_selected(state);
+                        let bad = &state.prompts[bad_idx];
+                        let msg = if bad.label.trim().is_empty() {
+                            format!("第 {} 项的按钮名称不能为空。", bad_idx + 1)
+                        } else {
+                            format!(
+                                "第 {} 项「{}」的提示词内容不能为空。",
+                                bad_idx + 1,
+                                bad.label.trim()
+                            )
+                        };
                         MessageBoxW(
                             hwnd,
-                            to_wide("按钮名称和提示词内容不能为空。").as_ptr(),
+                            to_wide(&msg).as_ptr(),
                             to_wide("快捷提示词").as_ptr(),
                             MB_ICONWARNING,
                         );
@@ -6413,7 +6488,7 @@ unsafe fn show_prompt_manager_dialog(
         site_names: site_names.to_vec(),
         prompts: initial.to_vec(),
         selected: if initial.is_empty() { None } else { Some(0) },
-        syncing: false,
+        syncing: true,
         done: false,
         result: None,
     });
@@ -6434,7 +6509,7 @@ unsafe fn show_prompt_manager_dialog(
         WS_EX_TOPMOST | WS_EX_DLGMODALFRAME,
         class_name.as_ptr(),
         to_wide("快捷提示词").as_ptr(),
-        WS_POPUP | WS_CAPTION | WS_SYSMENU,
+        WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN,
         0,
         0,
         want_cw,
@@ -6559,7 +6634,7 @@ unsafe fn show_prompt_manager_dialog(
         list_w,
         list_h,
         hwnd,
-        null_mut(),
+        ID_PM_LIST as isize as HWND,
         hinst,
         null_mut(),
     );
@@ -6582,7 +6657,7 @@ unsafe fn show_prompt_manager_dialog(
         right_w,
         edit_h,
         hwnd,
-        null_mut(),
+        ID_PM_NAME as isize as HWND,
         hinst,
         null_mut(),
     );
@@ -6594,8 +6669,25 @@ unsafe fn show_prompt_manager_dialog(
     for name in &st.site_names {
         combo_items.push(name.as_str());
     }
-    let target_combo = mk_combo(hwnd, right_x, target_combo_y, right_w, &combo_items, dpi);
+    let target_combo = CreateWindowExW(
+        0,
+        to_wide("COMBOBOX").as_ptr(),
+        null_mut(),
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | (CBS_DROPDOWNLIST as u32),
+        right_x,
+        target_combo_y,
+        right_w,
+        scale(26, dpi) * (combo_items.len().min(8) as i32 + 2),
+        hwnd,
+        ID_PM_TARGET as isize as HWND,
+        hinst,
+        null_mut(),
+    );
     if !target_combo.is_null() {
+        for item in &combo_items {
+            let wide = to_wide(item);
+            SendMessageW(target_combo, CB_ADDSTRING, 0, wide.as_ptr() as LPARAM);
+        }
         apply_font(target_combo, st.font);
         if let Some(set) = theme_fn {
             let class = to_wide("DarkMode_CFD");
@@ -6620,7 +6712,7 @@ unsafe fn show_prompt_manager_dialog(
         right_w,
         prompt_h,
         hwnd,
-        null_mut(),
+        ID_PM_TEXT as isize as HWND,
         hinst,
         null_mut(),
     );
@@ -6664,7 +6756,10 @@ unsafe fn show_prompt_manager_dialog(
 
     pm_refresh_list(st);
     pm_load_selected(st);
+    st.syncing = false;
     ShowWindow(hwnd, SW_SHOW);
+    InvalidateRect(hwnd, null_mut(), 1);
+    UpdateWindow(hwnd);
     force_foreground_window(hwnd);
     if !initial.is_empty() {
         SetFocus(name_edit);
