@@ -1414,6 +1414,8 @@ impl AppState {
                 if let Some(host) = &mut self.host {
                     host.focus_active_input();
                 }
+            } else if let Some(host) = &mut self.host {
+                host.blur_active_input();
             }
             if let Some(tb) = &self.tab_bar {
                 tb.bring_to_top();
@@ -3813,6 +3815,8 @@ impl AppState {
                     if let Some(host) = &mut self.host {
                         host.focus_active_input();
                     }
+                } else if let Some(host) = &mut self.host {
+                    host.blur_active_input();
                 }
                 self.edge_focused_since = None;
                 self.focus_lost_since = None;

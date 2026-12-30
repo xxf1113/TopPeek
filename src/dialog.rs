@@ -17,7 +17,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     DT_SINGLELINE, DT_VCENTER, FF_SWISS, FW_MEDIUM, HBRUSH, HDC, HFONT, OUT_DEFAULT_PRECIS,
     PAINTSTRUCT, TRANSPARENT,
 };
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::UI::Controls::{BST_CHECKED, EM_SETSEL};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyState, SetFocus, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, VK_BACK,
@@ -381,7 +381,7 @@ pub fn show_site_dialog(
         let auto_focus_cb = CreateWindowExW(
             0,
             btn_cls.as_ptr(),
-            to_wide("弹出或切到该站点时自动聚焦输入框").as_ptr(),
+            to_wide("自动聚焦网页输入框（关闭后仅浏览不抢光标）").as_ptr(),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | (BS_AUTOCHECKBOX as u32),
             pad,
             y6_cb,
@@ -393,6 +393,21 @@ pub fn show_site_dialog(
             null_mut(),
         );
         if !auto_focus_cb.is_null() {
+            if dark_mode != 0 {
+                // 禁用 uxtheme 默认黑字绘制，使深色模式下严格走 WM_CTLCOLORBTN 的亮色文字与背景
+                type SetWindowThemeFn = unsafe extern "system" fn(HWND, *const u16, *const u16) -> i32;
+                let lib = LoadLibraryW(to_wide("uxtheme.dll").as_ptr());
+                if !lib.is_null() {
+                    if let Some(proc) = GetProcAddress(lib, c"SetWindowTheme".as_ptr() as *const u8) {
+                        let set_theme = std::mem::transmute::<
+                            unsafe extern "system" fn() -> isize,
+                            SetWindowThemeFn,
+                        >(proc);
+                        let empty = to_wide("");
+                        set_theme(auto_focus_cb, empty.as_ptr(), empty.as_ptr());
+                    }
+                }
+            }
             SendMessageW(
                 auto_focus_cb,
                 BM_SETCHECK,

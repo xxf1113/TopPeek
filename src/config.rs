@@ -1259,6 +1259,13 @@ pub fn resolve_dimension(dim: Dimension, total_px: i32, default_pct: f32) -> i32
     }
 }
 
+fn is_no_focus_flag(s: &str) -> bool {
+    matches!(
+        s.trim().to_ascii_lowercase().as_str(),
+        "nofocus" | "false" | "0" | "focus=0"
+    )
+}
+
 fn parse_site_entry(val: &str) -> Option<SiteEntry> {
     let s = val.trim();
     if s.is_empty() {
@@ -1273,17 +1280,20 @@ fn parse_site_entry(val: &str) -> Option<SiteEntry> {
                 } else {
                     parse_hotkey(hk_trimmed)
                 };
-                let flag = flags_str.trim().to_ascii_lowercase();
-                let auto_focus = !matches!(flag.as_str(), "nofocus" | "false" | "0" | "focus=0");
+                let auto_focus = !is_no_focus_flag(flags_str);
                 (u.trim(), hotkey, auto_focus)
             } else {
-                let hk_trimmed = after_url.trim();
-                let hotkey = if hk_trimmed.is_empty() {
-                    None
+                let third = after_url.trim();
+                if is_no_focus_flag(third) {
+                    (u.trim(), None, false)
                 } else {
-                    parse_hotkey(hk_trimmed)
-                };
-                (u.trim(), hotkey, true)
+                    let hotkey = if third.is_empty() {
+                        None
+                    } else {
+                        parse_hotkey(third)
+                    };
+                    (u.trim(), hotkey, true)
+                }
             }
         } else {
             (rest.trim(), None, true)

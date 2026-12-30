@@ -99,6 +99,8 @@ const MAX_FAVICON_BYTES: usize = 256 * 1024;
 static FAVICON_SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static FAVICON_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+const BLUR_INPUT_SCRIPT: &str = r#"(() => { const el = document.activeElement; if (el && (el.isContentEditable || /^(INPUT|TEXTAREA)$/i.test(el.tagName))) { el.blur(); } })()"#;
+
 /// 聚焦网页输入区域：过滤不可见/只读/搜索框，按“页面靠下 + 宽度大 + 提示词命中”打分后聚焦。
 /// 返回 `focused:<TAG>:<score>`（失败返回空串），便于在日志里核对命中结果。
 const FOCUS_INPUT_SCRIPT: &str = r#"(() => {
@@ -1692,6 +1694,21 @@ impl PanelHost {
                 }
                 Ok(())
             }));
+            unsafe {
+                let _ = webview.ExecuteScript(PCWSTR(script.as_ptr()), &handler);
+            }
+        }
+    }
+
+    /// 主动让当前活动站点的输入框失焦（用于“不聚焦”站点，避免历史输入框复活闪烁光标）。
+    pub fn blur_active_input(&mut self) {
+        let webview = {
+            let core = self.core.borrow();
+            core.sessions.get(core.active).and_then(|s| s.webview.clone())
+        };
+        if let Some(webview) = webview {
+            let script = HSTRING::from(BLUR_INPUT_SCRIPT);
+            let handler = ExecuteScriptCompletedHandler::create(Box::new(|_hr, _json: String| Ok(())));
             unsafe {
                 let _ = webview.ExecuteScript(PCWSTR(script.as_ptr()), &handler);
             }

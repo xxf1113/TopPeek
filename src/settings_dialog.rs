@@ -2029,10 +2029,12 @@ unsafe fn paint_site_card_item(state: &SettingsState, dis: &DRAWITEMSTRUCT) {
                 draw_card_action_icon(g, action, &brc, dpi, icon_col);
             }
 
-            // 快捷键胶囊 kbd 与「不聚焦」徽章
+            // 快捷键胶囊 kbd 与「不聚焦」徽章：先仅用 GDI+ 画底色和边框，释放 GpGraphics 后再用 GDI DrawTextW 画文字
             let mut text_right = edit_rc.left - scale(10, dpi);
             let mut pill_anchor_right = edit_rc.left - scale(8, dpi);
             let text_left_min = card.left + scale(120, dpi);
+            let mut hk_draw: Option<(RECT, Vec<u16>)> = None;
+            let mut nofocus_draw: Option<(RECT, Vec<u16>)> = None;
             if let Some(hk) = &site.hotkey {
                 let hk_w = to_wide(&hk.display);
                 let mut sz: SIZE = std::mem::zeroed();
@@ -2081,24 +2083,15 @@ unsafe fn paint_site_card_item(state: &SettingsState, dis: &DRAWITEMSTRUCT) {
                         }
                         GdipDeletePath(kp);
                     }
-                    let mut krc = RECT {
-                        left: pill_left,
-                        top: pill_top,
-                        right: pill_right,
-                        bottom: pill_top + pill_h,
-                    };
-                    let mut hk_mut = hk_w;
-                    SetBkMode(mem_dc, TRANSPARENT as i32);
-                    let old_font = SelectObject(mem_dc, state.small_font);
-                    SetTextColor(mem_dc, state.text_col);
-                    DrawTextW(
-                        mem_dc,
-                        hk_mut.as_mut_ptr(),
-                        -1,
-                        &mut krc,
-                        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-                    );
-                    SelectObject(mem_dc, old_font);
+                    hk_draw = Some((
+                        RECT {
+                            left: pill_left,
+                            top: pill_top,
+                            right: pill_right,
+                            bottom: pill_top + pill_h,
+                        },
+                        hk_w,
+                    ));
                     pill_anchor_right = pill_left - scale(6, dpi);
                     text_right = pill_left - scale(10, dpi);
                 }
@@ -2152,15 +2145,36 @@ unsafe fn paint_site_card_item(state: &SettingsState, dis: &DRAWITEMSTRUCT) {
                         }
                         GdipDeletePath(bp);
                     }
-                    let mut brc = RECT {
-                        left: pill_left,
-                        top: pill_top,
-                        right: pill_right,
-                        bottom: pill_top + pill_h,
-                    };
-                    let mut bm = badge_w;
-                    SetBkMode(mem_dc, TRANSPARENT as i32);
-                    let old_font = SelectObject(mem_dc, state.small_font);
+                    nofocus_draw = Some((
+                        RECT {
+                            left: pill_left,
+                            top: pill_top,
+                            right: pill_right,
+                            bottom: pill_top + pill_h,
+                        },
+                        badge_w,
+                    ));
+                    text_right = pill_left - scale(10, dpi);
+                }
+            }
+
+            GdipDeleteGraphics(g);
+
+            // 统一在释放 GpGraphics 后使用原生 GDI 绘制文字，避免 GDI+/GDI 混绘未定义行为
+            if hk_draw.is_some() || nofocus_draw.is_some() {
+                SetBkMode(mem_dc, TRANSPARENT as i32);
+                let old_font = SelectObject(mem_dc, state.small_font);
+                if let Some((mut krc, mut hk_mut)) = hk_draw {
+                    SetTextColor(mem_dc, state.text_col);
+                    DrawTextW(
+                        mem_dc,
+                        hk_mut.as_mut_ptr(),
+                        -1,
+                        &mut krc,
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                    );
+                }
+                if let Some((mut brc, mut bm)) = nofocus_draw {
                     SetTextColor(mem_dc, state.muted_col);
                     DrawTextW(
                         mem_dc,
@@ -2169,12 +2183,9 @@ unsafe fn paint_site_card_item(state: &SettingsState, dis: &DRAWITEMSTRUCT) {
                         &mut brc,
                         DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
                     );
-                    SelectObject(mem_dc, old_font);
-                    text_right = pill_left - scale(10, dpi);
                 }
+                SelectObject(mem_dc, old_font);
             }
-
-            GdipDeleteGraphics(g);
 
             // 双行文本：上行站点名，下行精简 URL
             let text_left = card.left + scale(60, dpi);
