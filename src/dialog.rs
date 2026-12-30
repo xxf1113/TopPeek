@@ -13,7 +13,7 @@ use windows_sys::Win32::Graphics::Dwm::{
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect,
     FrameRect, InvalidateRect, SelectObject, SetBkColor, SetBkMode, SetTextColor,
-    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_LEFT, DT_NOPREFIX,
+    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_LEFT, DT_NOPREFIX,
     DT_SINGLELINE, DT_VCENTER, FF_SWISS, FW_MEDIUM, HBRUSH, HDC, HFONT, OUT_DEFAULT_PRECIS,
     PAINTSTRUCT, TRANSPARENT,
 };
@@ -169,7 +169,7 @@ pub fn show_site_dialog(
         RegisterClassExW(&hwc);
 
         let win_w = scale(390, dpi);
-        let win_h = scale(304, dpi);
+        let win_h = scale(316, dpi);
         let mon = primary_monitor();
         let x = anchor_x.clamp(
             mon.work_left + 8,
@@ -254,7 +254,7 @@ pub fn show_site_dialog(
 
         let pad = scale(16, dpi);
         let cw = win_w - pad * 2 - scale(16, dpi);
-        let label_h = scale(18, dpi);
+        let label_h = scale(20, dpi);
         let edit_h = scale(26, dpi);
         let btn_w = scale(84, dpi);
         let btn_h = scale(28, dpi);
@@ -377,7 +377,7 @@ pub fn show_site_dialog(
         );
 
         let y6_cb = y6 + edit_h + scale(10, dpi);
-        let cb_h = scale(20, dpi);
+        let cb_h = scale(22, dpi);
         let auto_focus_cb = CreateWindowExW(
             0,
             btn_cls.as_ptr(),
@@ -818,7 +818,8 @@ unsafe fn read_hwnd_text(hwnd: HWND) -> String {
 }
 
 unsafe fn create_dialog_font(dpi: u32) -> HFONT {
-    let height = -scale(13, dpi);
+    const CLEARTYPE_NATURAL_QUALITY: u32 = 6;
+    let height = -scale(14, dpi);
     let face = to_wide("Microsoft YaHei UI");
     CreateFontW(
         height,
@@ -832,7 +833,7 @@ unsafe fn create_dialog_font(dpi: u32) -> HFONT {
         DEFAULT_CHARSET as u32,
         OUT_DEFAULT_PRECIS as u32,
         CLIP_DEFAULT_PRECIS as u32,
-        CLEARTYPE_QUALITY as u32,
+        CLEARTYPE_NATURAL_QUALITY,
         (DEFAULT_PITCH | FF_SWISS) as u32,
         face.as_ptr(),
     )

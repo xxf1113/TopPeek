@@ -31,9 +31,9 @@ use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
     CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC, GetStockObject,
     GetTextExtentPoint32W, InvalidateRect, RedrawWindow, ReleaseDC, RoundRect, SelectObject,
-    SetBkColor, SetBkMode, SetTextColor, UpdateWindow, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
+    SetBkColor, SetBkMode, SetTextColor, UpdateWindow, CLIP_DEFAULT_PRECIS,
     DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
-    DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, FF_SWISS, FW_NORMAL, FW_SEMIBOLD, HBRUSH, HDC, HFONT,
+    DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, FF_SWISS, FW_BOLD, FW_NORMAL, HBRUSH, HDC, HFONT,
     NULL_BRUSH, NULL_PEN, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, RDW_ALLCHILDREN, RDW_ERASE,
     RDW_INVALIDATE, RDW_UPDATENOW, SRCCOPY, TRANSPARENT,
 };
@@ -121,7 +121,7 @@ const fn rgb(r: u8, g: u8, b: u8) -> u32 {
 const COL_LIGHT_BG: u32 = rgb(247, 247, 245);
 const COL_LIGHT_CARD: u32 = rgb(255, 255, 255);
 const COL_LIGHT_TEXT: u32 = rgb(25, 25, 25);
-const COL_LIGHT_MUTED: u32 = rgb(120, 119, 116);
+const COL_LIGHT_MUTED: u32 = rgb(96, 96, 92);
 const COL_LIGHT_ERROR: u32 = rgb(212, 76, 71);
 const COL_LIGHT_BORDER: u32 = rgb(232, 232, 229);
 const COL_LIGHT_ACCENT: u32 = rgb(25, 25, 25);
@@ -131,7 +131,7 @@ const COL_LIGHT_SEL: u32 = rgb(233, 233, 229);
 const COL_DARK_BG: u32 = rgb(22, 23, 26);
 const COL_DARK_CARD: u32 = rgb(28, 30, 34);
 const COL_DARK_TEXT: u32 = rgb(240, 241, 244);
-const COL_DARK_MUTED: u32 = rgb(142, 146, 156);
+const COL_DARK_MUTED: u32 = rgb(156, 161, 172);
 const COL_DARK_ERROR: u32 = rgb(248, 113, 113);
 const COL_DARK_BORDER: u32 = rgb(46, 49, 56);
 const COL_DARK_ACCENT: u32 = rgb(238, 240, 244);
@@ -883,8 +883,8 @@ unsafe fn paint_toggle_switch(state: &SettingsState, dis: &DRAWITEMSTRUCT, entry
     if entry.label_left {
         let text_right = (track_x - scale(12, dpi)).max(0);
         if let Some(sub) = entry.subtitle.as_deref() {
-            let top_h = scale(18, dpi);
-            let sub_h = scale(15, dpi);
+            let top_h = scale(20, dpi);
+            let sub_h = scale(17, dpi);
             let block_y = (h - top_h - sub_h - scale(1, dpi)) / 2;
             let mut trc = RECT {
                 left: 0,
@@ -1712,7 +1712,7 @@ unsafe fn site_list_item_from_point(hwnd: HWND, x: i32, y: i32) -> Option<usize>
 }
 
 fn site_card_metrics(dpi: u32) -> (i32, i32, i32) {
-    let card_h = scale(52, dpi);
+    let card_h = scale(54, dpi);
     let gap = scale(6, dpi);
     (card_h + gap, card_h, gap)
 }
@@ -2047,7 +2047,7 @@ unsafe fn paint_site_card_item(state: &SettingsState, dis: &DRAWITEMSTRUCT) {
                 );
                 SelectObject(mem_dc, old_f);
                 let pill_w = sz.cx + scale(14, dpi);
-                let pill_h = scale(20, dpi);
+                let pill_h = scale(22, dpi);
                 let pill_right = pill_anchor_right;
                 let pill_left = pill_right - pill_w;
                 let pill_top = card.top + (card.bottom - card.top - pill_h) / 2;
@@ -2109,7 +2109,7 @@ unsafe fn paint_site_card_item(state: &SettingsState, dis: &DRAWITEMSTRUCT) {
                 );
                 SelectObject(mem_dc, old_f);
                 let pill_w = sz.cx + scale(12, dpi);
-                let pill_h = scale(20, dpi);
+                let pill_h = scale(22, dpi);
                 let pill_right = pill_anchor_right;
                 let pill_left = pill_right - pill_w;
                 let pill_top = card.top + (card.bottom - card.top - pill_h) / 2;
@@ -2192,8 +2192,8 @@ unsafe fn paint_site_card_item(state: &SettingsState, dis: &DRAWITEMSTRUCT) {
             if text_right > text_left {
                 SetBkMode(mem_dc, TRANSPARENT as i32);
                 let top_line_y = card.top + scale(8, dpi);
-                let name_h = scale(18, dpi);
-                let url_h = scale(16, dpi);
+                let name_h = scale(20, dpi);
+                let url_h = scale(17, dpi);
                 let mut name_rc = RECT {
                     left: text_left,
                     top: top_line_y,
@@ -2974,7 +2974,7 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
             label_h,
         );
         register_control(st, h_lbl, p1, false, false);
-        let pct_w = scale(18, dpi);
+        let pct_w = scale(22, dpi);
         let height_pos = (
             inner_r - pct_w - unit_gap - compact_w,
             r1 + (row - ctrl_h) / 2,
@@ -3074,8 +3074,8 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
             label_h,
         );
         register_control(st, tb_lbl, p1, false, false);
-        let hint_w = scale(74, dpi);
-        let unit_w = scale(26, dpi);
+        let hint_w = scale(88, dpi);
+        let unit_w = scale(30, dpi);
         let tb_edit_x = inner_r - hint_w - unit_gap - unit_w - unit_gap - compact_w;
         let tabbar_pos = (tb_edit_x, r3 + (row - ctrl_h) / 2, compact_w, ctrl_h);
         let tabbar_edit = mk_edit(
@@ -3185,7 +3185,7 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
         let inner_r = content_x + content_w - pad_x;
         let lbl_w = scale(116, dpi);
         let compact_w = scale(72, dpi);
-        let ms_w = scale(22, dpi);
+        let ms_w = scale(26, dpi);
 
         // 卡片 1：顶部悬停触发
         let c1_top = st.card.top + scale(88, dpi);
@@ -3359,7 +3359,7 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
             label_h,
         );
         register_control(st, ad_lbl, p2, false, false);
-        let hint_w = scale(68, dpi);
+        let hint_w = scale(80, dpi);
         let ad_edit_x = inner_r - hint_w - unit_gap - ms_w - unit_gap - compact_w;
         let ad_pos = (ad_edit_x, a1 + (row - ctrl_h) / 2, compact_w, ctrl_h);
         let anim_duration_edit =
@@ -4094,7 +4094,7 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
                 left: content_x,
                 top: callout_top,
                 right: content_x + content_w,
-                bottom: callout_top + scale(48, dpi),
+                bottom: callout_top + scale(54, dpi),
             },
             text: "优先读取 .user.js，否则读取最新篡改猴 ZIP；新增和更新需确认（仅 WebView2 支持，变更后请重启）。".to_string(),
         });
@@ -4190,10 +4190,10 @@ pub fn show_settings_dialog(
         swc.lpszClassName = seg_class.as_ptr();
         RegisterClassExW(&swc);
 
-        let font = create_dialog_font(dpi, 12, FW_NORMAL as i32);
-        let bold_font = create_dialog_font(dpi, 12, FW_SEMIBOLD as i32);
-        let small_font = create_dialog_font(dpi, 11, FW_NORMAL as i32);
-        let title_font = create_dialog_font(dpi, 17, FW_SEMIBOLD as i32);
+        let font = create_dialog_font(dpi, 14, FW_NORMAL as i32);
+        let bold_font = create_dialog_font(dpi, 14, FW_BOLD as i32);
+        let small_font = create_dialog_font(dpi, 12, FW_NORMAL as i32);
+        let title_font = create_dialog_font(dpi, 20, FW_BOLD as i32);
         let set_window_theme = if dark_mode == 1 {
             static SET_THEME: std::sync::OnceLock<Option<SetWindowThemeFn>> =
                 std::sync::OnceLock::new();
@@ -6157,7 +6157,7 @@ unsafe fn show_prompt_manager_dialog(
     };
     let bg_brush = CreateSolidBrush(bg_col);
     let input_brush = CreateSolidBrush(input_bg_col);
-    let font = create_dialog_font(dpi, 13, FW_NORMAL as i32);
+    let font = create_dialog_font(dpi, 14, FW_NORMAL as i32);
     let theme_fn = if dark_mode {
         static PM_THEME: std::sync::OnceLock<Option<SetWindowThemeFn>> =
             std::sync::OnceLock::new();
@@ -6880,7 +6880,7 @@ unsafe fn show_site_hotkeys_dialog(
         };
     let bg_brush = CreateSolidBrush(bg_col);
     let input_brush = CreateSolidBrush(input_bg_col);
-    let font = create_dialog_font(dpi, 13, FW_NORMAL as i32);
+    let font = create_dialog_font(dpi, 14, FW_NORMAL as i32);
     let small_font = create_dialog_font(dpi, 12, FW_NORMAL as i32);
     let theme_fn = if dark_mode {
         static SH_THEME: std::sync::OnceLock<Option<SetWindowThemeFn>> =
@@ -7972,6 +7972,7 @@ unsafe extern "system" fn settings_dialog_proc(
 }
 
 unsafe fn create_dialog_font(dpi: u32, size_dip: i32, weight: i32) -> HFONT {
+    const CLEARTYPE_NATURAL_QUALITY: u32 = 6;
     let height = -scale(size_dip, dpi);
     let face = to_wide("Microsoft YaHei UI");
     CreateFontW(
@@ -7986,7 +7987,7 @@ unsafe fn create_dialog_font(dpi: u32, size_dip: i32, weight: i32) -> HFONT {
         DEFAULT_CHARSET as u32,
         OUT_DEFAULT_PRECIS as u32,
         CLIP_DEFAULT_PRECIS as u32,
-        CLEARTYPE_QUALITY as u32,
+        CLEARTYPE_NATURAL_QUALITY,
         (DEFAULT_PITCH | FF_SWISS) as u32,
         face.as_ptr(),
     )
