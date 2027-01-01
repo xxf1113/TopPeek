@@ -1723,11 +1723,11 @@ unsafe fn paint_tabbar_into_dc(mem_dc: HDC, w: i32, h: i32, state: &TabBarState)
             .map(|b| b.rect.left)
             .min()
             .unwrap_or(w - scale(10, state.dpi));
-        let max_pill_w = (right_group_left - scale(10, state.dpi)).max(0);
-        let pill_h = scale(20, state.dpi)
-            .min((h - scale(4, state.dpi)).max(scale(14, state.dpi)));
+        let max_pill_w = (right_group_left - scale(12, state.dpi)).max(0);
+        let pill_h = scale(24, state.dpi)
+            .min((h - scale(6, state.dpi)).max(scale(18, state.dpi)));
         let pill_top = (h - pill_h) / 2;
-        let pill_font = create_tab_font(state.dpi, true);
+        let pill_font = create_hint_font(state.dpi);
         let old_font = SelectObject(mem_dc, pill_font);
         SetBkMode(mem_dc, TRANSPARENT as i32);
         let mut text = to_wide(hint);
@@ -1745,37 +1745,97 @@ unsafe fn paint_tabbar_into_dc(mem_dc: HDC, w: i32, h: i32, state: &TabBarState)
             DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX,
         );
         let text_w = measure.right - measure.left;
-        let pill_w = (text_w + scale(16, state.dpi)).min(max_pill_w);
-        if pill_w >= scale(24, state.dpi) {
+        let pad_x = scale(10, state.dpi);
+        let dot_d = scale(6, state.dpi).max(4);
+        let dot_gap = scale(6, state.dpi);
+        let pill_w = (pad_x * 2 + dot_d + dot_gap + text_w).min(max_pill_w);
+        if pill_w >= scale(32, state.dpi) {
+            let right_edge = right_group_left - scale(8, state.dpi);
             let pill = RECT {
-                left: right_group_left - scale(6, state.dpi) - pill_w,
+                left: right_edge - pill_w,
                 top: pill_top,
-                right: right_group_left - scale(6, state.dpi),
+                right: right_edge,
                 bottom: pill_top + pill_h,
             };
-            let (bg, fg) = match state.theme {
-                Theme::Light => (argb(0xE6, 0x1F, 0x23, 0x28), bgr(0xFF, 0xFF, 0xFF)),
-                Theme::Dark => (argb(0xE6, 0xF8, 0xFA, 0xFC), bgr(0x1F, 0x23, 0x28)),
+            let radius = scale(7, state.dpi) as f32;
+            let (shadow, bg, border, dot_col, fg) = match state.theme {
+                Theme::Light => (
+                    argb(0x16, 0x0F, 0x17, 0x2A),
+                    argb(0xFA, 0xFF, 0xFF, 0xFF),
+                    argb(0xFF, 0xD8, 0xDE, 0xE6),
+                    argb(0xFF, 0x1A, 0x73, 0xE8),
+                    bgr(0x24, 0x29, 0x2F),
+                ),
+                Theme::Dark => (
+                    argb(0x38, 0x00, 0x00, 0x00),
+                    argb(0xF6, 0x2A, 0x30, 0x3C),
+                    argb(0xFF, 0x42, 0x4B, 0x5C),
+                    argb(0xFF, 0x60, 0xA5, 0xFA),
+                    bgr(0xF0, 0xF2, 0xF6),
+                ),
             };
             let mut g: *mut GpGraphics = null_mut();
             if GdipCreateFromHDC(mem_dc, &mut g) == 0 && !g.is_null() {
                 GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
-                gdip_round_rect(g, &pill, pill_h as f32 / 2.0, Some(bg), None);
+                let shadow_rc = RECT {
+                    left: pill.left,
+                    top: pill.top + scale(1, state.dpi).max(1),
+                    right: pill.right,
+                    bottom: pill.bottom + scale(1, state.dpi).max(1),
+                };
+                gdip_round_rect(g, &shadow_rc, radius, Some(shadow), None);
+                gdip_round_rect(g, &pill, radius, Some(bg), Some(border));
+                let dot_x = pill.left + pad_x;
+                let dot_y = pill.top + (pill_h - dot_d) / 2;
+                let dot_rc = RECT {
+                    left: dot_x,
+                    top: dot_y,
+                    right: dot_x + dot_d,
+                    bottom: dot_y + dot_d,
+                };
+                gdip_round_rect(g, &dot_rc, dot_d as f32 / 2.0, Some(dot_col), None);
                 GdipDeleteGraphics(g);
             }
             SetTextColor(mem_dc, fg);
-            let mut text_rect = pill;
+            let mut text_rect = RECT {
+                left: pill.left + pad_x + dot_d + dot_gap,
+                top: pill.top,
+                right: pill.right - pad_x,
+                bottom: pill.bottom,
+            };
             DrawTextW(
                 mem_dc,
                 text.as_mut_ptr(),
                 -1,
                 &mut text_rect,
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+                DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
             );
         }
         SelectObject(mem_dc, old_font);
         DeleteObject(pill_font);
     }
+}
+
+unsafe fn create_hint_font(dpi: u32) -> HFONT {
+    const CLEARTYPE_NATURAL_QUALITY: u32 = 6;
+    let height = -scale(12, dpi);
+    let face = to_wide("Microsoft YaHei UI");
+    CreateFontW(
+        height,
+        0,
+        0,
+        0,
+        FW_NORMAL as i32,
+        0,
+        0,
+        0,
+        DEFAULT_CHARSET as u32,
+        OUT_DEFAULT_PRECIS as u32,
+        CLIP_DEFAULT_PRECIS as u32,
+        CLEARTYPE_NATURAL_QUALITY,
+        (DEFAULT_PITCH | FF_SWISS) as u32,
+        face.as_ptr(),
+    )
 }
 
 unsafe fn create_tab_font(dpi: u32, bold: bool) -> HFONT {
