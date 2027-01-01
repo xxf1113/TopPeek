@@ -6,11 +6,12 @@ use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::{GlobalFree, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject,
-    DrawTextW, EndPaint, GdiFlush, GetDC, InvalidateRect, ReleaseDC, ScreenToClient, SelectObject,
-    SetBkMode, SetTextColor, UpdateWindow, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT,
-    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS,
-    DT_CALCRECT, DT_CENTER, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, FF_SWISS, FW_MEDIUM,
-    FW_NORMAL, HDC, HGDIOBJ, OUT_DEFAULT_PRECIS, SRCCOPY, TRANSPARENT,
+    DrawTextW, EndPaint, GdiFlush, GetDC, GetMonitorInfoW, InvalidateRect, MonitorFromPoint,
+    ReleaseDC, ScreenToClient, SelectObject, SetBkMode, SetTextColor, UpdateWindow, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
+    DEFAULT_PITCH, DIB_RGB_COLORS, DT_CALCRECT, DT_CENTER, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE,
+    DT_VCENTER, FF_SWISS, FW_MEDIUM, FW_NORMAL, HDC, HGDIOBJ, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS, SRCCOPY, TRANSPARENT,
 };
 use windows_sys::Win32::Graphics::GdiPlus::{
     CombineModeReplace, FillModeAlternate, FillModeWinding, GdipAddPathArc, GdipClosePathFigure,
@@ -62,6 +63,7 @@ const TOOLBAR_GAP_DIP: i32 = 4;
 const TOOLBAR_PROMPT_GAP_DIP: i32 = 6;
 const TOOLBAR_DIVIDER_MARGIN_DIP: i32 = 6;
 const TOOLBAR_MAX_PROMPTS: usize = 6;
+const MIN_SELECTION_SIZE: i32 = 8;
 
 pub struct CapturedScreenshot {
     pub png_bytes: Vec<u8>,
@@ -148,6 +150,8 @@ struct OverlayState {
     dim_font: *mut c_void,
     vw: i32,
     vh: i32,
+    vx: i32,
+    vy: i32,
     theme: Theme,
     prompts: Vec<ScreenshotPrompt>,
     site_names: Vec<String>,
@@ -340,6 +344,74 @@ fn normalize_rect(a: POINT, b: POINT) -> RECT {
 
 fn selection_rect(vw: i32, vh: i32, a: POINT, b: POINT) -> RECT {
     normalize_rect(clamp_point(vw, vh, a), clamp_point(vw, vh, b))
+}
+
+fn clamp_monitor_to_overlay(rc_monitor: RECT, vx: i32, vy: i32, vw: i32, vh: i32) -> RECT {
+    let vw = vw.max(0);
+    let vh = vh.max(0);
+    RECT {
+        left: rc_monitor.left.saturating_sub(vx).clamp(0, vw),
+        top: rc_monitor.top.saturating_sub(vy).clamp(0, vh),
+        right: rc_monitor.right.saturating_sub(vx).clamp(0, vw),
+        bottom: rc_monitor.bottom.saturating_sub(vy).clamp(0, vh),
+    }
+}
+
+unsafe fn monitor_rect_for_point(vx: i32, vy: i32, vw: i32, vh: i32, client_pt: POINT) -> RECT {
+    let fallback = RECT {
+        left: 0,
+        top: 0,
+        right: vw.max(0),
+        bottom: vh.max(0),
+    };
+    let screen_pt = POINT {
+        x: vx.saturating_add(client_pt.x),
+        y: vy.saturating_add(client_pt.y),
+    };
+    let monitor = MonitorFromPoint(screen_pt, MONITOR_DEFAULTTONEAREST);
+    if monitor.is_null() {
+        return fallback;
+    }
+    let mut info: MONITORINFO = std::mem::zeroed();
+    info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+    if GetMonitorInfoW(monitor, &mut info) == 0 {
+        return fallback;
+    }
+    let rect = clamp_monitor_to_overlay(info.rcMonitor, vx, vy, vw, vh);
+    if rect.right - rect.left <= 0 || rect.bottom - rect.top <= 0 {
+        fallback
+    } else {
+        rect
+    }
+}
+
+fn resolve_select_new_release(
+    vw: i32,
+    vh: i32,
+    start: POINT,
+    end: POINT,
+    click_monitor: RECT,
+) -> Option<RECT> {
+    let rect = selection_rect(vw, vh, start, end);
+    let w = rect.right - rect.left;
+    let h = rect.bottom - rect.top;
+    if w >= MIN_SELECTION_SIZE && h >= MIN_SELECTION_SIZE {
+        Some(rect)
+    } else if w < MIN_SELECTION_SIZE && h < MIN_SELECTION_SIZE {
+        let mw = click_monitor.right - click_monitor.left;
+        let mh = click_monitor.bottom - click_monitor.top;
+        (mw >= MIN_SELECTION_SIZE && mh >= MIN_SELECTION_SIZE).then_some(click_monitor)
+    } else {
+        None
+    }
+}
+
+unsafe fn monitor_rect_for_rect(state: &OverlayState, rect: RECT) -> RECT {
+    let center = POINT {
+        x: rect.left + (rect.right - rect.left) / 2,
+        y: rect.top + (rect.bottom - rect.top) / 2,
+    };
+    monitor_rect_for_point(state.vx, state.vy, state.vw, state.vh, center)
 }
 
 fn rect_intersection(a: RECT, b: RECT) -> Option<RECT> {
@@ -767,17 +839,20 @@ unsafe fn relayout_toolbar(state: &mut OverlayState) {
     let bar_w = rel + pad;
     let bar_h = scale(TOOLBAR_H_DIP, dpi);
     let sel = state.sel_rect;
+    let bounds = monitor_rect_for_rect(state, sel);
     let mut top = sel.bottom + edge_margin;
-    if top + bar_h > state.vh - edge_margin {
+    if top + bar_h > bounds.bottom - edge_margin {
         let above = sel.top - bar_h - edge_margin;
-        if above >= edge_margin {
+        if above >= bounds.top + edge_margin {
             top = above;
         } else {
             top = sel.bottom - bar_h - scale(10, dpi);
         }
     }
-    top = top.clamp(0, (state.vh - bar_h).max(0));
-    let left = (sel.right - bar_w).clamp(edge_margin, (state.vw - bar_w - edge_margin).max(edge_margin));
+    top = top.clamp(bounds.top, (bounds.bottom - bar_h).max(bounds.top));
+    let min_left = bounds.left + edge_margin;
+    let max_left = (bounds.right - bar_w - edge_margin).max(min_left);
+    let left = (sel.right - bar_w).clamp(min_left, max_left);
     state.bar_rect = RECT {
         left,
         top,
@@ -818,17 +893,21 @@ unsafe fn relayout_site_menu(state: &mut OverlayState) {
         .map(|name| measure_text_width(state, name))
         .max()
         .unwrap_or(0);
+    let bounds = monitor_rect_for_rect(state, state.sel_rect);
+    let bounds_w = bounds.right - bounds.left;
     let menu_w = (max_text_w + scale(54, dpi))
         .max(scale(160, dpi))
-        .min((state.vw - edge * 2).max(scale(120, dpi)));
+        .min((bounds_w - edge * 2).max(scale(120, dpi)));
     let menu_h = pad * 2 + item_h * state.site_names.len() as i32;
     let bar = state.bar_rect;
     let mut top = bar.top - menu_h - gap;
-    if top < edge {
+    if top < bounds.top + edge {
         top = bar.bottom + gap;
     }
-    top = top.clamp(0, (state.vh - menu_h).max(0));
-    let left = (bar.right - menu_w).clamp(edge, (state.vw - menu_w - edge).max(edge));
+    top = top.clamp(bounds.top, (bounds.bottom - menu_h).max(bounds.top));
+    let min_left = bounds.left + edge;
+    let max_left = (bounds.right - menu_w - edge).max(min_left);
+    let left = (bar.right - menu_w).clamp(min_left, max_left);
     state.site_menu_rect = RECT {
         left,
         top,
@@ -1457,14 +1536,15 @@ unsafe fn size_capsule_layout(state: &OverlayState, sel: RECT) -> (RECT, String)
     let (text_w, text_h) = measure_text_size_with_font(state, state.dim_font, &text);
     let cap_w = text_w + scale(16, dpi);
     let cap_h = text_h.max(scale(16, dpi)) + scale(8, dpi);
+    let bounds = monitor_rect_for_rect(state, sel);
     let mut left = sel.left;
     let mut top = sel.top - cap_h - scale(6, dpi);
-    if top < 0 {
+    if top < bounds.top {
         left = sel.left + scale(6, dpi);
         top = sel.top + scale(6, dpi);
     }
-    left = left.clamp(0, (state.vw - cap_w).max(0));
-    top = top.clamp(0, (state.vh - cap_h).max(0));
+    left = left.clamp(bounds.left, (bounds.right - cap_w).max(bounds.left));
+    top = top.clamp(bounds.top, (bounds.bottom - cap_h).max(bounds.top));
     (
         RECT {
             left,
@@ -1982,16 +2062,18 @@ unsafe extern "system" fn overlay_wnd_proc(
                     ReleaseCapture();
                     state.drag_mode = DragMode::None;
                     let end = clamp_point(state.vw, state.vh, pt);
-                    let rect = state
-                        .drag_start
-                        .map(|start| selection_rect(state.vw, state.vh, start, end))
-                        .unwrap_or(RECT {
-                            left: 0,
-                            top: 0,
-                            right: 0,
-                            bottom: 0,
-                        });
-                    if rect.right - rect.left >= 8 && rect.bottom - rect.top >= 8 {
+                    let click_monitor =
+                        monitor_rect_for_point(state.vx, state.vy, state.vw, state.vh, end);
+                    let resolved = state.drag_start.and_then(|start| {
+                        resolve_select_new_release(
+                            state.vw,
+                            state.vh,
+                            start,
+                            end,
+                            click_monitor,
+                        )
+                    });
+                    if let Some(rect) = resolved {
                         state.sel_rect = rect;
                         state.phase = Phase::Editing;
                         state.tool = Tool::None;
@@ -2330,6 +2412,8 @@ pub fn capture_region_interactive(
             dim_font: dim_font.0,
             vw,
             vh,
+            vx,
+            vy,
             theme,
             prompts: prompts.to_vec(),
             site_names: site_names.to_vec(),
@@ -2613,5 +2697,130 @@ pub fn write_dib_to_clipboard(dib_bytes: &[u8]) -> bool {
         };
         CloseClipboard();
         ok
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn select_new_release_handles_drag_click_and_thin_drag() {
+        let monitor = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        // Normal drag >= 8x8 -> selected region
+        let dragged = resolve_select_new_release(
+            1920,
+            1080,
+            POINT { x: 100, y: 120 },
+            POINT { x: 300, y: 260 },
+            monitor,
+        )
+        .expect("drag should produce selection");
+        assert!(rects_equal(
+            dragged,
+            RECT {
+                left: 100,
+                top: 120,
+                right: 300,
+                bottom: 260,
+            }
+        ));
+
+        // Left click (<8x<8) -> full monitor
+        let clicked = resolve_select_new_release(
+            1920,
+            1080,
+            POINT { x: 500, y: 400 },
+            POINT { x: 503, y: 402 },
+            monitor,
+        )
+        .expect("click should select full monitor");
+        assert!(rects_equal(clicked, monitor));
+
+        // Thin horizontal drag (50x3) -> canceled
+        let thin = resolve_select_new_release(
+            1920,
+            1080,
+            POINT { x: 100, y: 100 },
+            POINT { x: 150, y: 103 },
+            monitor,
+        );
+        assert!(thin.is_none());
+    }
+
+    #[test]
+    fn clamp_monitor_to_overlay_handles_single_and_negative_multimonitor() {
+        let single = clamp_monitor_to_overlay(
+            RECT {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1080,
+            },
+            0,
+            0,
+            1920,
+            1080,
+        );
+        assert!(rects_equal(
+            single,
+            RECT {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1080,
+            }
+        ));
+
+        // Secondary monitor on left (-1920..0) with virtual desktop (-1920, 0, 3840x1080)
+        let left_mon = clamp_monitor_to_overlay(
+            RECT {
+                left: -1920,
+                top: 0,
+                right: 0,
+                bottom: 1080,
+            },
+            -1920,
+            0,
+            3840,
+            1080,
+        );
+        assert!(rects_equal(
+            left_mon,
+            RECT {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1080,
+            }
+        ));
+
+        // Primary monitor on right (0..1920)
+        let right_mon = clamp_monitor_to_overlay(
+            RECT {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1080,
+            },
+            -1920,
+            0,
+            3840,
+            1080,
+        );
+        assert!(rects_equal(
+            right_mon,
+            RECT {
+                left: 1920,
+                top: 0,
+                right: 3840,
+                bottom: 1080,
+            }
+        ));
     }
 }
