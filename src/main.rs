@@ -11,6 +11,7 @@ mod focus;
 mod hotzone_editor;
 mod monitor;
 mod screenshot;
+mod selection;
 mod settings_dialog;
 mod tab_switcher;
 mod tabbar;
@@ -21,8 +22,9 @@ mod webview_host;
 
 use crate::webview_host::{
     PanelHost, WM_APP_HOST_DPI, WM_APP_HOST_ENV_FAILED, WM_APP_HOST_ESC, WM_APP_HOST_FAVICON,
-    WM_APP_HOST_SCREENSHOT_FALLBACK, WM_APP_HOST_TAB, WM_APP_HOST_ZOOM,
+    WM_APP_HOST_SCREENSHOT_FALLBACK, WM_APP_HOST_TAB, WM_APP_HOST_TEXT_FALLBACK, WM_APP_HOST_ZOOM,
 };
+use selection::SelectionCardOutcome;
 use animator::{
     animation_frame, animation_progress, capture_screen_rect, slide_distance, wake_threshold,
     AnimProxy, SiteSnapshot,
@@ -2250,12 +2252,6 @@ impl AppState {
         self.screenshot_active = true;
         self.close_tab_switcher();
         self.reset_tab_hold();
-        if matches!(self.panel_state, PanelState::Shown) || self.is_animating() {
-            self.hide_panel_immediately();
-            unsafe {
-                Sleep(60);
-            }
-        }
         let site_names: Vec<String> = self
             .cfg
             .sites
@@ -2272,6 +2268,59 @@ impl AppState {
                 .position(|site| site.name == target_name)
                 .unwrap_or(0)
         };
+        if let Some(selected_text) = selection::capture_selected_text() {
+            let outcome = selection::show_selection_card(
+                self.cfg.theme,
+                &selected_text,
+                &self.cfg.screenshot_prompts,
+                &site_names,
+                default_target_idx,
+                self.mon.dpi,
+            );
+            match outcome {
+                SelectionCardOutcome::Send {
+                    prompt,
+                    target_site_idx,
+                } => {
+                    let target_idx = target_site_idx
+                        .filter(|&i| i < self.cfg.sites.len())
+                        .unwrap_or(default_target_idx);
+                    let payload = format!("{}\n\n{}", prompt.trim(), selected_text.trim());
+                    if self.cfg.sites.is_empty() || !self.webview_mode() {
+                        let copied = selection::write_text_to_clipboard(&payload);
+                        if let Some(tray) = &self.tray {
+                            tray.show_balloon(
+                                "TopPeek",
+                                if copied {
+                                    "已复制选中文字与指令，请按 Ctrl+V 粘贴"
+                                } else {
+                                    "复制选中文字与指令到剪贴板失败，请重试"
+                                },
+                            );
+                        }
+                        self.screenshot_active = false;
+                        return;
+                    }
+                    self.switch_site(target_idx, true);
+                    if let Some(host) = &mut self.host {
+                        host.send_text_to_site(target_idx, payload);
+                    }
+                    self.screenshot_active = false;
+                    return;
+                }
+                SelectionCardOutcome::Cancel => {
+                    self.screenshot_active = false;
+                    return;
+                }
+                SelectionCardOutcome::SwitchToScreenshot => {}
+            }
+        }
+        if matches!(self.panel_state, PanelState::Shown) || self.is_animating() {
+            self.hide_panel_immediately();
+            unsafe {
+                Sleep(60);
+            }
+        }
         let shot = screenshot::capture_region_interactive(
             self.cfg.theme,
             &self.cfg.screenshot_prompts,
@@ -4788,6 +4837,15 @@ unsafe extern "system" fn controller_wnd_proc(
                 tray.show_balloon(
                     "TopPeek",
                     "未能自动注入图片，截图已复制到剪贴板，请按 Ctrl+V 粘贴",
+                );
+            }
+            0
+        }
+        WM_APP_HOST_TEXT_FALLBACK => {
+            if let Some(tray) = &state.tray {
+                tray.show_balloon(
+                    "TopPeek",
+                    "未能自动发送到页面，文字已复制到剪贴板，请按 Ctrl+V 粘贴",
                 );
             }
             0

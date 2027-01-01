@@ -78,6 +78,7 @@ pub const WM_APP_HOST_DPI: u32 = WM_APP + 43;
 pub const WM_APP_HOST_FAVICON: u32 = WM_APP + 45;
 pub const WM_APP_HOST_SCREENSHOT_FALLBACK: u32 = WM_APP + 46;
 pub const WM_APP_HOST_ZOOM: u32 = WM_APP + 47;
+pub const WM_APP_HOST_TEXT_FALLBACK: u32 = WM_APP + 48;
 
 #[derive(Clone)]
 pub struct ScriptMenuItem {
@@ -409,6 +410,180 @@ fn screenshot_inject_script(png_base64: &str, prompt: Option<&str>, delay_ms: u3
         .replace("__TP_SHOT_DELAY__", &delay_ms.to_string())
 }
 
+const TEXT_INJECT_TEMPLATE: &str = r##"(() => {
+  const text = __TP_TEXT__;
+  const visible = (el) => {
+    if (el.disabled || el.readOnly) return false;
+    if (el.offsetParent === null) return false;
+    if (!el.getClientRects || el.getClientRects().length === 0) return false;
+    const st = window.getComputedStyle(el);
+    if (!st || st.visibility === 'hidden' || st.display === 'none') return false;
+    const r = el.getBoundingClientRect();
+    if (r.width < 4 || r.height < 4) return false;
+    return true;
+  };
+  const insertText = (target, value) => {
+    try {
+      let el = target;
+      const tagOf = (node) => (node && node.tagName ? String(node.tagName).toUpperCase() : '');
+      const isEditable = (node) =>
+        node && (tagOf(node) === 'TEXTAREA' || tagOf(node) === 'INPUT' || node.isContentEditable ||
+          (node.getAttribute && node.getAttribute('contenteditable') === 'true'));
+      if (!isEditable(el) && el.querySelector) {
+        const inner = el.querySelector('textarea, input[type="text"], input:not([type]), [contenteditable="true"], .ql-editor');
+        if (inner) el = inner;
+      }
+      const tag = tagOf(el);
+      if (tag === 'TEXTAREA' || tag === 'INPUT') {
+        el.focus();
+        const proto = tag === 'INPUT' ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
+        let setter = null;
+        try {
+          setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set || null;
+        } catch (_) {}
+        if (setter) {
+          try {
+            setter.call(el, value);
+          } catch (_) {
+            el.value = value;
+          }
+        } else {
+          el.value = value;
+        }
+        let inputEvt;
+        try {
+          inputEvt = new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value });
+        } catch (_) {
+          inputEvt = new Event('input', { bubbles: true });
+        }
+        el.dispatchEvent(inputEvt);
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+      }
+      if (el.isContentEditable || (el.getAttribute && el.getAttribute('contenteditable') === 'true')) {
+        el.focus();
+        try {
+          const sel = window.getSelection?.();
+          if (sel) {
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            range.collapse(false);
+            sel.removeAllRanges();
+            sel.addRange(range);
+          }
+        } catch (_) {}
+        try { document.execCommand('insertText', false, value); } catch (_) {}
+        if (!(el.textContent || '').includes(value)) {
+          try {
+            el.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: value }));
+          } catch (_) {}
+          el.textContent = value;
+          try {
+            el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value }));
+          } catch (_) {
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+          }
+        }
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  };
+  const clickSend = (target) => {
+    try {
+      const selectors = [
+        'button[data-testid="send-button"]',
+        'button[data-testid="composer-send-button"]',
+        '#composer-submit-button',
+        'button[aria-label*="Send"]',
+        'button[aria-label*="发送"]',
+        'button[aria-label*="send"]',
+        'button[type="submit"]'
+      ];
+      for (let i = 0; i < selectors.length; i++) {
+        const nodes = document.querySelectorAll(selectors[i]);
+        for (let j = 0; j < nodes.length; j++) {
+          const btn = nodes[j];
+          if (!btn.disabled && visible(btn)) {
+            btn.click();
+            return;
+          }
+        }
+      }
+      const form = target.closest && target.closest('form');
+      if (form) {
+        const btns = form.querySelectorAll('button');
+        for (let k = 0; k < btns.length; k++) {
+          const btn = btns[k];
+          const meta = [btn.getAttribute('aria-label'), btn.getAttribute('data-testid'), btn.textContent].filter(Boolean).join(' ');
+          if (!btn.disabled && visible(btn) && /send|发送|提交|submit/i.test(meta)) {
+            btn.click();
+            return;
+          }
+        }
+      }
+    } catch (_) {}
+    try {
+      const opts = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };
+      target.dispatchEvent(new KeyboardEvent('keydown', opts));
+      target.dispatchEvent(new KeyboardEvent('keyup', opts));
+    } catch (_) {}
+  };
+  const run = () => {
+    try {
+      const hint = /prompt|message|ask|提问|输入/i;
+      const pictureHint = /image|图片|图像|附件|paste/i;
+      const selector = '#prompt-textarea, .ql-editor, rich-textarea, textarea, [contenteditable="true"]';
+      let best = null;
+      let bestScore = -Infinity;
+      const nodes = document.querySelectorAll(selector);
+      for (let i = 0; i < nodes.length; i++) {
+        const el = nodes[i];
+        if (!visible(el)) continue;
+        const r = el.getBoundingClientRect();
+        const meta = [el.placeholder, el.getAttribute('aria-label'), el.name, el.id, el.className]
+          .filter(Boolean)
+          .join(' ');
+        let score = r.top + r.width * 0.5;
+        if (hint.test(meta)) score += 500;
+        if (el.id === 'prompt-textarea') score += 1000;
+        if (el.classList && el.classList.contains('ql-editor')) score += 800;
+        if (el.getAttribute && el.getAttribute('contenteditable') === 'true') score += 600;
+        if (el.tagName === 'TEXTAREA') score += 400;
+        if (el.tagName === 'RICH-TEXTAREA') score += 200;
+        if (pictureHint.test(meta)) score += 200;
+        if (score > bestScore) {
+          bestScore = score;
+          best = el;
+        }
+      }
+      if (!best) return 'fallback';
+      best.focus();
+      if (best.scrollIntoView) best.scrollIntoView({ block: 'center' });
+      if (!insertText(best, text)) return 'fallback';
+      setTimeout(() => clickSend(best), 120);
+      return 'ok';
+    } catch (_) {
+      return 'fallback';
+    }
+  };
+  const delay = __TP_TEXT_DELAY__;
+  if (delay <= 0) return run();
+  setTimeout(() => {
+    const status = run();
+    try {
+      window.chrome?.webview?.postMessage('TP_TEXT_RESULT\t' + status);
+    } catch (_) {}
+  }, delay);
+  return 'queued';
+})();"##;
+
+fn text_inject_script(text: &str, delay_ms: u32) -> String {
+    TEXT_INJECT_TEMPLATE
+        .replace("__TP_TEXT_DELAY__", &delay_ms.to_string())
+        .replace("__TP_TEXT__", &json_escape_string(text))
+}
+
 struct SiteSession {
     url: String,
     controller: Option<ICoreWebView2Controller>,
@@ -466,12 +641,23 @@ struct PendingScreenshot {
     created_at: Instant,
 }
 
+struct PendingTextPrompt {
+    site_idx: usize,
+    text: String,
+    created_at: Instant,
+}
+
 enum NavScreenshotAction {
     Inject {
         webview: ICoreWebView2,
         script: String,
     },
     Fallback(Vec<u8>),
+    InjectText {
+        webview: ICoreWebView2,
+        script: String,
+        text: String,
+    },
 }
 
 struct PopupEntry {
@@ -500,7 +686,9 @@ struct HostCore {
     download_dir: String,
     download_dir_applied: bool,
     pending_screenshot: Option<PendingScreenshot>,
+    pending_text_prompt: Option<PendingTextPrompt>,
     pending_fallback_dib: Option<Vec<u8>>,
+    pending_fallback_text: Option<String>,
     last_memory_sweep: Instant,
     site_zooms: HashMap<String, u16>,
     last_zoom_event: Option<(String, u16)>,
@@ -532,40 +720,84 @@ impl HostCore {
         ((self.opacity_pct as u32 * 255 + 50) / 100).clamp(76, 255) as u8
     }
 
+    fn take_pending_text_prompt(&mut self, site_idx: usize) -> Option<String> {
+        let pending = self.pending_text_prompt.as_ref()?;
+        if pending.site_idx != site_idx {
+            return None;
+        }
+        let pending = self.pending_text_prompt.take()?;
+        if pending.created_at.elapsed() > Duration::from_secs(20) {
+            return None;
+        }
+        Some(pending.text)
+    }
+
     fn handle_navigation_completed(
         &mut self,
         site_url: &str,
         success: bool,
-    ) -> Option<NavScreenshotAction> {
-        let site_idx = self.sessions.iter().position(|s| s.url == site_url)?;
+    ) -> Vec<NavScreenshotAction> {
+        let Some(site_idx) = self.sessions.iter().position(|s| s.url == site_url) else {
+            return Vec::new();
+        };
         self.sessions[site_idx].nav_completed = success;
         if !success {
-            return None;
+            return Vec::new();
         }
-        let pending = self.pending_screenshot.as_ref()?;
-        if pending.site_idx != site_idx {
-            return None;
+        let mut actions = Vec::new();
+        if let Some(pending) = self.pending_screenshot.take() {
+            if pending.site_idx != site_idx {
+                self.pending_screenshot = Some(pending);
+            } else if pending.created_at.elapsed() > Duration::from_secs(15) {
+                self.pending_fallback_dib = None;
+                actions.push(NavScreenshotAction::Fallback(pending.dib_bytes));
+            } else {
+                let webview = self
+                    .sessions
+                    .get(site_idx)
+                    .and_then(|session| session.webview.clone());
+                match webview {
+                    Some(webview) => {
+                        self.pending_fallback_dib = Some(pending.dib_bytes.clone());
+                        let script = screenshot_inject_script(
+                            &encode_base64(&pending.png_bytes),
+                            pending.prompt.as_deref(),
+                            450,
+                        );
+                        actions.push(NavScreenshotAction::Inject { webview, script });
+                    }
+                    None => {
+                        self.pending_fallback_dib = None;
+                        actions.push(NavScreenshotAction::Fallback(pending.dib_bytes));
+                    }
+                }
+            }
         }
-        let pending = self.pending_screenshot.take()?;
-        if pending.created_at.elapsed() > Duration::from_secs(15) {
-            self.pending_fallback_dib = None;
-            return Some(NavScreenshotAction::Fallback(pending.dib_bytes));
+        if let Some(text) = self.take_pending_text_prompt(site_idx) {
+            let webview = self
+                .sessions
+                .get(site_idx)
+                .and_then(|session| session.webview.clone());
+            match webview {
+                Some(webview) => {
+                    self.pending_fallback_text = Some(text.clone());
+                    let script = text_inject_script(&text, 450);
+                    actions.push(NavScreenshotAction::InjectText {
+                        webview,
+                        script,
+                        text,
+                    });
+                }
+                None => {
+                    crate::selection::write_text_to_clipboard(&text);
+                    let ctrl = self.controller_hwnd;
+                    unsafe {
+                        PostMessageW(ctrl, WM_APP_HOST_TEXT_FALLBACK, 0, 0);
+                    }
+                }
+            }
         }
-        let webview = self
-            .sessions
-            .get(site_idx)
-            .and_then(|session| session.webview.clone());
-        let Some(webview) = webview else {
-            self.pending_fallback_dib = None;
-            return Some(NavScreenshotAction::Fallback(pending.dib_bytes));
-        };
-        self.pending_fallback_dib = Some(pending.dib_bytes.clone());
-        let script = screenshot_inject_script(
-            &encode_base64(&pending.png_bytes),
-            pending.prompt.as_deref(),
-            450,
-        );
-        Some(NavScreenshotAction::Inject { webview, script })
+        actions
     }
 
     /// 仅当前站点可见（且铺满网页区），其余站点保持隐藏但存活。
@@ -664,13 +896,14 @@ impl HostCore {
     /// 定时扫描闲置后台标签：超过 BG_SUSPEND_IDLE_SECS 且未在播放音频时调用 TrySuspend 挂起。
     fn sweep_idle_sessions(&mut self, weak: &Weak<RefCell<HostCore>>) {
         let pending_idx = self.pending_screenshot.as_ref().map(|p| p.site_idx);
+        let pending_text_idx = self.pending_text_prompt.as_ref().map(|p| p.site_idx);
         let active = self.active;
         let visible = self.visible;
         for i in 0..self.sessions.len() {
             if i == active && visible {
                 continue;
             }
-            if pending_idx == Some(i) {
+            if pending_idx == Some(i) || pending_text_idx == Some(i) {
                 continue;
             }
             let (webview, url) = {
@@ -1182,7 +1415,9 @@ impl PanelHost {
                 download_dir: cfg.download_dir.clone(),
                 download_dir_applied: false,
                 pending_screenshot: None,
+                pending_text_prompt: None,
                 pending_fallback_dib: None,
+                pending_fallback_text: None,
                 last_memory_sweep: Instant::now(),
                 site_zooms: cfg.site_zoom.clone(),
                 last_zoom_event: None,
@@ -1665,6 +1900,83 @@ impl PanelHost {
             created_at: Instant::now(),
         });
         core.pending_fallback_dib = None;
+    }
+
+    pub fn send_text_to_site(&mut self, site_idx: usize, text: String) {
+        let (webview, ctrl_hwnd, was_suspended) = {
+            let mut core = self.core.borrow_mut();
+            let ctrl_hwnd = core.controller_hwnd;
+            let ready = core.sessions.get(site_idx).and_then(|session| {
+                if session.webview.is_some() && session.nav_completed {
+                    session
+                        .webview
+                        .clone()
+                        .map(|wv| (wv, session.suspended || session.suspending))
+                } else {
+                    None
+                }
+            });
+            if let Some((wv, suspended)) = ready {
+                core.pending_text_prompt = None;
+                (Some(wv), ctrl_hwnd, suspended)
+            } else {
+                (None, ctrl_hwnd, false)
+            }
+        };
+        if let Some(webview) = webview {
+            if was_suspended {
+                if let Ok(core3) = webview.cast::<ICoreWebView2_3>() {
+                    unsafe {
+                        let _ = core3.Resume();
+                    }
+                }
+                let mut core = self.core.borrow_mut();
+                if let Some(session) = core.sessions.get_mut(site_idx) {
+                    session.suspended = false;
+                    session.suspending = false;
+                }
+            }
+            let script = text_inject_script(&text, 0);
+            let text_for_handler = text.clone();
+            let handler = ExecuteScriptCompletedHandler::create(Box::new(
+                move |hr: windows::core::Result<()>,
+                      result: String|
+                      -> windows::core::Result<()> {
+                    if hr.is_err() || result != "\"ok\"" {
+                        crate::selection::write_text_to_clipboard(&text_for_handler);
+                        unsafe {
+                            PostMessageW(ctrl_hwnd, WM_APP_HOST_TEXT_FALLBACK, 0, 0);
+                        }
+                    }
+                    Ok(())
+                },
+            ));
+            let js = HSTRING::from(script);
+            if let Err(err) = unsafe { webview.ExecuteScript(PCWSTR(js.as_ptr()), &handler) } {
+                crate::trace(&format!("Selection: 文本注入调用失败: {err:?}"));
+                crate::selection::write_text_to_clipboard(&text);
+                unsafe {
+                    PostMessageW(ctrl_hwnd, WM_APP_HOST_TEXT_FALLBACK, 0, 0);
+                }
+            }
+            return;
+        }
+        let mut core = self.core.borrow_mut();
+        if site_idx >= core.sessions.len() {
+            drop(core);
+            crate::selection::write_text_to_clipboard(&text);
+            unsafe {
+                PostMessageW(ctrl_hwnd, WM_APP_HOST_TEXT_FALLBACK, 0, 0);
+            }
+            return;
+        }
+        core.pending_text_prompt = Some(PendingTextPrompt {
+            site_idx,
+            text,
+            created_at: Instant::now(),
+        });
+        drop(core);
+        start_pending_controllers(&self.core);
     }
 
     pub fn set_download_dir(&self, download_dir: &str) {
@@ -2842,6 +3154,24 @@ fn configure_page(
                     }
                 }
             }
+            if let Some(status) = text.strip_prefix("TP_TEXT_RESULT\t") {
+                if status == "ok" {
+                    if let Ok(mut core) = rc_msg.try_borrow_mut() {
+                        core.pending_fallback_text = None;
+                    }
+                } else {
+                    let pending = rc_msg
+                        .try_borrow_mut()
+                        .ok()
+                        .and_then(|mut core| core.pending_fallback_text.take());
+                    if let Some(pending) = pending {
+                        crate::selection::write_text_to_clipboard(&pending);
+                        unsafe {
+                            PostMessageW(ctrl_hwnd, WM_APP_HOST_TEXT_FALLBACK, 0, 0);
+                        }
+                    }
+                }
+            }
             if let Some(status) = text.strip_prefix("TP_SHOT_RESULT\t") {
                 if status == "ok" {
                     if let Ok(mut core) = rc_msg.try_borrow_mut() {
@@ -2877,27 +3207,52 @@ fn configure_page(
             };
             let mut success = WinBool(0);
             let ok = unsafe { args.IsSuccess(&mut success) }.is_ok() && success.0 != 0;
-            let action = rc_nav_done
+            let actions = rc_nav_done
                 .try_borrow_mut()
                 .ok()
-                .and_then(|mut core| core.handle_navigation_completed(&nav_done_url, ok));
-            match action {
-                Some(NavScreenshotAction::Inject { webview, script }) => {
-                    let js = HSTRING::from(script);
-                    unsafe {
-                        let _ = webview.ExecuteScript(
-                            PCWSTR(js.as_ptr()),
-                            None::<&ICoreWebView2ExecuteScriptCompletedHandler>,
-                        );
+                .map(|mut core| core.handle_navigation_completed(&nav_done_url, ok))
+                .unwrap_or_default();
+            for action in actions {
+                match action {
+                    NavScreenshotAction::Inject { webview, script } => {
+                        let js = HSTRING::from(script);
+                        unsafe {
+                            let _ = webview.ExecuteScript(
+                                PCWSTR(js.as_ptr()),
+                                None::<&ICoreWebView2ExecuteScriptCompletedHandler>,
+                            );
+                        }
+                    }
+                    NavScreenshotAction::Fallback(dib) => {
+                        crate::screenshot::write_dib_to_clipboard(&dib);
+                        unsafe {
+                            PostMessageW(ctrl_hwnd, WM_APP_HOST_SCREENSHOT_FALLBACK, 0, 0);
+                        }
+                    }
+                    NavScreenshotAction::InjectText {
+                        webview,
+                        script,
+                        text,
+                    } => {
+                        let js = HSTRING::from(script);
+                        if unsafe {
+                            webview.ExecuteScript(
+                                PCWSTR(js.as_ptr()),
+                                None::<&ICoreWebView2ExecuteScriptCompletedHandler>,
+                            )
+                        }
+                        .is_err()
+                        {
+                            if let Ok(mut core) = rc_nav_done.try_borrow_mut() {
+                                core.pending_fallback_text = None;
+                            }
+                            crate::selection::write_text_to_clipboard(&text);
+                            unsafe {
+                                PostMessageW(ctrl_hwnd, WM_APP_HOST_TEXT_FALLBACK, 0, 0);
+                            }
+                        }
                     }
                 }
-                Some(NavScreenshotAction::Fallback(dib)) => {
-                    crate::screenshot::write_dib_to_clipboard(&dib);
-                    unsafe {
-                        PostMessageW(ctrl_hwnd, WM_APP_HOST_SCREENSHOT_FALLBACK, 0, 0);
-                    }
-                }
-                None => {}
             }
             Ok(())
         },
