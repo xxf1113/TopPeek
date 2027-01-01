@@ -1509,27 +1509,56 @@ unsafe fn paint_tabbar_into_dc(mem_dc: HDC, w: i32, h: i32, state: &TabBarState)
                         );
                     }
                     if state.muted_sites.get(idx).copied().unwrap_or(false) {
-                        // 极简静音角标：右上角内缩，柔和红圆点 + 极细白色斜杠
-                        let d = scale(9, state.dpi).max(6) as f32;
-                        let cx = btn.rect.right as f32 - d * 0.72;
-                        let cy = btn.rect.top as f32 + d * 0.72;
-                        let dot = RECT {
-                            left: (cx - d / 2.0).round() as i32,
-                            top: (cy - d / 2.0).round() as i32,
-                            right: (cx + d / 2.0).round() as i32,
-                            bottom: (cy + d / 2.0).round() as i32,
+                        // 克制的低饱和灰微型静音喇叭图标（右上角内缩，不抢眼）
+                        let s = scale(8, state.dpi).max(6) as f32;
+                        let right = btn.rect.right as f32 - scale(3, state.dpi) as f32;
+                        let top = btn.rect.top as f32 + scale(3, state.dpi) as f32;
+                        let left = right - s;
+                        let col = match state.theme {
+                            Theme::Light => argb(0xB8, 0x7A, 0x82, 0x8E),
+                            Theme::Dark => argb(0xB8, 0x8B, 0x94, 0xA3),
                         };
-                        let dot_col = match state.theme {
-                            Theme::Light => 0xE8C8423A,
-                            Theme::Dark => 0xE8D05A50,
-                        };
-                        gdip_round_rect(g, &dot, d / 2.0, Some(dot_col), None);
+                        let mut brush: *mut GpSolidFill = null_mut();
+                        if GdipCreateSolidFill(col, &mut brush) == 0 && !brush.is_null() {
+                            let body = [
+                                PointF { X: left + s * 0.10, Y: top + s * 0.36 },
+                                PointF { X: left + s * 0.34, Y: top + s * 0.36 },
+                                PointF { X: left + s * 0.62, Y: top + s * 0.14 },
+                                PointF { X: left + s * 0.62, Y: top + s * 0.86 },
+                                PointF { X: left + s * 0.34, Y: top + s * 0.64 },
+                                PointF { X: left + s * 0.10, Y: top + s * 0.64 },
+                            ];
+                            GdipFillPolygon(
+                                g,
+                                brush as *mut GpBrush,
+                                body.as_ptr(),
+                                body.len() as i32,
+                                FillModeAlternate,
+                            );
+                            GdipDeleteBrush(brush as *mut GpBrush);
+                        }
                         let mut pen: *mut GpPen = null_mut();
-                        if GdipCreatePen1(0xFFFFFFFF, (d * 0.14).max(1.0), UnitPixel, &mut pen) == 0
+                        if GdipCreatePen1(col, (s * 0.14).max(1.0), UnitPixel, &mut pen) == 0
                             && !pen.is_null()
                         {
-                            let r = d * 0.24;
-                            GdipDrawLine(g, pen, cx - r, cy + r, cx + r, cy - r);
+                            GdipSetPenStartCap(pen, LineCapRound);
+                            GdipSetPenEndCap(pen, LineCapRound);
+                            GdipDrawLine(
+                                g,
+                                pen,
+                                left + s * 0.72,
+                                top + s * 0.32,
+                                left + s * 0.96,
+                                top + s * 0.68,
+                            );
+                            GdipDrawLine(
+                                g,
+                                pen,
+                                left + s * 0.96,
+                                top + s * 0.32,
+                                left + s * 0.72,
+                                top + s * 0.68,
+                            );
                             GdipDeletePen(pen);
                         }
                     }
@@ -1746,10 +1775,8 @@ unsafe fn paint_tabbar_into_dc(mem_dc: HDC, w: i32, h: i32, state: &TabBarState)
         );
         let text_w = measure.right - measure.left;
         let pad_x = scale(10, state.dpi);
-        let dot_d = scale(6, state.dpi).max(4);
-        let dot_gap = scale(6, state.dpi);
-        let pill_w = (pad_x * 2 + dot_d + dot_gap + text_w).min(max_pill_w);
-        if pill_w >= scale(32, state.dpi) {
+        let pill_w = (pad_x * 2 + text_w).min(max_pill_w);
+        if pill_w >= scale(28, state.dpi) {
             let right_edge = right_group_left - scale(8, state.dpi);
             let pill = RECT {
                 left: right_edge - pill_w,
@@ -1758,19 +1785,17 @@ unsafe fn paint_tabbar_into_dc(mem_dc: HDC, w: i32, h: i32, state: &TabBarState)
                 bottom: pill_top + pill_h,
             };
             let radius = scale(7, state.dpi) as f32;
-            let (shadow, bg, border, dot_col, fg) = match state.theme {
+            let (shadow, bg, border, fg) = match state.theme {
                 Theme::Light => (
                     argb(0x16, 0x0F, 0x17, 0x2A),
                     argb(0xFA, 0xFF, 0xFF, 0xFF),
                     argb(0xFF, 0xD8, 0xDE, 0xE6),
-                    argb(0xFF, 0x1A, 0x73, 0xE8),
                     bgr(0x24, 0x29, 0x2F),
                 ),
                 Theme::Dark => (
                     argb(0x38, 0x00, 0x00, 0x00),
                     argb(0xF6, 0x2A, 0x30, 0x3C),
                     argb(0xFF, 0x42, 0x4B, 0x5C),
-                    argb(0xFF, 0x60, 0xA5, 0xFA),
                     bgr(0xF0, 0xF2, 0xF6),
                 ),
             };
@@ -1785,20 +1810,11 @@ unsafe fn paint_tabbar_into_dc(mem_dc: HDC, w: i32, h: i32, state: &TabBarState)
                 };
                 gdip_round_rect(g, &shadow_rc, radius, Some(shadow), None);
                 gdip_round_rect(g, &pill, radius, Some(bg), Some(border));
-                let dot_x = pill.left + pad_x;
-                let dot_y = pill.top + (pill_h - dot_d) / 2;
-                let dot_rc = RECT {
-                    left: dot_x,
-                    top: dot_y,
-                    right: dot_x + dot_d,
-                    bottom: dot_y + dot_d,
-                };
-                gdip_round_rect(g, &dot_rc, dot_d as f32 / 2.0, Some(dot_col), None);
                 GdipDeleteGraphics(g);
             }
             SetTextColor(mem_dc, fg);
             let mut text_rect = RECT {
-                left: pill.left + pad_x + dot_d + dot_gap,
+                left: pill.left + pad_x,
                 top: pill.top,
                 right: pill.right - pad_x,
                 bottom: pill.bottom,
@@ -1808,7 +1824,7 @@ unsafe fn paint_tabbar_into_dc(mem_dc: HDC, w: i32, h: i32, state: &TabBarState)
                 text.as_mut_ptr(),
                 -1,
                 &mut text_rect,
-                DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
             );
         }
         SelectObject(mem_dc, old_font);
