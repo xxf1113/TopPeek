@@ -33,7 +33,7 @@ use windows_sys::Win32::UI::Controls::{
     TTS_NOPREFIX, TTTOOLINFOW, WM_MOUSELEAVE,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    GetKeyState, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW, KillTimer,
@@ -57,6 +57,8 @@ pub const WM_TAB_BEGIN_DRAG: u32 = WM_APP + 27;
 pub const WM_TAB_BEGIN_REORDER: u32 = WM_APP + 28;
 pub const WM_TAB_CONTEXT_MENU: u32 = WM_APP + 29;
 pub const WM_TAB_ADJUST_OPACITY: u32 = WM_APP + 30;
+pub const WM_TAB_ADJUST_WIDTH: u32 = WM_APP + 36;
+const MK_CONTROL_FLAG: usize = 0x0008;
 const TIMER_OPACITY_HINT: usize = 1;
 
 const fn bgr(r: u8, g: u8, b: u8) -> u32 {
@@ -1149,12 +1151,14 @@ unsafe extern "system" fn tabbar_wnd_proc(
                 0
             };
             if step != 0 {
-                PostMessageW(
-                    state.controller_hwnd,
-                    WM_TAB_ADJUST_OPACITY,
-                    step as WPARAM,
-                    0,
-                );
+                let ctrl_held =
+                    (wparam & MK_CONTROL_FLAG) != 0 || GetKeyState(VK_CONTROL as i32) < 0;
+                let target_msg = if ctrl_held {
+                    WM_TAB_ADJUST_WIDTH
+                } else {
+                    WM_TAB_ADJUST_OPACITY
+                };
+                PostMessageW(state.controller_hwnd, target_msg, step as WPARAM, 0);
             }
             0
         }

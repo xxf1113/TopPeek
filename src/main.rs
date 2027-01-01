@@ -50,9 +50,9 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::time::Instant;
 use tab_switcher::{TabSwitcher, WM_SWITCHER_PICK};
 use tabbar::{
-    to_wide, TabBar, WM_TAB_ADJUST_OPACITY, WM_TAB_BEGIN_DRAG, WM_TAB_BEGIN_REORDER,
-    WM_TAB_CONTEXT_MENU, WM_TAB_HIDE_NOW, WM_TAB_NARROW, WM_TAB_OPEN_SETTINGS, WM_TAB_REFRESH,
-    WM_TAB_SWITCH_SITE, WM_TAB_TOGGLE_PIN, WM_TAB_WIDEN,
+    to_wide, TabBar, WM_TAB_ADJUST_OPACITY, WM_TAB_ADJUST_WIDTH, WM_TAB_BEGIN_DRAG,
+    WM_TAB_BEGIN_REORDER, WM_TAB_CONTEXT_MENU, WM_TAB_HIDE_NOW, WM_TAB_NARROW,
+    WM_TAB_OPEN_SETTINGS, WM_TAB_REFRESH, WM_TAB_SWITCH_SITE, WM_TAB_TOGGLE_PIN, WM_TAB_WIDEN,
 };
 use tray::{
     TrayIcon, ID_EDIT_HOTZONE, ID_EXIT, ID_OPEN_CONFIG, ID_PAUSE, ID_PIN, ID_POS_CENTER,
@@ -4694,6 +4694,11 @@ unsafe extern "system" fn controller_wnd_proc(
         WM_TAB_CONTEXT_MENU => {
             let site_idx = if wparam == 0 { None } else { Some(wparam - 1) };
             state.show_tabbar_context_menu(site_idx);
+            0
+        }
+        WM_TAB_ADJUST_WIDTH => {
+            let step = wparam as isize as i32;
+            state.adjust_width_by_pct(step);
             0
         }
         WM_TAB_ADJUST_OPACITY => {
