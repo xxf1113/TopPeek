@@ -51,7 +51,7 @@ use monitor::{
 };
 use std::path::PathBuf;
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::time::Instant;
 use tab_switcher::{TabSwitcher, WM_SWITCHER_PICK};
 use tabbar::{
@@ -96,12 +96,12 @@ use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
     GetForegroundWindow, GetMessageW, GetWindowLongPtrW, KillTimer, PeekMessageW, PostMessageW,
-    PostQuitMessage, RegisterClassExW, SetTimer, SetWindowLongPtrW, SetWindowsHookExW,
-    TranslateMessage, UnhookWindowsHookEx, WindowFromPoint, CREATESTRUCTW, EVENT_SYSTEM_FOREGROUND,
-    GWLP_USERDATA, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, PM_REMOVE, SW_SHOWNORMAL,
-    WH_KEYBOARD_LL, WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY,
-    WM_DISPLAYCHANGE, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONUP, WM_QUIT, WM_RBUTTONUP,
-    WM_TIMER, WNDCLASSEXW,
+    PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetTimer, SetWindowLongPtrW,
+    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WindowFromPoint, CREATESTRUCTW,
+    EVENT_SYSTEM_FOREGROUND, GWLP_USERDATA, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG,
+    PM_REMOVE, SW_SHOWNORMAL, WH_KEYBOARD_LL, WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLOSE, WM_COMMAND,
+    WM_CREATE, WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONUP,
+    WM_QUIT, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW,
 };
 
 const TIMER_POLL: usize = 1;
@@ -151,6 +151,7 @@ static TAB_FORWARD: AtomicBool = AtomicBool::new(true);
 static TAB_SWITCHER_OPEN: AtomicBool = AtomicBool::new(false);
 static TAB_HOLD_DONE: AtomicBool = AtomicBool::new(false);
 static RESTART_REQUESTED: AtomicBool = AtomicBool::new(false);
+static TASKBAR_CREATED_MSG: AtomicU32 = AtomicU32::new(0);
 
 fn copy_text_to_clipboard(hwnd: HWND, text: &str) -> bool {
     const CF_UNICODETEXT: u32 = 13;
@@ -4726,7 +4727,25 @@ impl AppState {
         }
     }
 
+    fn ensure_tray_icon(&mut self, force_recreate: bool) {
+        if self.controller_hwnd.is_null() {
+            return;
+        }
+        if let Some(tray) = &mut self.tray {
+            if force_recreate {
+                tray.recreate();
+            } else {
+                tray.ensure_alive();
+            }
+        } else {
+            self.tray = TrayIcon::create(self.controller_hwnd);
+        }
+    }
+
     fn reset_for_session_change(&mut self, refresh_monitor: bool) {
+        if refresh_monitor {
+            self.ensure_tray_icon(false);
+        }
         if self.modal_open || self.screenshot_active {
             if refresh_monitor {
                 self.refresh_monitor_geometry();
@@ -4820,11 +4839,20 @@ unsafe extern "system" fn controller_wnd_proc(
     }
     let state = &mut *state_ptr;
 
+    let taskbar_created = TASKBAR_CREATED_MSG.load(Ordering::Relaxed);
+    if taskbar_created != 0 && msg == taskbar_created {
+        state.ensure_tray_icon(true);
+        return 0;
+    }
+
     match msg {
         WM_TIMER => {
             match wparam {
                 TIMER_POLL => state.poll(),
                 TIMER_DAV => {
+                    if state.tray.is_none() {
+                        state.ensure_tray_icon(false);
+                    }
                     if let Some(message) = dav_sync::tick() {
                         if let Some(tray) = &state.tray {
                             tray.show_balloon("TopPeek · 脚本同步", &message);
@@ -5368,6 +5396,11 @@ unsafe fn run_app() {
 
     let cfg_path = config_path();
     let cfg = load_or_create_config(&cfg_path);
+
+    TASKBAR_CREATED_MSG.store(
+        RegisterWindowMessageW(to_wide("TaskbarCreated").as_ptr()),
+        Ordering::Relaxed,
+    );
 
     let hinst = GetModuleHandleW(null_mut());
     let class_name = to_wide("TopHoverPanelController");

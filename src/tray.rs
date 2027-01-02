@@ -47,21 +47,25 @@ pub struct TrayIcon {
 }
 
 impl TrayIcon {
+    unsafe fn build_base_nid(controller_hwnd: HWND, icon: HICON) -> NOTIFYICONDATAW {
+        let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
+        nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+        nid.hWnd = controller_hwnd;
+        nid.uID = 1;
+        nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+        nid.uCallbackMessage = WM_APP_TRAY;
+        nid.hIcon = icon;
+
+        let tip = to_wide("TopPeek - 顶部悬停网页面板");
+        let copy_len = tip.len().min(nid.szTip.len());
+        nid.szTip[..copy_len].copy_from_slice(&tip[..copy_len]);
+        nid
+    }
+
     pub fn create(controller_hwnd: HWND) -> Option<Self> {
         let icon = create_tray_hicon()?;
         unsafe {
-            let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
-            nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
-            nid.hWnd = controller_hwnd;
-            nid.uID = 1;
-            nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
-            nid.uCallbackMessage = WM_APP_TRAY;
-            nid.hIcon = icon;
-
-            let tip = to_wide("TopPeek - 顶部悬停网页面板");
-            let copy_len = tip.len().min(nid.szTip.len());
-            nid.szTip[..copy_len].copy_from_slice(&tip[..copy_len]);
-
+            let nid = Self::build_base_nid(controller_hwnd, icon);
             let ok = Shell_NotifyIconW(NIM_ADD, &nid) != 0;
             if !ok {
                 DestroyIcon(icon);
@@ -73,6 +77,34 @@ impl TrayIcon {
                 icon,
                 added: true,
             })
+        }
+    }
+
+    /// 响应 Explorer 重启（`TaskbarCreated`）或异常丢失时重新注册托盘图标。
+    pub fn recreate(&mut self) -> bool {
+        if self.hwnd.is_null() || self.icon.is_null() {
+            return false;
+        }
+        unsafe {
+            let nid = Self::build_base_nid(self.hwnd, self.icon);
+            let ok = Shell_NotifyIconW(NIM_ADD, &nid) != 0
+                || Shell_NotifyIconW(NIM_MODIFY, &nid) != 0;
+            self.added = ok;
+            ok
+        }
+    }
+
+    /// 轻量探测托盘图标是否仍被 Shell 持有，若已丢失则自动重新添加。
+    pub fn ensure_alive(&mut self) -> bool {
+        if self.hwnd.is_null() || self.icon.is_null() {
+            return false;
+        }
+        unsafe {
+            let nid = Self::build_base_nid(self.hwnd, self.icon);
+            if self.added && Shell_NotifyIconW(NIM_MODIFY, &nid) != 0 {
+                return true;
+            }
+            self.recreate()
         }
     }
 

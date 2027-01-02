@@ -13,8 +13,8 @@ use windows_sys::Win32::Graphics::Dwm::{
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateSolidBrush, DeleteDC,
     DeleteObject, DrawTextW, EndPaint, FillRect, InvalidateRect, SelectObject, SetBkMode,
-    SetTextColor, UpdateWindow, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT,
-    DT_SINGLELINE, DT_TOP, DT_VCENTER, HDC, HFONT, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
+    SetTextColor, UpdateWindow, DT_CENTER, DT_END_ELLIPSIS, DT_RIGHT, DT_SINGLELINE, DT_TOP,
+    DT_VCENTER, HDC, HFONT, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
 };
 use windows_sys::Win32::Graphics::GdiPlus::{
     FillModeAlternate, GdipAddPathArc, GdipClosePathFigure, GdipCreateBitmapFromFile,
@@ -820,26 +820,6 @@ unsafe fn paint_switcher_into_dc(dc: HDC, width: i32, height: i32, state: &Switc
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE,
             );
             SelectObject(dc, old_font);
-        }
-
-        if let Some(hk) = &site.hotkey {
-            let old_hk_font = SelectObject(dc, number_font);
-            SetTextColor(dc, palette.muted_bgr);
-            let mut hk_rect = RECT {
-                left: tile.left + scale(7, state.layout.dpi),
-                top: tile.top + scale(6, state.layout.dpi),
-                right: tile.right - scale(24, state.layout.dpi),
-                bottom: tile.top + scale(21, state.layout.dpi),
-            };
-            let mut hk_w = to_wide(&hk.display);
-            DrawTextW(
-                dc,
-                hk_w.as_mut_ptr(),
-                -1,
-                &mut hk_rect,
-                DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
-            );
-            SelectObject(dc, old_hk_font);
         }
 
         if index < 9 {
