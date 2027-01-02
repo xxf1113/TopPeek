@@ -147,7 +147,8 @@ const SEG_ANIM_MS: f32 = 150.0;
 const TOGGLE_ANIM_MS: f32 = 150.0;
 const BTN_HOVER_MS: f32 = 90.0;
 const PAGE_FADE_MS: f32 = 105.0;
-const DLG_OPEN_MS: f32 = 120.0;
+const DLG_OPEN_MS: f32 = 160.0;
+const DWMWA_TRANSITIONS_FORCEDISABLED: u32 = 3;
 const HOTZONE_ANIM_MS: f32 = 200.0;
 const SITE_FLASH_MS: f32 = 360.0;
 const HOTKEY_PULSE_MS: f32 = 1200.0;
@@ -271,10 +272,18 @@ unsafe fn begin_window_fade_in(
             offset_y: 0,
         };
     }
-    let offset_y = scale(6, dpi);
+    // 禁用 DWM 自带开窗过渡，避免 DWM 冻结低透明度初始帧导致“延迟 120ms 后突然硬弹”。
+    let disable_dwm: i32 = 1;
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_TRANSITIONS_FORCEDISABLED,
+        &disable_dwm as *const i32 as *const _,
+        std::mem::size_of::<i32>() as u32,
+    );
+    let offset_y = scale(10, dpi);
     let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
     SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | (WS_EX_LAYERED as isize));
-    SetLayeredWindowAttributes(hwnd, 0, 12, LWA_ALPHA);
+    SetLayeredWindowAttributes(hwnd, 0, 40, LWA_ALPHA);
     SetWindowPos(
         hwnd,
         null_mut(),
@@ -282,7 +291,7 @@ unsafe fn begin_window_fade_in(
         target_y + offset_y,
         0,
         0,
-        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
     );
     WindowFadeIn {
         start: Some(std::time::Instant::now()),
@@ -328,7 +337,7 @@ unsafe fn step_window_fade_in(hwnd: HWND, fade: &mut WindowFadeIn) -> bool {
         }
         false
     } else {
-        let alpha = (12.0 + 243.0 * eased).round().clamp(12.0, 255.0) as u8;
+        let alpha = (40.0 + 215.0 * eased).round().clamp(40.0, 255.0) as u8;
         SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
         SetWindowPos(
             hwnd,
@@ -6226,13 +6235,17 @@ pub fn show_settings_dialog(
         {
             let st = &mut *state_ptr;
             st.dlg_fade = begin_window_fade_in(dlg, x, y, dpi, st.animations_enabled);
-            if st.dlg_fade.start.is_some() {
-                ensure_ui_anim_timer(st);
-            }
         }
         ShowWindow(dlg, SW_SHOW);
         UpdateWindow(dlg);
         force_foreground_window(dlg);
+        {
+            let st = &mut *state_ptr;
+            if st.dlg_fade.start.is_some() {
+                st.dlg_fade.start = Some(std::time::Instant::now());
+                ensure_ui_anim_timer(st);
+            }
+        }
         SetFocus((*state_ptr).theme_seg);
 
         let mut msg: MSG = std::mem::zeroed();
@@ -10775,13 +10788,14 @@ unsafe fn show_prompt_manager_dialog(
     pm_load_selected(st);
     st.syncing = false;
     st.fade = begin_window_fade_in(hwnd, x, y, dpi, animations_enabled);
-    if st.fade.start.is_some() {
-        SetTimer(hwnd, TIMER_SUBDLG_FADE, 10, None);
-    }
     ShowWindow(hwnd, SW_SHOW);
     InvalidateRect(hwnd, null_mut(), 1);
     UpdateWindow(hwnd);
     force_foreground_window(hwnd);
+    if st.fade.start.is_some() {
+        st.fade.start = Some(std::time::Instant::now());
+        SetTimer(hwnd, TIMER_SUBDLG_FADE, 10, None);
+    }
     if !initial.is_empty() {
         SetFocus(name_edit);
     } else if !add_btn.is_null() {
@@ -11780,13 +11794,14 @@ unsafe fn show_site_hotkeys_dialog(
     sh_refresh_list(st);
     sh_load_selected(st);
     st.fade = begin_window_fade_in(hwnd, x, y, dpi, animations_enabled);
-    if st.fade.start.is_some() {
-        SetTimer(hwnd, TIMER_SUBDLG_FADE, 10, None);
-    }
     ShowWindow(hwnd, SW_SHOW);
     InvalidateRect(hwnd, null_mut(), 1);
     UpdateWindow(hwnd);
     force_foreground_window(hwnd);
+    if st.fade.start.is_some() {
+        st.fade.start = Some(std::time::Instant::now());
+        SetTimer(hwnd, TIMER_SUBDLG_FADE, 10, None);
+    }
     if !hotkey_box.is_null() {
         SetFocus(hotkey_box);
     }
