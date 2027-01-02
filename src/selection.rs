@@ -1,7 +1,9 @@
 //! 划词文字解读：静默读取选中文字 + 光标旁现代圆角解读卡片。
 
 use crate::config::{ScreenshotPrompt, SiteEntry, Theme};
-use crate::tab_switcher::draw_site_icon_badge;
+use crate::tab_switcher::{
+    draw_custom_favicon, draw_site_icon, favicon_cache_path, site_icon, SiteIcon,
+};
 use crate::tabbar::to_wide;
 use std::ptr::null_mut;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
@@ -18,12 +20,12 @@ use windows_sys::Win32::Graphics::Gdi::{
     MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
 };
 use windows_sys::Win32::Graphics::GdiPlus::{
-    FillModeAlternate, GdipAddPathArc, GdipClosePathFigure, GdipCreateFromHDC, GdipCreatePath,
-    GdipCreatePen1, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics, GdipDeletePath,
-    GdipDeletePen, GdipDrawLine, GdipDrawLines, GdipDrawPath, GdipFillPath, GdipSetPenEndCap,
-    GdipSetPenLineJoin, GdipSetPenStartCap, GdipSetSmoothingMode, GpBrush, GpGraphics, GpPath,
-    GpPen, GpSolidFill, LineCapRound, LineJoinRound, PointF as GpPointF, SmoothingModeHighQuality,
-    UnitPixel,
+    FillModeAlternate, GdipAddPathArc, GdipAddPathBezier, GdipClosePathFigure, GdipCreateFromHDC,
+    GdipCreatePath, GdipCreatePen1, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics,
+    GdipDeletePath, GdipDeletePen, GdipDrawLine, GdipDrawLines, GdipDrawPath, GdipFillPath,
+    GdipSetPenEndCap, GdipSetPenLineJoin, GdipSetPenStartCap, GdipSetSmoothingMode, GpBrush,
+    GpGraphics, GpPath, GpPen, GpSolidFill, LineCapRound, LineJoinRound, PointF as GpPointF,
+    SmoothingModeHighQuality, UnitPixel,
 };
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
@@ -57,10 +59,10 @@ const CARD_CLASS: &str = "TopPeekSelectionCard";
 const EM_SETCUEBANNER: u32 = 0x1501;
 const CF_UNICODETEXT: u32 = 13;
 const CF_HDROP: u32 = 15;
-const CARD_WIDTH_DIP: i32 = 376;
+const CARD_WIDTH_DIP: i32 = 416;
 const DEFAULT_PROMPT: &str = "请解读以下内容：";
 const CUE_BANNER: &str = "输入指令，留空回车默认解读...";
-const SWITCH_TO_SHOT_LABEL: &str = "改用截图 (Tab)";
+const SWITCH_TO_SHOT_LABEL: &str = "改用截图";
 
 pub enum SelectionCardOutcome {
     Send {
@@ -334,38 +336,53 @@ fn scale(px: i32, dpi: u32) -> i32 {
 #[derive(Clone, Copy)]
 struct CardPalette {
     bg: u32,
+    surface: u32,
     preview_bg: u32,
+    quote_bar: u32,
     border: u32,
+    keycap_bg: u32,
+    keycap_border: u32,
     text: u32,
     muted: u32,
     primary_bg: u32,
     primary_fg: u32,
     hover: u32,
+    hover_border: u32,
     dark_mode: i32,
 }
 
 fn card_palette(theme: Theme) -> CardPalette {
     match theme {
         Theme::Light => CardPalette {
-            bg: rgb(255, 255, 255),
-            preview_bg: rgb(244, 244, 242),
-            border: rgb(228, 228, 224),
-            text: rgb(25, 25, 25),
-            muted: rgb(96, 96, 92),
-            primary_bg: rgb(25, 25, 25),
+            bg: rgb(249, 250, 252),
+            surface: rgb(255, 255, 255),
+            preview_bg: rgb(240, 242, 246),
+            quote_bar: rgb(176, 184, 198),
+            border: rgb(224, 228, 235),
+            keycap_bg: rgb(242, 244, 248),
+            keycap_border: rgb(216, 221, 230),
+            text: rgb(24, 26, 32),
+            muted: rgb(108, 114, 126),
+            primary_bg: rgb(42, 47, 66),
             primary_fg: rgb(255, 255, 255),
-            hover: rgb(236, 236, 232),
+            hover: rgb(243, 245, 249),
+            hover_border: rgb(196, 203, 214),
             dark_mode: 0,
         },
         Theme::Dark => CardPalette {
-            bg: rgb(28, 30, 34),
-            preview_bg: rgb(36, 39, 45),
-            border: rgb(46, 49, 56),
-            text: rgb(240, 241, 244),
-            muted: rgb(156, 161, 172),
-            primary_bg: rgb(238, 240, 244),
-            primary_fg: rgb(20, 21, 24),
-            hover: rgb(43, 47, 55),
+            bg: rgb(28, 30, 35),
+            surface: rgb(37, 40, 48),
+            preview_bg: rgb(33, 36, 43),
+            quote_bar: rgb(92, 102, 120),
+            border: rgb(52, 56, 66),
+            keycap_bg: rgb(44, 48, 56),
+            keycap_border: rgb(68, 73, 86),
+            text: rgb(240, 242, 246),
+            muted: rgb(154, 160, 174),
+            primary_bg: rgb(232, 236, 244),
+            primary_fg: rgb(22, 24, 30),
+            hover: rgb(45, 49, 59),
+            hover_border: rgb(78, 84, 98),
             dark_mode: 1,
         },
     }
@@ -386,11 +403,17 @@ enum TextStyle {
     Preview,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FontKind {
+    Small,
+    Keycap,
+}
+
 struct TextTask {
     rc: RECT,
     text: Vec<u16>,
     color: u32,
-    small: bool,
+    font_kind: FontKind,
     style: TextStyle,
 }
 
@@ -399,6 +422,7 @@ struct CardState {
     dpi: u32,
     font: HFONT,
     small_font: HFONT,
+    keycap_font: HFONT,
     bg_brush: HBRUSH,
     edit_brush: HBRUSH,
     edit_hwnd: HWND,
@@ -406,15 +430,17 @@ struct CardState {
     width: i32,
     height: i32,
     top_label: String,
+    meta_rect: RECT,
     switch_rect: RECT,
+    switch_label_rect: RECT,
+    switch_keycap_rect: RECT,
     preview_rect: RECT,
     preview_text_rect: RECT,
+    quote_bar_rect: RECT,
     preview_text: String,
     input_rect: RECT,
     send_rect: RECT,
     chip_rects: Vec<RECT>,
-    chip_kbd_rects: Vec<RECT>,
-    chip_keys: Vec<String>,
     chip_texts: Vec<String>,
     target_rect: RECT,
     target_text: String,
@@ -559,38 +585,161 @@ unsafe fn fill_round_rect(
     GdipDeletePath(path);
 }
 
-unsafe fn build_layout(
-    state: &mut CardState,
-    collapsed: &str,
-    prompts: &[ScreenshotPrompt],
-    site_names: &[String],
-) {
-    let dpi = state.dpi;
-    let small_font = state.small_font;
-    let pad_x = scale(14, dpi);
-    let width = scale(CARD_WIDTH_DIP, dpi);
-    let inner_w = width - pad_x * 2;
-    let hdc = GetDC(null_mut());
-    let measure_small = |text: &str| measure_text_width(hdc, small_font, text);
+unsafe fn draw_sparkle_icon(g: *mut GpGraphics, rc: &RECT) {
+    let cx = (rc.left + rc.right) as f32 * 0.5;
+    let cy = (rc.top + rc.bottom) as f32 * 0.5;
+    let r = ((rc.right - rc.left).min(rc.bottom - rc.top) as f32 * 0.46).max(3.0);
+    let c = r * 0.18;
 
+    let mut path: *mut GpPath = null_mut();
+    if GdipCreatePath(FillModeAlternate, &mut path) == 0 && !path.is_null() {
+        GdipAddPathBezier(path, cx, cy - r, cx, cy - c, cx + c, cy, cx + r, cy);
+        GdipAddPathBezier(path, cx + r, cy, cx + c, cy, cx, cy + c, cx, cy + r);
+        GdipAddPathBezier(path, cx, cy + r, cx, cy + c, cx - c, cy, cx - r, cy);
+        GdipAddPathBezier(path, cx - r, cy, cx - c, cy, cx, cy - c, cx, cy - r);
+        GdipClosePathFigure(path);
+
+        let mut fill: *mut GpSolidFill = null_mut();
+        if GdipCreateSolidFill(colorref_to_argb(rgb(78, 134, 245)), &mut fill) == 0
+            && !fill.is_null()
+        {
+            GdipFillPath(g, fill as *mut GpBrush, path);
+            GdipDeleteBrush(fill as *mut GpBrush);
+        }
+        GdipDeletePath(path);
+    }
+
+    // 中心浅青高光点缀
+    let ir = (r * 0.28).max(1.2);
+    let ic = ir * 0.25;
+    let mut inner: *mut GpPath = null_mut();
+    if GdipCreatePath(FillModeAlternate, &mut inner) == 0 && !inner.is_null() {
+        GdipAddPathBezier(inner, cx, cy - ir, cx, cy - ic, cx + ic, cy, cx + ir, cy);
+        GdipAddPathBezier(inner, cx + ir, cy, cx + ic, cy, cx, cy + ic, cx, cy + ir);
+        GdipAddPathBezier(inner, cx, cy + ir, cx, cy + ic, cx - ic, cy, cx - ir, cy);
+        GdipAddPathBezier(inner, cx - ir, cy, cx - ic, cy, cx, cy - ic, cx, cy - ir);
+        GdipClosePathFigure(inner);
+
+        let mut hi: *mut GpSolidFill = null_mut();
+        if GdipCreateSolidFill(colorref_to_argb(rgb(162, 226, 255)), &mut hi) == 0
+            && !hi.is_null()
+        {
+            GdipFillPath(g, hi as *mut GpBrush, inner);
+            GdipDeleteBrush(hi as *mut GpBrush);
+        }
+        GdipDeletePath(inner);
+    }
+}
+
+unsafe fn layout_header_rects_with_dc(state: &mut CardState, hdc: HDC) {
+    let dpi = state.dpi;
+    let pad_x = scale(14, dpi);
     let pad_top = scale(12, dpi);
-    let top_h = scale(24, dpi);
-    let switch_w = (measure_small(SWITCH_TO_SHOT_LABEL) + scale(20, dpi))
-        .min(inner_w / 2)
-        .max(scale(48, dpi));
+    let top_h = scale(28, dpi);
+    let width = if state.width > 0 {
+        state.width
+    } else {
+        scale(CARD_WIDTH_DIP, dpi)
+    };
+
+    let label_w = measure_text_width(hdc, state.small_font, SWITCH_TO_SHOT_LABEL);
+    let tab_w = measure_text_width(hdc, state.keycap_font, "Tab") + scale(10, dpi);
+    let sw_pad_l = scale(10, dpi);
+    let sw_pad_r = scale(7, dpi);
+    let sw_gap = scale(6, dpi);
+    let switch_w = sw_pad_l + label_w + sw_gap + tab_w + sw_pad_r;
     let switch_rect = RECT {
         left: width - pad_x - switch_w,
         top: pad_top,
         right: width - pad_x,
         bottom: pad_top + top_h,
     };
+    let switch_label_rect = RECT {
+        left: switch_rect.left + sw_pad_l,
+        top: pad_top,
+        right: switch_rect.left + sw_pad_l + label_w + scale(2, dpi),
+        bottom: pad_top + top_h,
+    };
+    let keycap_h = scale(18, dpi);
+    let keycap_y = pad_top + (top_h - keycap_h) / 2;
+    let switch_keycap_rect = RECT {
+        left: switch_rect.right - sw_pad_r - tab_w,
+        top: keycap_y,
+        right: switch_rect.right - sw_pad_r,
+        bottom: keycap_y + keycap_h,
+    };
 
-    let gap = scale(8, dpi);
+    let target_rect = if !state.site_names.is_empty() {
+        let icon_space = scale(25, dpi);
+        let right_space = if state.site_names.len() > 1 {
+            scale(18, dpi)
+        } else {
+            scale(10, dpi)
+        };
+        let max_target_w = (switch_rect.left - pad_x - scale(76, dpi)).max(scale(72, dpi));
+        let name_w = measure_text_width(hdc, state.small_font, &state.target_text);
+        let target_w = (icon_space + name_w + right_space)
+            .min(max_target_w)
+            .max(scale(60, dpi));
+        RECT {
+            left: pad_x,
+            top: pad_top,
+            right: pad_x + target_w,
+            bottom: pad_top + top_h,
+        }
+    } else {
+        std::mem::zeroed()
+    };
+
+    let meta_left = if target_rect.right > target_rect.left {
+        target_rect.right + scale(8, dpi)
+    } else {
+        pad_x
+    };
+    let meta_rect = RECT {
+        left: meta_left,
+        top: pad_top,
+        right: (switch_rect.left - scale(8, dpi)).max(meta_left),
+        bottom: pad_top + top_h,
+    };
+
+    state.switch_rect = switch_rect;
+    state.switch_label_rect = switch_label_rect;
+    state.switch_keycap_rect = switch_keycap_rect;
+    state.target_rect = target_rect;
+    state.meta_rect = meta_rect;
+}
+
+unsafe fn layout_header_rects(state: &mut CardState) {
+    let hdc = GetDC(null_mut());
+    layout_header_rects_with_dc(state, hdc);
+    if !hdc.is_null() {
+        ReleaseDC(null_mut(), hdc);
+    }
+}
+
+unsafe fn build_layout(state: &mut CardState, collapsed: &str, prompts: &[ScreenshotPrompt]) {
+    let dpi = state.dpi;
+    let small_font = state.small_font;
+    let pad_x = scale(14, dpi);
+    let pad_top = scale(12, dpi);
+    let pad_bottom = scale(14, dpi);
+    let gap = scale(10, dpi);
+    let width = scale(CARD_WIDTH_DIP, dpi);
+    let inner_w = width - pad_x * 2;
+    let top_h = scale(28, dpi);
+
+    state.width = width;
+    let hdc = GetDC(null_mut());
+    layout_header_rects_with_dc(state, hdc);
+
+    // 引用预览区
     let preview_top = pad_top + top_h + gap;
-    let preview_pad_x = scale(8, dpi);
-    let preview_pad_y = scale(6, dpi);
+    let preview_pad_l = scale(20, dpi);
+    let preview_pad_r = scale(12, dpi);
+    let preview_pad_y = scale(9, dpi);
     let line_h = measure_line_height(hdc, small_font, scale(17, dpi));
-    let text_w = (inner_w - preview_pad_x * 2).max(1);
+    let text_w = (inner_w - preview_pad_l - preview_pad_r).max(1);
     let text_h = measure_wrapped_height(hdc, small_font, collapsed, text_w, line_h, 2);
     let preview_h = text_h + preview_pad_y * 2;
     let preview_rect = RECT {
@@ -600,137 +749,83 @@ unsafe fn build_layout(
         bottom: preview_top + preview_h,
     };
     let preview_text_rect = RECT {
-        left: pad_x + preview_pad_x,
-        top: preview_top + preview_pad_y,
-        right: width - pad_x - preview_pad_x,
-        bottom: preview_top + preview_h - preview_pad_y,
+        left: preview_rect.left + preview_pad_l,
+        top: preview_rect.top + preview_pad_y,
+        right: preview_rect.right - preview_pad_r,
+        bottom: preview_rect.bottom - preview_pad_y,
+    };
+    let quote_left = preview_rect.left + scale(10, dpi);
+    let quote_bar_rect = RECT {
+        left: quote_left,
+        top: preview_rect.top + scale(9, dpi),
+        right: quote_left + scale(3, dpi).max(2),
+        bottom: preview_rect.bottom - scale(9, dpi),
     };
 
+    // 复合输入栏 + 内嵌发送按钮
     let input_top = preview_rect.bottom + gap;
-    let input_h = scale(36, dpi);
-    let send_w = scale(52, dpi);
-    let input_gap = scale(8, dpi);
-    let send_rect = RECT {
-        left: width - pad_x - send_w,
+    let input_h = scale(38, dpi);
+    let input_rect = RECT {
+        left: pad_x,
         top: input_top,
         right: width - pad_x,
         bottom: input_top + input_h,
     };
-    let input_rect = RECT {
-        left: pad_x,
-        top: input_top,
-        right: send_rect.left - input_gap,
-        bottom: input_top + input_h,
+    let send_inset = scale(4, dpi);
+    let send_w = scale(36, dpi);
+    let send_rect = RECT {
+        left: input_rect.right - send_inset - send_w,
+        top: input_rect.top + send_inset,
+        right: input_rect.right - send_inset,
+        bottom: input_rect.bottom - send_inset,
     };
 
-    let bottom_top = input_top + input_h + scale(10, dpi);
-    let capsule_h = scale(24, dpi);
-    let row_gap = scale(6, dpi);
-    let right_edge = width - pad_x;
-
-    let target_pad = scale(10, dpi);
-    let target_icon_sz = scale(14, dpi);
-    let target_icon_gap = scale(5, dpi);
-    let has_site_entries = !state.sites.is_empty();
-    let max_target_w = scale(126, dpi);
-    let target_w = if !site_names.is_empty() {
-        let widest = site_names
-            .iter()
-            .map(|n| measure_small(n))
-            .max()
-            .unwrap_or(0);
-        let icon_extra = if has_site_entries {
-            target_icon_sz + target_icon_gap
-        } else {
-            0
-        };
-        (widest + icon_extra + target_pad * 2)
-            .min(max_target_w)
-            .max(scale(56, dpi))
-    } else {
-        0
-    };
-
-    let chip_gap = scale(6, dpi);
-    let chip_pad_l = scale(5, dpi);
-    let chip_pad_r = scale(8, dpi);
-    let kbd_sz = scale(15, dpi);
-    let kbd_gap = scale(5, dpi);
-    let mut chip_rects = Vec::new();
-    let mut chip_kbd_rects = Vec::new();
-    let mut chip_keys = Vec::new();
-    let mut chip_texts = Vec::new();
-
-    // 流式多行自动换行，完整显示全部快捷提示词（最多 9 条对应 1-9 快捷键）
-    let mut cur_x = pad_x;
-    let mut cur_y = bottom_top;
-    let max_chip_w = (right_edge - pad_x).max(scale(48, dpi));
-    for (i, prompt) in prompts.iter().enumerate().take(9) {
-        let label_raw = prompt.label.trim();
-        let label_src = if label_raw.is_empty() {
-            prompt.prompt.trim()
-        } else {
-            label_raw
-        };
-        let key_str = (i + 1).to_string();
-        let natural_w = chip_pad_l + kbd_sz + kbd_gap + measure_small(label_src) + chip_pad_r;
-        let chip_w = natural_w.min(max_chip_w).max(scale(36, dpi));
-        if cur_x > pad_x && cur_x + chip_w > right_edge {
-            cur_x = pad_x;
-            cur_y += capsule_h + row_gap;
+    // 底部等宽快捷网格（前 5 条，去掉 12345 序号）
+    let n = prompts.len().min(5);
+    let mut chip_rects = Vec::with_capacity(n);
+    let mut chip_texts = Vec::with_capacity(n);
+    let final_bottom = if n > 0 {
+        let chip_top = input_rect.bottom + gap;
+        let chip_h = scale(30, dpi);
+        let chip_gap = scale(8, dpi);
+        let tile_w = (inner_w - chip_gap * (n as i32 - 1)) / (n as i32);
+        for (i, prompt) in prompts.iter().enumerate().take(n) {
+            let label_raw = prompt.label.trim();
+            let label_src = if label_raw.is_empty() {
+                prompt.prompt.trim()
+            } else {
+                label_raw
+            };
+            let left = pad_x + (i as i32) * (tile_w + chip_gap);
+            let right = if i + 1 == n {
+                width - pad_x
+            } else {
+                left + tile_w
+            };
+            chip_rects.push(RECT {
+                left,
+                top: chip_top,
+                right,
+                bottom: chip_top + chip_h,
+            });
+            chip_texts.push(label_src.to_string());
         }
-        let kbd_y = cur_y + (capsule_h - kbd_sz) / 2;
-        chip_rects.push(RECT {
-            left: cur_x,
-            top: cur_y,
-            right: (cur_x + chip_w).min(right_edge),
-            bottom: cur_y + capsule_h,
-        });
-        chip_kbd_rects.push(RECT {
-            left: cur_x + chip_pad_l,
-            top: kbd_y,
-            right: cur_x + chip_pad_l + kbd_sz,
-            bottom: kbd_y + kbd_sz,
-        });
-        chip_keys.push(key_str);
-        chip_texts.push(label_src.to_string());
-        cur_x += chip_w + chip_gap;
-    }
-
-    // 目标站点胶囊：若最后一行右侧剩余空间够则同行右对齐，否则自动另起一行右对齐
-    let mut target_rect: RECT = std::mem::zeroed();
-    let mut final_bottom = cur_y + capsule_h;
-    if target_w > 0 {
-        let need_new_row = !chip_rects.is_empty() && cur_x + target_w > right_edge;
-        let target_y = if need_new_row {
-            cur_y + capsule_h + row_gap
-        } else {
-            cur_y
-        };
-        target_rect = RECT {
-            left: (right_edge - target_w).max(pad_x),
-            top: target_y,
-            right: right_edge,
-            bottom: target_y + capsule_h,
-        };
-        final_bottom = target_rect.bottom;
-    }
+        chip_top + chip_h
+    } else {
+        input_rect.bottom
+    };
 
     if !hdc.is_null() {
         ReleaseDC(null_mut(), hdc);
     }
-    state.width = width;
-    state.height = final_bottom + scale(12, dpi);
-    state.switch_rect = switch_rect;
+    state.height = final_bottom + pad_bottom;
     state.preview_rect = preview_rect;
     state.preview_text_rect = preview_text_rect;
+    state.quote_bar_rect = quote_bar_rect;
     state.input_rect = input_rect;
     state.send_rect = send_rect;
     state.chip_rects = chip_rects;
-    state.chip_kbd_rects = chip_kbd_rects;
-    state.chip_keys = chip_keys;
     state.chip_texts = chip_texts;
-    state.target_rect = target_rect;
 }
 
 unsafe fn compute_card_position(width: i32, height: i32, dpi: u32) -> (i32, i32) {
@@ -898,92 +993,151 @@ unsafe fn paint_card(hdc: HDC, state: &CardState) {
 
     let switch_hover = state.hover == Some(CardHover::Switch);
     let send_hover = state.hover == Some(CardHover::Send);
+    let target_hover = state.site_names.len() > 1 && state.hover == Some(CardHover::Target);
+    let u = dpi as f32 / 96.0;
 
-    // 预先测量目标站点文字宽度，使图标 + 站点名在胶囊内严格水平居中
-    let target_layout: Option<(Option<RECT>, RECT)> = if state.target_rect.right > state.target_rect.left {
-        let tr = state.target_rect;
-        let tw = tr.right - tr.left;
-        let pad_h = scale(8, dpi);
-        let has_site = state.sites.get(state.selected_site_idx).is_some();
-        let icon_sz = scale(14, dpi);
-        let icon_gap = scale(5, dpi);
-        let wide_t = to_wide(&state.target_text);
-        let mut tsz: SIZE = std::mem::zeroed();
-        let old_f = SelectObject(mem_dc, state.small_font);
-        if wide_t.len() > 1 {
-            GetTextExtentPoint32W(mem_dc, wide_t.as_ptr(), (wide_t.len() - 1) as i32, &mut tsz);
-        }
-        SelectObject(mem_dc, old_f);
-        if has_site {
-            let max_text_w = (tw - pad_h * 2 - icon_sz - icon_gap).max(0);
-            let text_w = tsz.cx.min(max_text_w);
-            let content_w = icon_sz + icon_gap + text_w;
-            let start_x = tr.left + ((tw - content_w) / 2).max(pad_h);
-            let iy = tr.top + ((tr.bottom - tr.top) - icon_sz) / 2;
-            let icon_rc = RECT {
-                left: start_x,
-                top: iy,
-                right: start_x + icon_sz,
-                bottom: iy + icon_sz,
-            };
-            let text_rc = RECT {
-                left: icon_rc.right + icon_gap,
-                top: tr.top,
-                right: (tr.right - pad_h).max(icon_rc.right + icon_gap),
-                bottom: tr.bottom,
-            };
-            Some((Some(icon_rc), text_rc))
-        } else {
-            let text_rc = RECT {
-                left: tr.left + pad_h,
-                top: tr.top,
-                right: (tr.right - pad_h).max(tr.left + pad_h),
-                bottom: tr.bottom,
-            };
-            Some((None, text_rc))
-        }
-    } else {
-        None
-    };
-
-    // ---------- 阶段 1：纯 GDI+ 圆角块与边框 ----------
+    // ---------- 阶段 1：纯 GDI+ 圆角块、图标与边框 ----------
     let mut g: *mut GpGraphics = null_mut();
     if GdipCreateFromHDC(mem_dc, &mut g) == 0 && !g.is_null() {
         GdipSetSmoothingMode(g, SmoothingModeHighQuality);
 
+        // 顶栏左侧：目标站点锚点按钮
+        if state.target_rect.right > state.target_rect.left {
+            let tr = state.target_rect;
+            fill_round_rect(
+                g,
+                tr.left as f32 + 0.5,
+                tr.top as f32 + 0.5,
+                (tr.right - tr.left - 1) as f32,
+                (tr.bottom - tr.top - 1) as f32,
+                scale(8, dpi) as f32,
+                if target_hover { pal.hover } else { pal.surface },
+                Some(if target_hover {
+                    pal.hover_border
+                } else {
+                    pal.border
+                }),
+            );
+            let icon_sz = scale(14, dpi);
+            let icon_rc = RECT {
+                left: tr.left + scale(7, dpi),
+                top: tr.top + ((tr.bottom - tr.top) - icon_sz) / 2,
+                right: tr.left + scale(7, dpi) + icon_sz,
+                bottom: tr.top + ((tr.bottom - tr.top) - icon_sz) / 2 + icon_sz,
+            };
+            let mut drew_site_icon = false;
+            if let Some(site) = state.sites.get(state.selected_site_idx) {
+                let icon = site_icon(site);
+                if icon != SiteIcon::Initial {
+                    draw_site_icon(g, &icon_rc, icon);
+                    drew_site_icon = true;
+                } else if let Some(path) = favicon_cache_path(&site.url) {
+                    if path.exists() {
+                        drew_site_icon = draw_custom_favicon(g, &icon_rc, &path);
+                    }
+                }
+            }
+            if !drew_site_icon {
+                draw_sparkle_icon(g, &icon_rc);
+            }
+            if state.site_names.len() > 1 {
+                let mut pen: *mut GpPen = null_mut();
+                if GdipCreatePen1(
+                    colorref_to_argb(pal.muted),
+                    (1.3 * u).max(1.1),
+                    UnitPixel,
+                    &mut pen,
+                ) == 0
+                    && !pen.is_null()
+                {
+                    GdipSetPenStartCap(pen, LineCapRound);
+                    GdipSetPenEndCap(pen, LineCapRound);
+                    GdipSetPenLineJoin(pen, LineJoinRound);
+                    let vx = (tr.right - scale(10, dpi)) as f32;
+                    let vy = (tr.top + tr.bottom) as f32 * 0.5;
+                    let chev = [
+                        GpPointF {
+                            X: vx - 3.0 * u,
+                            Y: vy - 1.3 * u,
+                        },
+                        GpPointF {
+                            X: vx,
+                            Y: vy + 1.8 * u,
+                        },
+                        GpPointF {
+                            X: vx + 3.0 * u,
+                            Y: vy - 1.3 * u,
+                        },
+                    ];
+                    GdipDrawLines(g, pen, chev.as_ptr(), chev.len() as i32);
+                    GdipDeletePen(pen);
+                }
+            }
+        }
+
+        // 顶栏右侧：改用截图 + 内嵌 Tab 键帽
         fill_round_rect(
             g,
             state.switch_rect.left as f32 + 0.5,
             state.switch_rect.top as f32 + 0.5,
             (state.switch_rect.right - state.switch_rect.left - 1) as f32,
             (state.switch_rect.bottom - state.switch_rect.top - 1) as f32,
-            scale(6, dpi) as f32,
-            if switch_hover { pal.hover } else { pal.bg },
-            Some(pal.border),
+            scale(8, dpi) as f32,
+            if switch_hover { pal.hover } else { pal.surface },
+            Some(if switch_hover {
+                pal.hover_border
+            } else {
+                pal.border
+            }),
+        );
+        fill_round_rect(
+            g,
+            state.switch_keycap_rect.left as f32 + 0.5,
+            state.switch_keycap_rect.top as f32 + 0.5,
+            (state.switch_keycap_rect.right - state.switch_keycap_rect.left - 1) as f32,
+            (state.switch_keycap_rect.bottom - state.switch_keycap_rect.top - 1) as f32,
+            scale(4, dpi) as f32,
+            pal.keycap_bg,
+            Some(pal.keycap_border),
         );
 
+        // 引用预览区 + 左侧圆角竖线
         fill_round_rect(
             g,
             state.preview_rect.left as f32,
             state.preview_rect.top as f32,
             (state.preview_rect.right - state.preview_rect.left) as f32,
             (state.preview_rect.bottom - state.preview_rect.top) as f32,
-            scale(6, dpi) as f32,
+            scale(10, dpi) as f32,
             pal.preview_bg,
             None,
         );
+        let qbw = (state.quote_bar_rect.right - state.quote_bar_rect.left) as f32;
+        let qbh = (state.quote_bar_rect.bottom - state.quote_bar_rect.top) as f32;
+        fill_round_rect(
+            g,
+            state.quote_bar_rect.left as f32,
+            state.quote_bar_rect.top as f32,
+            qbw,
+            qbh,
+            qbw * 0.5,
+            pal.quote_bar,
+            None,
+        );
 
+        // 复合输入栏
         fill_round_rect(
             g,
             state.input_rect.left as f32 + 0.5,
             state.input_rect.top as f32 + 0.5,
             (state.input_rect.right - state.input_rect.left - 1) as f32,
             (state.input_rect.bottom - state.input_rect.top - 1) as f32,
-            scale(8, dpi) as f32,
-            pal.bg,
+            scale(10, dpi) as f32,
+            pal.surface,
             Some(pal.border),
         );
 
+        // 内嵌发送按钮 + 斜向右上纸飞机图标
         let send_toward = if pal.dark_mode != 0 {
             pal.bg
         } else {
@@ -1000,19 +1154,17 @@ unsafe fn paint_card(hdc: HDC, state: &CardState) {
             state.send_rect.top as f32 + 0.5,
             (state.send_rect.right - state.send_rect.left - 1) as f32,
             (state.send_rect.bottom - state.send_rect.top - 1) as f32,
-            scale(8, dpi) as f32,
+            scale(7, dpi) as f32,
             send_fill,
             None,
         );
-        // 绘制发送按钮斜向右上纸飞机矢量图标
         {
-            let u = dpi as f32 / 96.0;
             let cx = (state.send_rect.left + state.send_rect.right) as f32 * 0.5;
             let cy = (state.send_rect.top + state.send_rect.bottom) as f32 * 0.5;
             let mut pen: *mut GpPen = null_mut();
             if GdipCreatePen1(
                 colorref_to_argb(pal.primary_fg),
-                (1.65 * u).max(1.35),
+                (1.5 * u).max(1.25),
                 UnitPixel,
                 &mut pen,
             ) == 0
@@ -1022,20 +1174,20 @@ unsafe fn paint_card(hdc: HDC, state: &CardState) {
                 GdipSetPenEndCap(pen, LineCapRound);
                 GdipSetPenLineJoin(pen, LineJoinRound);
                 let tip = GpPointF {
-                    X: cx + 6.2 * u,
-                    Y: cy - 6.2 * u,
+                    X: cx + 5.5 * u,
+                    Y: cy - 5.5 * u,
                 };
                 let left = GpPointF {
-                    X: cx - 6.2 * u,
-                    Y: cy - 1.85 * u,
+                    X: cx - 5.5 * u,
+                    Y: cy - 1.65 * u,
                 };
                 let mid = GpPointF {
-                    X: cx - 0.6 * u,
-                    Y: cy + 0.6 * u,
+                    X: cx - 0.55 * u,
+                    Y: cy + 0.55 * u,
                 };
                 let bot = GpPointF {
-                    X: cx + 1.85 * u,
-                    Y: cy + 6.2 * u,
+                    X: cx + 1.65 * u,
+                    Y: cy + 5.5 * u,
                 };
                 let pts = [tip, bot, mid, left, tip];
                 GdipDrawLines(g, pen, pts.as_ptr(), pts.len() as i32);
@@ -1044,79 +1196,71 @@ unsafe fn paint_card(hdc: HDC, state: &CardState) {
             }
         }
 
-        let chip_radius = scale(6, dpi) as f32;
+        // 底部等宽快捷网格
+        let chip_radius = scale(8, dpi) as f32;
         for (i, rc) in state.chip_rects.iter().enumerate() {
             let hovered = state.hover == Some(CardHover::Chip(i));
-            let chip_h = (rc.bottom - rc.top - 1) as f32;
             fill_round_rect(
                 g,
                 rc.left as f32 + 0.5,
                 rc.top as f32 + 0.5,
                 (rc.right - rc.left - 1) as f32,
-                chip_h,
+                (rc.bottom - rc.top - 1) as f32,
                 chip_radius,
-                if hovered { pal.hover } else { pal.preview_bg },
-                Some(pal.border),
+                if hovered { pal.hover } else { pal.surface },
+                Some(if hovered {
+                    pal.hover_border
+                } else {
+                    pal.border
+                }),
             );
-            if let Some(krc) = state.chip_kbd_rects.get(i) {
-                fill_round_rect(
-                    g,
-                    krc.left as f32 + 0.5,
-                    krc.top as f32 + 0.5,
-                    (krc.right - krc.left - 1) as f32,
-                    (krc.bottom - krc.top - 1) as f32,
-                    scale(4, dpi) as f32,
-                    pal.bg,
-                    Some(pal.border),
-                );
-            }
         }
 
-        if state.target_rect.right > state.target_rect.left {
-            let hovered =
-                state.site_names.len() > 1 && state.hover == Some(CardHover::Target);
-            let th = (state.target_rect.bottom - state.target_rect.top - 1) as f32;
-            fill_round_rect(
-                g,
-                state.target_rect.left as f32 + 0.5,
-                state.target_rect.top as f32 + 0.5,
-                (state.target_rect.right - state.target_rect.left - 1) as f32,
-                th,
-                chip_radius,
-                if hovered { pal.hover } else { pal.preview_bg },
-                Some(pal.border),
-            );
-            if let (Some(site), Some((Some(icon_rc), _))) = (
-                state.sites.get(state.selected_site_idx),
-                target_layout.as_ref(),
-            ) {
-                draw_site_icon_badge(mem_dc, g, site, icon_rc, state.small_font);
-            }
-        }
         GdipDeleteGraphics(g);
     }
 
     // ---------- 阶段 2：原生 GDI 文字 ----------
     let mut text_tasks: Vec<TextTask> = Vec::new();
-    let pad_x = scale(14, dpi);
-    let top_h = state.switch_rect.bottom - state.switch_rect.top;
+    if state.target_rect.right > state.target_rect.left {
+        let tr = state.target_rect;
+        let right_pad = if state.site_names.len() > 1 {
+            scale(18, dpi)
+        } else {
+            scale(9, dpi)
+        };
+        let text_left = tr.left + scale(25, dpi);
+        text_tasks.push(TextTask {
+            rc: RECT {
+                left: text_left,
+                top: tr.top,
+                right: (tr.right - right_pad).max(text_left),
+                bottom: tr.bottom,
+            },
+            text: to_wide(&state.target_text),
+            color: pal.text,
+            font_kind: FontKind::Small,
+            style: TextStyle::SingleLeftEllipsis,
+        });
+    }
     text_tasks.push(TextTask {
-        rc: RECT {
-            left: pad_x,
-            top: state.switch_rect.top,
-            right: (state.switch_rect.left - scale(8, dpi)).max(pad_x),
-            bottom: state.switch_rect.top + top_h,
-        },
+        rc: state.meta_rect,
         text: to_wide(&state.top_label),
         color: pal.muted,
-        small: true,
+        font_kind: FontKind::Small,
         style: TextStyle::SingleLeftEllipsis,
     });
     text_tasks.push(TextTask {
-        rc: state.switch_rect,
+        rc: state.switch_label_rect,
         text: to_wide(SWITCH_TO_SHOT_LABEL),
-        color: if switch_hover { pal.text } else { pal.muted },
-        small: true,
+        color: pal.text,
+        font_kind: FontKind::Small,
+        style: TextStyle::SingleCenter,
+    });
+    text_tasks.push(TextTask {
+        rc: state.switch_keycap_rect,
+        text: to_wide("Tab"),
+        color: pal.muted,
+        font_kind: FontKind::Keycap,
         style: TextStyle::SingleCenter,
     });
     if !state.preview_text.is_empty() {
@@ -1124,66 +1268,36 @@ unsafe fn paint_card(hdc: HDC, state: &CardState) {
             rc: state.preview_text_rect,
             text: to_wide(&state.preview_text),
             color: pal.text,
-            small: true,
+            font_kind: FontKind::Small,
             style: TextStyle::Preview,
         });
     }
     for (i, rc) in state.chip_rects.iter().enumerate() {
-        if let (Some(krc), Some(kstr)) = (state.chip_kbd_rects.get(i), state.chip_keys.get(i)) {
+        if let Some(label) = state.chip_texts.get(i) {
+            let pad = scale(6, dpi);
             text_tasks.push(TextTask {
-                rc: *krc,
-                text: to_wide(kstr),
-                color: pal.muted,
-                small: true,
+                rc: RECT {
+                    left: rc.left + pad,
+                    top: rc.top,
+                    right: (rc.right - pad).max(rc.left + pad),
+                    bottom: rc.bottom,
+                },
+                text: to_wide(label),
+                color: pal.text,
+                font_kind: FontKind::Small,
                 style: TextStyle::SingleCenter,
             });
         }
-        if let Some(label) = state.chip_texts.get(i) {
-            let left = state
-                .chip_kbd_rects
-                .get(i)
-                .map(|k| k.right + scale(5, dpi))
-                .unwrap_or(rc.left + scale(6, dpi));
-            let trc = RECT {
-                left,
-                top: rc.top,
-                right: (rc.right - scale(7, dpi)).max(left),
-                bottom: rc.bottom,
-            };
-            text_tasks.push(TextTask {
-                rc: trc,
-                text: to_wide(label),
-                color: pal.text,
-                small: true,
-                style: TextStyle::SingleLeftEllipsis,
-            });
-        }
-    }
-    if let Some((icon_opt, text_rc)) = target_layout {
-        text_tasks.push(TextTask {
-            rc: text_rc,
-            text: to_wide(&state.target_text),
-            color: pal.muted,
-            small: true,
-            style: if icon_opt.is_some() {
-                TextStyle::SingleLeftEllipsis
-            } else {
-                TextStyle::SingleCenter
-            },
-        });
     }
 
     SetBkMode(mem_dc, TRANSPARENT as i32);
     let old_font = SelectObject(mem_dc, state.font);
     for mut task in text_tasks {
-        SelectObject(
-            mem_dc,
-            if task.small {
-                state.small_font
-            } else {
-                state.font
-            },
-        );
+        let f = match task.font_kind {
+            FontKind::Small => state.small_font,
+            FontKind::Keycap => state.keycap_font,
+        };
+        SelectObject(mem_dc, f);
         SetTextColor(mem_dc, task.color);
         let flags = match task.style {
             TextStyle::SingleCenter => {
@@ -1269,6 +1383,7 @@ unsafe extern "system" fn edit_subclass_proc(
                         .get(state.selected_site_idx)
                         .cloned()
                         .unwrap_or_default();
+                    layout_header_rects(state);
                     let parent = GetParent(hwnd);
                     if !parent.is_null() {
                         InvalidateRect(parent, null_mut(), 0);
@@ -1310,7 +1425,7 @@ unsafe extern "system" fn card_wnd_proc(
         }
         WM_CTLCOLOREDIT => {
             let hdc = wparam as HDC;
-            SetBkColor(hdc, state.pal.bg);
+            SetBkColor(hdc, state.pal.surface);
             SetTextColor(hdc, state.pal.text);
             state.edit_brush as LRESULT
         }
@@ -1365,6 +1480,7 @@ unsafe extern "system" fn card_wnd_proc(
                         .get(state.selected_site_idx)
                         .cloned()
                         .unwrap_or_default();
+                    layout_header_rects(state);
                     InvalidateRect(hwnd, null_mut(), 0);
                 }
             }
@@ -1373,6 +1489,10 @@ unsafe extern "system" fn card_wnd_proc(
         WM_LBUTTONDOWN => {
             let x = (lparam as i16) as i32;
             let y = ((lparam >> 16) as i16) as i32;
+            if pt_in_rect(&state.send_rect, x, y) {
+                send_with_edit_text(state);
+                return 0;
+            }
             if !state.edit_hwnd.is_null() && pt_in_rect(&state.input_rect, x, y) {
                 SetFocus(state.edit_hwnd);
                 return 0;
@@ -1394,6 +1514,7 @@ unsafe extern "system" fn card_wnd_proc(
                             .get(state.selected_site_idx)
                             .cloned()
                             .unwrap_or_default();
+                        layout_header_rects(state);
                         InvalidateRect(hwnd, null_mut(), 0);
                     }
                 }
@@ -1491,8 +1612,9 @@ pub fn show_selection_card(
         let pal = card_palette(theme);
         let font = create_card_font(dpi, 13);
         let small_font = create_card_font(dpi, 12);
+        let keycap_font = create_card_font(dpi, 10);
         let bg_brush = CreateSolidBrush(pal.bg);
-        let edit_brush = CreateSolidBrush(pal.bg);
+        let edit_brush = CreateSolidBrush(pal.surface);
 
         let selected_site_idx = if site_names.is_empty() {
             0
@@ -1501,28 +1623,37 @@ pub fn show_selection_card(
         };
         let preview_src: String = selected_text.chars().take(600).collect();
         let preview_text = collapse_preview_text(&preview_src);
+        let char_count = selected_text.chars().count();
+        let top_label = if site_names.is_empty() {
+            format!("选中 {} 字", char_count)
+        } else {
+            format!("· 选中 {} 字", char_count)
+        };
 
         let mut state = Box::new(CardState {
             pal,
             dpi,
             font,
             small_font,
+            keycap_font,
             bg_brush,
             edit_brush,
             edit_hwnd: null_mut(),
             edit_old_proc: 0,
             width: 0,
             height: 0,
-            top_label: format!("选中文字 · {} 字", selected_text.chars().count()),
+            top_label,
+            meta_rect: std::mem::zeroed(),
             switch_rect: std::mem::zeroed(),
+            switch_label_rect: std::mem::zeroed(),
+            switch_keycap_rect: std::mem::zeroed(),
             preview_rect: std::mem::zeroed(),
             preview_text_rect: std::mem::zeroed(),
+            quote_bar_rect: std::mem::zeroed(),
             preview_text,
             input_rect: std::mem::zeroed(),
             send_rect: std::mem::zeroed(),
             chip_rects: Vec::new(),
-            chip_kbd_rects: Vec::new(),
-            chip_keys: Vec::new(),
             chip_texts: Vec::new(),
             target_rect: std::mem::zeroed(),
             target_text: site_names.get(selected_site_idx).cloned().unwrap_or_default(),
@@ -1537,7 +1668,7 @@ pub fn show_selection_card(
             outcome: None,
         });
         let collapsed = state.preview_text.clone();
-        build_layout(&mut state, &collapsed, prompts, site_names);
+        build_layout(&mut state, &collapsed, prompts);
         let (x, y) = compute_card_position(state.width, state.height, dpi);
 
         let state_ptr: *mut CardState = state.as_mut();
@@ -1558,6 +1689,7 @@ pub fn show_selection_card(
         if hwnd.is_null() {
             DeleteObject(font);
             DeleteObject(small_font);
+            DeleteObject(keycap_font);
             DeleteObject(bg_brush);
             DeleteObject(edit_brush);
             return SelectionCardOutcome::Cancel;
@@ -1565,11 +1697,9 @@ pub fn show_selection_card(
 
         crate::ui_theme::apply_rounded_dwm_frame(hwnd, theme, pal.border);
 
-        let edit_inset_x = scale(11, dpi);
         let edit_h = scale(22, dpi);
-        let edit_x = state.input_rect.left + edit_inset_x;
-        let edit_w = (state.input_rect.right - state.input_rect.left - edit_inset_x * 2)
-            .max(scale(20, dpi));
+        let edit_x = state.input_rect.left + scale(12, dpi);
+        let edit_w = (state.send_rect.left - edit_x - scale(8, dpi)).max(scale(20, dpi));
         let edit_y =
             state.input_rect.top + ((state.input_rect.bottom - state.input_rect.top) - edit_h) / 2;
         let edit = CreateWindowExW(
@@ -1630,6 +1760,7 @@ pub fn show_selection_card(
         DestroyWindow(hwnd);
         DeleteObject(font);
         DeleteObject(small_font);
+        DeleteObject(keycap_font);
         DeleteObject(bg_brush);
         DeleteObject(edit_brush);
         outcome
