@@ -9,6 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -371,6 +372,19 @@ fn cache_name(url: &str) -> String {
     format!("{hash:016x}.cache")
 }
 
+/// 兼容旧版本使用 `DefaultHasher` 生成的 `@require` 缓存文件名，升级后静默迁移不重复弹窗。
+fn legacy_cache_name(url: &str) -> String {
+    let mut key = DefaultHasher::new();
+    url.hash(&mut key);
+    format!("{:016x}.cache", key.finish())
+}
+
+fn read_cached_library(path: &Path, url: &str) -> Option<String> {
+    let data = fs::read_to_string(path).ok()?;
+    let (source, code) = data.split_once('\n')?;
+    (source == url && code.len() <= MAX_LIBRARY && valid_library(code)).then(|| code.to_owned())
+}
+
 fn valid_library(code: &str) -> bool {
     let text = code.trim_start_matches('\u{feff}').trim_start();
     !text.is_empty() && !text.starts_with('<') && !text.contains('\0')
@@ -403,12 +417,30 @@ impl UserScript {
         let mut missing = Vec::new();
         let mut libraries = BTreeMap::new();
         for url in &self.requires {
-            let path = dir.join(cache_name(url));
-            let cached = fs::read_to_string(path).ok().and_then(|data| {
-                let (source, code) = data.split_once('\n')?;
-                (source == url && code.len() <= MAX_LIBRARY && valid_library(code))
-                    .then(|| code.to_owned())
-            });
+            let new_name = cache_name(url);
+            let new_path = dir.join(&new_name);
+            let legacy_name = legacy_cache_name(url);
+            let legacy_path = dir.join(&legacy_name);
+            let cached = if let Some(code) = read_cached_library(&new_path, url) {
+                // 新缓存已就绪时，顺手清理同 URL 的旧版冗余缓存文件
+                if legacy_name != new_name && read_cached_library(&legacy_path, url).is_some() {
+                    let _ = fs::remove_file(&legacy_path);
+                }
+                Some(code)
+            } else if legacy_name != new_name {
+                if let Some(code) = read_cached_library(&legacy_path, url) {
+                    if fs::rename(&legacy_path, &new_path).is_err()
+                        && save_script(dir, &new_name, &format!("{url}\n{code}")).is_ok()
+                    {
+                        let _ = fs::remove_file(&legacy_path);
+                    }
+                    Some(code)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
             if let Some(code) = cached {
                 libraries.insert(url.as_str(), code);
             } else if !missing.contains(&url.as_str()) {
@@ -869,5 +901,38 @@ mod tests {
         .unwrap();
         assert!(sub.matches_url("https://gemini.google.com"));
         assert!(!sub.matches_url("https://evil.com"));
+    }
+
+    #[test]
+    fn migrates_legacy_default_hasher_require_cache_without_prompt() {
+        let root = std::env::temp_dir().join(format!(
+            "toppeek-legacy-cache-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let url = "https://update.greasyfork.org/scripts/6158/23710/GM_config%20CN.js";
+        let legacy_path = root.join(legacy_cache_name(url));
+        let new_path = root.join(cache_name(url));
+        fs::write(&legacy_path, format!("{url}\nwindow.__legacy_ok = 1;")).unwrap();
+
+        let text = format!(
+            "// ==UserScript==\n// @name LegacyTest\n// @match https://example.com/*\n// @require {url}\n// ==/UserScript==\nconsole.log(1);\n"
+        );
+        let mut script = parse_userscript("legacy.user.js".into(), &text).unwrap();
+        let loaded = script
+            .prepare_libraries(
+                &root,
+                |_| panic!("should not prompt when legacy cache exists"),
+                |_, _| panic!("should not fetch when legacy cache exists"),
+            )
+            .unwrap();
+        assert!(loaded);
+        assert!(script.wrapped_js.contains("window.__legacy_ok = 1;"));
+        assert!(new_path.exists());
+        if legacy_path != new_path {
+            assert!(!legacy_path.exists());
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 }
