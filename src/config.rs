@@ -74,6 +74,67 @@ pub enum Theme {
     Dark,
 }
 
+/// 用户的主题偏好：手动浅色、手动深色，或跟随 Windows 系统主题。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThemePref {
+    Light,
+    Dark,
+    System,
+}
+
+impl ThemePref {
+    pub fn resolve(self) -> Theme {
+        match self {
+            ThemePref::Light => Theme::Light,
+            ThemePref::Dark => Theme::Dark,
+            ThemePref::System => detect_windows_theme(),
+        }
+    }
+}
+
+/// 读取 Windows 当前应用深浅色模式（HKCU\...\Personalize\AppsUseLightTheme）。
+pub fn detect_windows_theme() -> Theme {
+    unsafe {
+        let subkey: Vec<u16> =
+            "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+        let val_name: Vec<u16> = "AppsUseLightTheme"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut hkey: HKEY = std::ptr::null_mut();
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            0,
+            KEY_READ,
+            &mut hkey,
+        ) != 0
+        {
+            return Theme::Light;
+        }
+        let mut data: u32 = 1;
+        let mut size: u32 = std::mem::size_of::<u32>() as u32;
+        let mut reg_type: u32 = 0;
+        let rc = RegQueryValueExW(
+            hkey,
+            val_name.as_ptr(),
+            std::ptr::null_mut(),
+            &mut reg_type,
+            (&mut data as *mut u32).cast(),
+            &mut size,
+        );
+        RegCloseKey(hkey);
+        if rc == 0 && data == 0 {
+            Theme::Dark
+        } else {
+            Theme::Light
+        }
+    }
+}
+
 /// 面板宿主类型：内置 WebView2（默认）或旧版托管 Edge 窗口（可回退）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostType {
@@ -103,6 +164,7 @@ pub struct Config {
     pub pos_x: HorizontalPos,
     pub titlebar_crop_dip: i32,
     pub tab_bar_height_dip: i32,
+    pub theme_pref: ThemePref,
     pub theme: Theme,
     /// [Appearance] OpacityPct：面板不透明度百分比（30-100）
     pub opacity_pct: u8,
@@ -235,6 +297,7 @@ impl Default for Config {
             pos_x: HorizontalPos::Center,
             titlebar_crop_dip: 36,
             tab_bar_height_dip: 40,
+            theme_pref: ThemePref::Light,
             theme: Theme::Light,
             opacity_pct: 100,
             sites: vec![
@@ -736,10 +799,19 @@ pub fn parse_ini(content: &str) -> Config {
                 _ => {}
             },
             "appearance" if key.eq_ignore_ascii_case("theme") => {
-                if val.trim().eq_ignore_ascii_case("light") {
+                let v = val.trim();
+                if v.eq_ignore_ascii_case("light") {
+                    cfg.theme_pref = ThemePref::Light;
                     cfg.theme = Theme::Light;
-                } else if val.trim().eq_ignore_ascii_case("dark") {
+                } else if v.eq_ignore_ascii_case("dark") {
+                    cfg.theme_pref = ThemePref::Dark;
                     cfg.theme = Theme::Dark;
+                } else if v.eq_ignore_ascii_case("system")
+                    || v.eq_ignore_ascii_case("auto")
+                    || v.eq_ignore_ascii_case("follow")
+                {
+                    cfg.theme_pref = ThemePref::System;
+                    cfg.theme = cfg.theme_pref.resolve();
                 }
             }
             "appearance" if key.eq_ignore_ascii_case("opacitypct") => {
@@ -834,10 +906,19 @@ pub fn format_dimension(dim: Dimension) -> String {
     }
 }
 
+#[cfg(test)]
 pub fn format_theme(theme: Theme) -> &'static str {
     match theme {
         Theme::Light => "light",
         Theme::Dark => "dark",
+    }
+}
+
+pub fn format_theme_pref(pref: ThemePref) -> &'static str {
+    match pref {
+        ThemePref::Light => "light",
+        ThemePref::Dark => "dark",
+        ThemePref::System => "system",
     }
 }
 
@@ -1887,14 +1968,30 @@ mod tests {
 
     #[test]
     fn parses_appearance_theme() {
-        assert_eq!(parse_ini("[Appearance]\nTheme=light\n").theme, Theme::Light);
-        assert_eq!(parse_ini("[appearance]\ntheme = DARK\n").theme, Theme::Dark);
+        let light = parse_ini("[Appearance]\nTheme=light\n");
+        assert_eq!(light.theme_pref, ThemePref::Light);
+        assert_eq!(light.theme, Theme::Light);
+
+        let dark = parse_ini("[appearance]\ntheme = DARK\n");
+        assert_eq!(dark.theme_pref, ThemePref::Dark);
+        assert_eq!(dark.theme, Theme::Dark);
+
+        let sys = parse_ini("[Appearance]\nTheme=system\n");
+        assert_eq!(sys.theme_pref, ThemePref::System);
+        assert_eq!(sys.theme, detect_windows_theme());
+
+        let auto_alias = parse_ini("[Appearance]\nTheme=auto\n");
+        assert_eq!(auto_alias.theme_pref, ThemePref::System);
+
         assert_eq!(
             parse_ini("[Appearance]\nTheme=unknown\n").theme,
             Theme::Light
         );
         assert_eq!(format_theme(Theme::Light), "light");
         assert_eq!(format_theme(Theme::Dark), "dark");
+        assert_eq!(format_theme_pref(ThemePref::Light), "light");
+        assert_eq!(format_theme_pref(ThemePref::Dark), "dark");
+        assert_eq!(format_theme_pref(ThemePref::System), "system");
     }
 
     #[test]

@@ -79,6 +79,7 @@ pub const WM_APP_HOST_FAVICON: u32 = WM_APP + 45;
 pub const WM_APP_HOST_SCREENSHOT_FALLBACK: u32 = WM_APP + 46;
 pub const WM_APP_HOST_ZOOM: u32 = WM_APP + 47;
 pub const WM_APP_HOST_TEXT_FALLBACK: u32 = WM_APP + 48;
+pub const WM_APP_HOST_LOADING: u32 = WM_APP + 49;
 
 #[derive(Clone)]
 pub struct ScriptMenuItem {
@@ -591,6 +592,7 @@ struct SiteSession {
     /// 已发起 CreateCoreWebView2Controller、等待完成回调
     pending: bool,
     nav_completed: bool,
+    loading: bool,
     script_menus: Vec<ScriptMenuItem>,
     last_active_at: Instant,
     suspended: bool,
@@ -741,6 +743,11 @@ impl HostCore {
             return Vec::new();
         };
         self.sessions[site_idx].nav_completed = success;
+        self.sessions[site_idx].loading = false;
+        let ctrl_hwnd = self.controller_hwnd;
+        unsafe {
+            PostMessageW(ctrl_hwnd, WM_APP_HOST_LOADING, 0, 0);
+        }
         if !success {
             return Vec::new();
         }
@@ -1057,6 +1064,7 @@ impl HostCore {
                         webview: None,
                         pending: false,
                         nav_completed: false,
+                        loading: false,
                         script_menus: Vec::new(),
                         last_active_at: Instant::now(),
                         suspended: false,
@@ -2164,6 +2172,13 @@ impl PanelHost {
         self.core.borrow_mut().last_zoom_event.take()
     }
 
+    pub fn active_site_loading(&self) -> bool {
+        let core = self.core.borrow();
+        core.sessions
+            .get(core.active)
+            .is_some_and(|s| s.loading || (s.pending && !s.nav_completed))
+    }
+
     pub fn site_zoom_pct(&self, idx: usize) -> u16 {
         self.core
             .borrow()
@@ -3094,8 +3109,12 @@ fn configure_page(
             if let Ok(mut core) = rc_nav.try_borrow_mut() {
                 if let Some(session) = core.sessions.iter_mut().find(|s| s.url == nav_url) {
                     session.nav_completed = false;
+                    session.loading = true;
                     session.script_menus.clear();
                 }
+            }
+            unsafe {
+                PostMessageW(ctrl_hwnd, WM_APP_HOST_LOADING, 0, 0);
             }
             Ok(())
         },

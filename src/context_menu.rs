@@ -56,6 +56,7 @@ pub enum MenuIcon {
     Globe,
     Sun,
     Moon,
+    Monitor,
     Download,
     FileText,
     Power,
@@ -95,10 +96,6 @@ const TIMER_OPEN_SUBMENU: usize = 1;
 const TIMER_CLOSE_SUBMENU: usize = 2;
 const SUBMENU_DELAY_MS: u32 = 120;
 const SUBMENU_CLOSE_DELAY_MS: u32 = 220;
-
-const fn rgb(r: u8, g: u8, b: u8) -> u32 {
-    (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
-}
 
 const fn colorref_to_argb(c: u32) -> u32 {
     let r = c & 0xFF;
@@ -142,31 +139,18 @@ struct Palette {
 }
 
 fn palette(theme: Theme) -> Palette {
-    match theme {
-        Theme::Light => Palette {
-            bg: rgb(255, 255, 255),
-            hover: rgb(239, 239, 236),
-            border: rgb(232, 232, 229),
-            text: rgb(25, 25, 25),
-            muted: rgb(96, 96, 92),
-            danger: rgb(212, 76, 71),
-            danger_hover: rgb(252, 236, 236),
-            active_bg: rgb(232, 240, 254),
-            active_fg: rgb(26, 115, 232),
-            border_bgr: 0x00E5_E8E8,
-        },
-        Theme::Dark => Palette {
-            bg: rgb(28, 30, 34),
-            hover: rgb(44, 48, 57),
-            border: rgb(46, 49, 56),
-            text: rgb(240, 241, 244),
-            muted: rgb(156, 161, 172),
-            danger: rgb(242, 109, 104),
-            danger_hover: rgb(56, 35, 38),
-            active_bg: rgb(35, 48, 70),
-            active_fg: rgb(122, 178, 255),
-            border_bgr: 0x0038_312E,
-        },
+    let p = crate::ui_theme::ui_palette(theme);
+    Palette {
+        bg: p.surface,
+        hover: p.hover,
+        border: p.border,
+        text: p.text,
+        muted: p.muted,
+        danger: p.danger,
+        danger_hover: p.danger_hover,
+        active_bg: p.active_bg,
+        active_fg: p.active_fg,
+        border_bgr: p.border_bgr,
     }
 }
 
@@ -561,6 +545,16 @@ unsafe fn draw_menu_icon(
         MenuIcon::Moon => {
             GdipDrawArc(g, pen, px(2.2), py(2.2), 9.6 * u, 9.6 * u, 25.0, 235.0);
             GdipDrawArc(g, pen, px(5.4), py(1.6), 7.6 * u, 7.6 * u, 65.0, 145.0);
+        }
+        MenuIcon::Monitor => {
+            let mut p: *mut GpPath = null_mut();
+            if GdipCreatePath(FillModeAlternate, &mut p) == 0 && !p.is_null() {
+                add_round_rect_path(p, px(1.6), py(2.2), 10.8 * u, 7.2 * u, 1.4 * u);
+                GdipDrawPath(g, pen, p);
+                GdipDeletePath(p);
+            }
+            GdipDrawLine(g, pen, px(7.0), py(9.4), px(7.0), py(11.8));
+            GdipDrawLine(g, pen, px(4.4), py(11.8), px(9.6), py(11.8));
         }
         MenuIcon::Download => {
             GdipDrawLine(g, pen, px(7.0), py(2.0), px(7.0), py(9.2));

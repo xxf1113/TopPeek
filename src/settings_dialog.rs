@@ -2,7 +2,7 @@ use crate::config::{
     default_screenshot_prompts, format_dimension, format_horizontal_pos, format_pct_value,
     hotkey_from_vk, is_valid_global_hotkey, normalize_hot_zone, parse_hotkey, AnimStyle, Config,
     Dimension, ExternalLinkMode, HorizontalPos, HostType, HotkeySpec, ScreenshotPrompt, SiteEntry,
-    Theme,
+    Theme, ThemePref,
 };
 use crate::dav_sync;
 use crate::focus::force_foreground_window;
@@ -84,6 +84,7 @@ pub enum SettingsDialogOutcome {
 }
 
 pub struct SettingsDialogResult {
+    pub theme_pref: ThemePref,
     pub theme: Theme,
     pub width: Dimension,
     pub height_pct: i32,
@@ -117,26 +118,6 @@ pub struct SettingsDialogResult {
 const fn rgb(r: u8, g: u8, b: u8) -> u32 {
     (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
 }
-
-const COL_LIGHT_BG: u32 = rgb(247, 247, 245);
-const COL_LIGHT_CARD: u32 = rgb(255, 255, 255);
-const COL_LIGHT_TEXT: u32 = rgb(25, 25, 25);
-const COL_LIGHT_MUTED: u32 = rgb(96, 96, 92);
-const COL_LIGHT_ERROR: u32 = rgb(212, 76, 71);
-const COL_LIGHT_BORDER: u32 = rgb(232, 232, 229);
-const COL_LIGHT_ACCENT: u32 = rgb(25, 25, 25);
-const COL_LIGHT_HOVER: u32 = rgb(239, 239, 236);
-const COL_LIGHT_SEL: u32 = rgb(233, 233, 229);
-
-const COL_DARK_BG: u32 = rgb(22, 23, 26);
-const COL_DARK_CARD: u32 = rgb(28, 30, 34);
-const COL_DARK_TEXT: u32 = rgb(240, 241, 244);
-const COL_DARK_MUTED: u32 = rgb(156, 161, 172);
-const COL_DARK_ERROR: u32 = rgb(248, 113, 113);
-const COL_DARK_BORDER: u32 = rgb(46, 49, 56);
-const COL_DARK_ACCENT: u32 = rgb(238, 240, 244);
-const COL_DARK_HOVER: u32 = rgb(36, 39, 46);
-const COL_DARK_SEL: u32 = rgb(44, 48, 57);
 
 const PAGE_APPEARANCE: usize = 0;
 const PAGE_SITES: usize = 1;
@@ -248,6 +229,7 @@ struct ToggleEntry {
 enum SegIcon {
     Sun,
     Moon,
+    Monitor,
 }
 
 struct SegItem {
@@ -1167,6 +1149,16 @@ unsafe fn draw_seg_icon(
         SegIcon::Moon => {
             GdipDrawArc(g, pen, px(2.0), py(2.0), 10.0 * u, 10.0 * u, 30.0, 255.0);
             GdipDrawArc(g, pen, px(4.8), py(1.3), 7.2 * u, 7.6 * u, 60.0, 215.0);
+        }
+        SegIcon::Monitor => {
+            let mut p: *mut GpPath = null_mut();
+            if GdipCreatePath(FillModeAlternate, &mut p) == 0 && !p.is_null() {
+                add_round_rect_path(p, px(1.6), py(2.2), 10.8 * u, 7.2 * u, 1.4 * u);
+                GdipDrawPath(g, pen, p);
+                GdipDeletePath(p);
+            }
+            GdipDrawLine(g, pen, px(7.0), py(9.4), px(7.0), py(11.8));
+            GdipDrawLine(g, pen, px(4.4), py(11.8), px(9.6), py(11.8));
         }
     }
     GdipDeletePen(pen);
@@ -2785,7 +2777,7 @@ unsafe fn handle_site_dialog_action(
     let (title, initial_url, initial_name, initial_hotkey, initial_auto_focus, taken, dpi, theme) = {
         let state = &mut *state_ptr;
         end_recording(state);
-        let theme = if state.bg_col == COL_DARK_BG {
+        let theme = if state.is_dark {
             Theme::Dark
         } else {
             Theme::Light
@@ -2936,7 +2928,7 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
             label_h,
         );
         register_control(st, theme_lbl, p1, false, false);
-        let theme_seg_w = scale(168, dpi);
+        let theme_seg_w = scale(252, dpi);
         let theme_seg = mk_seg(
             st,
             (
@@ -2954,8 +2946,16 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
                     label: "深色".to_string(),
                     icon: Some(SegIcon::Moon),
                 },
+                SegItem {
+                    label: "跟随系统".to_string(),
+                    icon: Some(SegIcon::Monitor),
+                },
             ],
-            usize::from(cfg.theme == Theme::Dark),
+            match cfg.theme_pref {
+                ThemePref::Light => 0,
+                ThemePref::Dark => 1,
+                ThemePref::System => 2,
+            },
         );
         register_control(st, theme_seg, p1, false, false);
         st.theme_seg = theme_seg;
@@ -4194,31 +4194,20 @@ pub fn show_settings_dialog(
             accent_col,
             hover_col,
             sel_col,
-        ) = match cfg.theme {
-            Theme::Light => (
-                COL_LIGHT_BG,
-                COL_LIGHT_CARD,
-                COL_LIGHT_CARD,
-                COL_LIGHT_TEXT,
-                COL_LIGHT_MUTED,
-                COL_LIGHT_ERROR,
-                COL_LIGHT_BORDER,
-                COL_LIGHT_ACCENT,
-                COL_LIGHT_HOVER,
-                COL_LIGHT_SEL,
-            ),
-            Theme::Dark => (
-                COL_DARK_BG,
-                COL_DARK_CARD,
-                COL_DARK_CARD,
-                COL_DARK_TEXT,
-                COL_DARK_MUTED,
-                COL_DARK_ERROR,
-                COL_DARK_BORDER,
-                COL_DARK_ACCENT,
-                COL_DARK_HOVER,
-                COL_DARK_SEL,
-            ),
+        ) = {
+            let p = crate::ui_theme::ui_palette(cfg.theme);
+            (
+                p.bg,
+                p.surface,
+                p.surface,
+                p.text,
+                p.muted,
+                p.danger,
+                p.border,
+                p.accent,
+                p.hover,
+                p.selected,
+            )
         };
 
         let hinst = GetModuleHandleW(null_mut());
@@ -5213,15 +5202,16 @@ unsafe fn collect_result(state: &SettingsState, cfg: &Config) -> SettingsDialogR
     let page2_built = state.page_built[PAGE_HOTKEYS];
     let page3_built = state.page_built[PAGE_ADVANCED];
 
-    let theme = if page0_built && !state.theme_seg.is_null() {
-        if seg_selected(state, state.theme_seg) == 1 {
-            Theme::Dark
-        } else {
-            Theme::Light
+    let theme_pref = if page0_built && !state.theme_seg.is_null() {
+        match seg_selected(state, state.theme_seg) {
+            1 => ThemePref::Dark,
+            2 => ThemePref::System,
+            _ => ThemePref::Light,
         }
     } else {
-        cfg.theme
+        cfg.theme_pref
     };
+    let theme = theme_pref.resolve();
     let width = if page0_built {
         state
             .width_items
@@ -5303,6 +5293,7 @@ unsafe fn collect_result(state: &SettingsState, cfg: &Config) -> SettingsDialogR
     };
 
     SettingsDialogResult {
+        theme_pref,
         theme,
         width,
         height_pct,
@@ -6059,32 +6050,18 @@ struct SubDlgPalette {
 }
 
 fn subdlg_palette(dark_mode: bool) -> SubDlgPalette {
-    if dark_mode {
-        SubDlgPalette {
-            is_dark: true,
-            sidebar_bg: COL_DARK_BG,
-            card_bg: COL_DARK_CARD,
-            input_bg: rgb(34, 37, 43),
-            text: COL_DARK_TEXT,
-            muted: COL_DARK_MUTED,
-            error: COL_DARK_ERROR,
-            border: COL_DARK_BORDER,
-            accent: COL_DARK_ACCENT,
-            hover: COL_DARK_HOVER,
-        }
-    } else {
-        SubDlgPalette {
-            is_dark: false,
-            sidebar_bg: COL_LIGHT_BG,
-            card_bg: COL_LIGHT_CARD,
-            input_bg: COL_LIGHT_CARD,
-            text: COL_LIGHT_TEXT,
-            muted: COL_LIGHT_MUTED,
-            error: COL_LIGHT_ERROR,
-            border: COL_LIGHT_BORDER,
-            accent: COL_LIGHT_ACCENT,
-            hover: COL_LIGHT_HOVER,
-        }
+    let p = crate::ui_theme::ui_palette(if dark_mode { Theme::Dark } else { Theme::Light });
+    SubDlgPalette {
+        is_dark: dark_mode,
+        sidebar_bg: p.bg,
+        card_bg: p.surface,
+        input_bg: if dark_mode { rgb(34, 37, 43) } else { p.surface },
+        text: p.text,
+        muted: p.muted,
+        error: p.danger,
+        border: p.border,
+        accent: p.accent,
+        hover: p.hover,
     }
 }
 
@@ -8647,7 +8624,7 @@ unsafe extern "system" fn settings_dialog_proc(
                 (
                     state.screenshot_prompts_draft.clone(),
                     names,
-                    state.bg_col == COL_DARK_BG,
+                    state.is_dark,
                     state.dpi,
                 )
             };
@@ -8679,7 +8656,7 @@ unsafe extern "system" fn settings_dialog_proc(
                     hks,
                     state.hotkey_draft.clone(),
                     state.screenshot_hotkey_draft.clone(),
-                    state.bg_col == COL_DARK_BG,
+                    state.is_dark,
                     state.dpi,
                 )
             };

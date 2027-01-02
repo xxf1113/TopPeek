@@ -1,4 +1,4 @@
-use crate::config::{format_pct_value, Config, HorizontalPos, Theme};
+use crate::config::{format_pct_value, Config, HorizontalPos, Theme, ThemePref};
 use crate::context_menu::{self, MenuIcon, MenuItem, QuickAction};
 use crate::tabbar::to_wide;
 use std::ptr::null_mut;
@@ -247,9 +247,18 @@ impl TrayIcon {
             checked: false,
         });
 
-        let (theme_icon, theme_label, theme_badge) = match cfg.theme {
-            Theme::Light => (MenuIcon::Moon, "切换为深色主题", "当前浅色"),
-            Theme::Dark => (MenuIcon::Sun, "切换为浅色主题", "当前深色"),
+        let (theme_icon, theme_label, theme_badge) = match cfg.theme_pref {
+            ThemePref::Light => (MenuIcon::Moon, "切换主题（深色 / 跟随系统）", "浅色"),
+            ThemePref::Dark => (MenuIcon::Monitor, "切换主题（跟随系统）", "深色"),
+            ThemePref::System => (
+                MenuIcon::Sun,
+                "切换主题（浅色）",
+                if cfg.theme == Theme::Dark {
+                    "跟随系统 · 深"
+                } else {
+                    "跟随系统 · 浅"
+                },
+            ),
         };
         items.push(MenuItem::Action {
             id: ID_TOGGLE_THEME,

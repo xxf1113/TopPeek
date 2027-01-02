@@ -4,6 +4,7 @@ use crate::monitor::PanelGeometry;
 use crate::tab_switcher::{
     draw_custom_favicon, draw_site_icon, favicon_cache_path, site_icon, SiteIcon,
 };
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -12,12 +13,11 @@ use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
+    BeginPaint, BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, CreatePen,
     CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC, InvalidateRect,
-    LineTo, MoveToEx, ReleaseDC, SelectObject, SetBkMode, SetTextColor, UpdateWindow,
-    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CALCRECT, DT_CENTER,
-    DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, FF_SWISS, FW_BOLD, FW_NORMAL, HDC,
-    HFONT, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
+    LineTo, MoveToEx, ReleaseDC, SelectObject, SetBkMode, SetTextColor, UpdateWindow, DT_CALCRECT,
+    DT_CENTER, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HDC, HFONT, PAINTSTRUCT,
+    PS_SOLID, SRCCOPY, TRANSPARENT,
 };
 use windows_sys::Win32::Graphics::GdiPlus::{
     FillModeAlternate, GdipAddPathArc, GdipClosePathFigure, GdipCreateFromHDC, GdipCreatePath,
@@ -58,9 +58,11 @@ pub const WM_TAB_BEGIN_REORDER: u32 = WM_APP + 28;
 pub const WM_TAB_CONTEXT_MENU: u32 = WM_APP + 29;
 pub const WM_TAB_ADJUST_OPACITY: u32 = WM_APP + 30;
 pub const WM_TAB_ADJUST_WIDTH: u32 = WM_APP + 36;
+pub const WM_TAB_OVERFLOW_MENU: u32 = WM_APP + 37;
 const MK_CONTROL_FLAG: usize = 0x0008;
 const TIMER_OPACITY_HINT: usize = 1;
 const TIMER_PILL_ANIM: usize = 2;
+const TIMER_LOADING_ANIM: usize = 3;
 const PILL_ANIM_DURATION_MS: f32 = 150.0;
 
 const fn bgr(r: u8, g: u8, b: u8) -> u32 {
@@ -153,6 +155,7 @@ fn palette_for(theme: Theme) -> &'static Palette {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HitTarget {
     Site(usize),
+    Overflow,
     Narrow,
     Widen,
     Refresh,
@@ -196,6 +199,12 @@ struct TabBarState {
     height: i32,
     status_hint: Option<String>,
     muted_sites: Vec<bool>,
+    site_zooms: HashMap<String, u16>,
+    overflow_from: Option<usize>,
+    loading: bool,
+    loading_phase: f32,
+    loading_alpha: f32,
+    loading_last_tick: Option<std::time::Instant>,
     pill_from_l: f32,
     pill_from_r: f32,
     pill_to_l: f32,
@@ -274,6 +283,12 @@ impl TabBar {
                 height: 40,
                 status_hint: None,
                 muted_sites: Vec::new(),
+                site_zooms: HashMap::new(),
+                overflow_from: None,
+                loading: false,
+                loading_phase: 0.0,
+                loading_alpha: 0.0,
+                loading_last_tick: None,
                 pill_from_l: 0.0,
                 pill_from_r: 0.0,
                 pill_to_l: 0.0,
@@ -681,8 +696,56 @@ impl TabBar {
             let state = &mut *self.state_ptr;
             if state.muted_sites.as_slice() != muted {
                 state.muted_sites = muted.to_vec();
+                sync_tooltips(self.hwnd, state);
                 InvalidateRect(self.hwnd, null_mut(), 0);
             }
+        }
+    }
+
+    pub fn set_site_zooms(&mut self, zooms: &HashMap<String, u16>) {
+        unsafe {
+            let state = &mut *self.state_ptr;
+            if &state.site_zooms != zooms {
+                state.site_zooms = zooms.clone();
+                sync_tooltips(self.hwnd, state);
+            }
+        }
+    }
+
+    pub fn set_loading(&mut self, loading: bool) {
+        unsafe {
+            let state = &mut *self.state_ptr;
+            if state.loading == loading {
+                return;
+            }
+            state.loading = loading;
+            if loading {
+                if state.loading_alpha <= 0.01 {
+                    state.loading_phase = 0.0;
+                }
+                state.loading_last_tick = Some(std::time::Instant::now());
+                SetTimer(self.hwnd, TIMER_LOADING_ANIM, 16, None);
+            } else if state.loading_alpha > 0.01 {
+                state.loading_last_tick = Some(std::time::Instant::now());
+                SetTimer(self.hwnd, TIMER_LOADING_ANIM, 16, None);
+            }
+            InvalidateRect(self.hwnd, null_mut(), 0);
+        }
+    }
+
+    pub fn overflow_button_screen_pos(&self) -> Option<(i32, i32)> {
+        unsafe {
+            let state = &*self.state_ptr;
+            let btn = state
+                .buttons
+                .iter()
+                .find(|b| b.target == HitTarget::Overflow)?;
+            let mut pt = POINT {
+                x: btn.rect.left,
+                y: btn.rect.bottom + scale(4, state.dpi),
+            };
+            ClientToScreen(self.hwnd, &mut pt);
+            Some((pt.x, pt.y))
         }
     }
 
@@ -755,7 +818,9 @@ impl Drop for TabBar {
     fn drop(&mut self) {
         unsafe {
             if !self.hwnd.is_null() {
+                KillTimer(self.hwnd, TIMER_OPACITY_HINT);
                 KillTimer(self.hwnd, TIMER_PILL_ANIM);
+                KillTimer(self.hwnd, TIMER_LOADING_ANIM);
             }
             if !self.state_ptr.is_null() {
                 let tt = (*self.state_ptr).tooltip_hwnd;
@@ -850,6 +915,7 @@ fn recompute_layout(state: &mut TabBarState) {
     state.buttons.clear();
     state.seg_rect = None;
     state.divider_x = None;
+    state.overflow_from = None;
 
     let w = state.width.max(240);
     let h = state.height.max(24);
@@ -943,23 +1009,42 @@ fn recompute_layout(state: &mut TabBarState) {
         let compact_icon = need_shrink && max_even_tab < scale(58, dpi);
         let compact_icon_w = scale(34, dpi);
         let compact_plain_w = max_even_tab.max(scale(42, dpi));
+        let overflow_w = scale(34, dpi);
+        let seg_inner_limit = max_seg_right - seg_pad;
 
-        for (idx, (ideal, icon)) in tabs.into_iter().enumerate() {
-            let tab_w = if compact_icon {
-                if icon.is_some() {
-                    compact_icon_w
+        // 预先估算每个标签宽度，判断是否存在溢出
+        let planned_widths: Vec<i32> = tabs
+            .iter()
+            .map(|(ideal, icon)| {
+                if compact_icon {
+                    if icon.is_some() {
+                        compact_icon_w
+                    } else {
+                        compact_plain_w
+                    }
+                } else if need_shrink {
+                    (*ideal).min(max_even_tab)
                 } else {
-                    compact_plain_w
+                    *ideal
                 }
-            } else if need_shrink {
-                ideal.min(max_even_tab)
-            } else {
-                ideal
-            };
-            if tab_x + tab_w > max_seg_right - seg_pad && idx > 0 {
+            })
+            .collect();
+        let planned_sum = planned_widths.iter().sum::<i32>() + total_gaps;
+        let will_overflow = site_count > 1 && planned_sum > avail_inner;
+        let tab_limit_x = if will_overflow {
+            (seg_inner_limit - overflow_w - tab_gap).max(margin + seg_pad + scale(36, dpi))
+        } else {
+            seg_inner_limit
+        };
+
+        let mut visible_count = 0usize;
+        for (idx, ((_ideal, icon), tab_w)) in
+            tabs.into_iter().zip(planned_widths.into_iter()).enumerate()
+        {
+            if tab_x + tab_w > tab_limit_x && idx > 0 {
                 break;
             }
-            let clamped_w = tab_w.min((max_seg_right - seg_pad - tab_x).max(scale(36, dpi)));
+            let clamped_w = tab_w.min((tab_limit_x - tab_x).max(scale(34, dpi)));
             state.buttons.push(ButtonRect {
                 rect: RECT {
                     left: tab_x,
@@ -971,6 +1056,24 @@ fn recompute_layout(state: &mut TabBarState) {
                 target: HitTarget::Site(idx),
             });
             tab_x += clamped_w + tab_gap;
+            visible_count += 1;
+        }
+
+        if visible_count < site_count {
+            state.overflow_from = Some(visible_count);
+            let ov_right = (tab_x + overflow_w).min(seg_inner_limit);
+            if ov_right > tab_x + scale(18, dpi) {
+                state.buttons.push(ButtonRect {
+                    rect: RECT {
+                        left: tab_x,
+                        top: tab_top,
+                        right: ov_right,
+                        bottom: tab_bottom,
+                    },
+                    icon: None,
+                    target: HitTarget::Overflow,
+                });
+            }
         }
 
         if let Some(last_tab) = state.buttons.last() {
@@ -995,13 +1098,18 @@ unsafe fn sync_tooltips(owner: HWND, state: &mut TabBarState) {
     } else {
         "置顶窗口"
     };
-    let entries: [(usize, HitTarget, &str); 6] = [
+    let overflow_tip = state
+        .overflow_from
+        .map(|from| format!("更多站点 ({})", state.sites.len().saturating_sub(from)))
+        .unwrap_or_default();
+    let entries: [(usize, HitTarget, &str); 7] = [
         (1, HitTarget::Refresh, "刷新 (F5)"),
         (2, HitTarget::Pin, pin_tip),
         (3, HitTarget::Narrow, "缩小宽度"),
         (4, HitTarget::Widen, "增大宽度"),
         (5, HitTarget::Hide, "收起面板"),
         (6, HitTarget::Settings, "设置"),
+        (7, HitTarget::Overflow, &overflow_tip),
     ];
 
     for (uid, target, text) in entries {
@@ -1063,11 +1171,19 @@ unsafe fn sync_tooltips(owner: HWND, state: &mut TabBarState) {
         let Some(site) = state.sites.get(site_idx) else {
             continue;
         };
-        let tip = if let Some(hk) = &site.hotkey {
-            format!("{} ({})", site.name, hk.display)
-        } else {
-            site.name.clone()
-        };
+        let mut parts: Vec<String> = vec![site.name.clone()];
+        if let Some(&pct) = state.site_zooms.get(&site.url) {
+            if pct != 100 {
+                parts.push(format!("{pct}%"));
+            }
+        }
+        if state.muted_sites.get(site_idx).copied().unwrap_or(false) {
+            parts.push("已静音".to_string());
+        }
+        if let Some(hk) = &site.hotkey {
+            parts.push(hk.display.clone());
+        }
+        let tip = parts.join(" · ");
         let mut wide = to_wide(&tip);
         let mut ti: TTTOOLINFOW = std::mem::zeroed();
         ti.cbSize = std::mem::size_of::<TTTOOLINFOW>() as u32;
@@ -1203,6 +1319,11 @@ unsafe extern "system" fn tabbar_wnd_proc(
             if let Some(target) = hit_test(state, pt) {
                 match target {
                     HitTarget::Site(_) => {}
+                    HitTarget::Overflow => {
+                        if let Some(from) = state.overflow_from {
+                            PostMessageW(state.controller_hwnd, WM_TAB_OVERFLOW_MENU, from, 0);
+                        }
+                    }
                     HitTarget::Narrow => {
                         PostMessageW(state.controller_hwnd, WM_TAB_NARROW, 0, 0);
                     }
@@ -1279,6 +1400,27 @@ unsafe extern "system" fn tabbar_wnd_proc(
             } else {
                 KillTimer(hwnd, TIMER_PILL_ANIM);
             }
+            0
+        }
+        WM_TIMER if wparam == TIMER_LOADING_ANIM => {
+            let now = std::time::Instant::now();
+            let dt = state
+                .loading_last_tick
+                .map(|prev| now.duration_since(prev).as_secs_f32().clamp(0.004, 0.08))
+                .unwrap_or(0.016);
+            state.loading_last_tick = Some(now);
+            state.loading_phase = (state.loading_phase + dt * 0.92) % 1.0;
+            if state.loading {
+                state.loading_alpha = (state.loading_alpha + dt * 6.0).min(1.0);
+            } else {
+                state.loading_alpha = (state.loading_alpha - dt * 4.5).max(0.0);
+                if state.loading_alpha <= 0.001 {
+                    state.loading_alpha = 0.0;
+                    state.loading_last_tick = None;
+                    KillTimer(hwnd, TIMER_LOADING_ANIM);
+                }
+            }
+            InvalidateRect(hwnd, null_mut(), 0);
             0
         }
         WM_PAINT => {
@@ -1500,7 +1642,7 @@ unsafe fn draw_vector_icon(
             let hole = 1.85 * s;
             GdipDrawEllipse(g, pen, cx - hole, cy - hole, hole * 2.0, hole * 2.0);
         }
-        HitTarget::Site(_) | HitTarget::ResizeLeft | HitTarget::ResizeRight => {}
+        HitTarget::Site(_) | HitTarget::Overflow | HitTarget::ResizeLeft | HitTarget::ResizeRight => {}
     }
 
     GdipDeletePen(pen);
@@ -1750,6 +1892,35 @@ unsafe fn paint_tabbar_into_dc(mem_dc: HDC, w: i32, h: i32, state: &TabBarState)
                     };
                     draw_vector_icon(g, btn.target, &btn.rect, stroke, false, state.dpi);
                 }
+                HitTarget::Overflow => {
+                    let active_hidden = state
+                        .overflow_from
+                        .is_some_and(|from| state.active_index >= from);
+                    if active_hidden {
+                        let shadow_rc = RECT {
+                            left: btn.rect.left,
+                            top: btn.rect.top + 1,
+                            right: btn.rect.right,
+                            bottom: btn.rect.bottom + 1,
+                        };
+                        gdip_round_rect(
+                            g,
+                            &shadow_rc,
+                            tab_r,
+                            Some(pal.tab_active_shadow_argb),
+                            None,
+                        );
+                        gdip_round_rect(
+                            g,
+                            &btn.rect,
+                            tab_r,
+                            Some(pal.tab_active_bg_argb),
+                            Some(pal.tab_active_border_argb),
+                        );
+                    } else if is_hovered {
+                        gdip_round_rect(g, &btn.rect, tab_r, Some(pal.tab_hover_bg_argb), None);
+                    }
+                }
                 HitTarget::ResizeLeft | HitTarget::ResizeRight => {}
             }
         }
@@ -1765,6 +1936,48 @@ unsafe fn paint_tabbar_into_dc(mem_dc: HDC, w: i32, h: i32, state: &TabBarState)
             {
                 GdipDrawLine(g, sep_pen, dx as f32 + 0.5, dy1, dx as f32 + 0.5, dy2);
                 GdipDeletePen(sep_pen);
+            }
+        }
+
+        // 4. 顶栏底边 2 DIP 极细流光加载进度条（加载中循环扫光，完成柔淡出）
+        if state.loading_alpha > 0.01 && w > 8 {
+            let ui_pal = crate::ui_theme::ui_palette(state.theme);
+            let bar_h = scale(2, state.dpi).max(2);
+            let span_w = (w - 2).max(1) as f32;
+            let seg_w = (span_w * 0.28).clamp(scale(72, state.dpi) as f32, scale(220, state.dpi) as f32);
+            let travel = span_w + seg_w;
+            // 轻微缓入缓出速度感，扫过整条顶栏底边
+            let p = state.loading_phase;
+            let eased_p = p * p * (3.0 - 2.0 * p);
+            let head_x = 1.0 + eased_p * travel - seg_w;
+            let draw_l = head_x.max(1.0);
+            let draw_r = (head_x + seg_w).min((w - 1) as f32);
+            if draw_r > draw_l + 1.0 {
+                let scale_alpha = |c: u32, mul: f32| -> u32 {
+                    let a = (((c >> 24) & 0xFF) as f32 * mul).round().clamp(0.0, 255.0) as u32;
+                    (c & 0x00FF_FFFF) | (a << 24)
+                };
+                let glow_col = scale_alpha(ui_pal.loading_glow_argb, state.loading_alpha);
+                let core_col = scale_alpha(ui_pal.loading_bar_argb, state.loading_alpha);
+                let glow_rc = RECT {
+                    left: draw_l.round() as i32,
+                    top: (h - bar_h).max(0),
+                    right: draw_r.round() as i32,
+                    bottom: h,
+                };
+                gdip_round_rect(g, &glow_rc, (bar_h as f32) * 0.5, Some(glow_col), None);
+                let core_inset = ((draw_r - draw_l) * 0.22).max(2.0);
+                let core_l = (draw_l + core_inset).min(draw_r);
+                let core_r = (draw_r - core_inset).max(core_l);
+                if core_r > core_l + 1.0 {
+                    let core_rc = RECT {
+                        left: core_l.round() as i32,
+                        top: (h - bar_h).max(0),
+                        right: core_r.round() as i32,
+                        bottom: h,
+                    };
+                    gdip_round_rect(g, &core_rc, (bar_h as f32) * 0.5, Some(core_col), None);
+                }
             }
         }
 
@@ -1841,6 +2054,36 @@ unsafe fn paint_tabbar_into_dc(mem_dc: HDC, w: i32, h: i32, state: &TabBarState)
                 );
             }
             SelectObject(mem_dc, old_font);
+        } else if btn.target == HitTarget::Overflow {
+            if let Some(from) = state.overflow_from {
+                let hidden = state.sites.len().saturating_sub(from);
+                if hidden > 0 {
+                    let active_hidden = state.active_index >= from;
+                    let is_hovered = state.hover == Some(HitTarget::Overflow);
+                    SetTextColor(
+                        mem_dc,
+                        if active_hidden || is_hovered {
+                            pal.tab_text_active_bgr
+                        } else {
+                            pal.tab_text_inactive_bgr
+                        },
+                    );
+                    let old_font = SelectObject(
+                        mem_dc,
+                        if active_hidden { font_bold } else { font },
+                    );
+                    let mut ov_rc = btn.rect;
+                    let label = to_wide(&format!("+{hidden}"));
+                    DrawTextW(
+                        mem_dc,
+                        label.as_ptr(),
+                        -1,
+                        &mut ov_rc,
+                        DT_SINGLELINE | DT_NOPREFIX | DT_CENTER | DT_VCENTER,
+                    );
+                    SelectObject(mem_dc, old_font);
+                }
+            }
         }
     }
 
@@ -1971,51 +2214,11 @@ unsafe fn paint_tabbar_into_dc(mem_dc: HDC, w: i32, h: i32, state: &TabBarState)
 }
 
 unsafe fn create_hint_font(dpi: u32) -> HFONT {
-    const CLEARTYPE_NATURAL_QUALITY: u32 = 6;
-    let height = -scale(12, dpi);
-    let face = to_wide("Microsoft YaHei UI");
-    CreateFontW(
-        height,
-        0,
-        0,
-        0,
-        FW_NORMAL as i32,
-        0,
-        0,
-        0,
-        DEFAULT_CHARSET as u32,
-        OUT_DEFAULT_PRECIS as u32,
-        CLIP_DEFAULT_PRECIS as u32,
-        CLEARTYPE_NATURAL_QUALITY,
-        (DEFAULT_PITCH | FF_SWISS) as u32,
-        face.as_ptr(),
-    )
+    crate::ui_theme::create_ui_font(dpi, 12, false)
 }
 
 unsafe fn create_tab_font(dpi: u32, bold: bool) -> HFONT {
-    const CLEARTYPE_NATURAL_QUALITY: u32 = 6;
-    let height = -scale(13, dpi);
-    let face = to_wide("Microsoft YaHei UI");
-    CreateFontW(
-        height,
-        0,
-        0,
-        0,
-        if bold {
-            FW_BOLD as i32
-        } else {
-            FW_NORMAL as i32
-        },
-        0,
-        0,
-        0,
-        DEFAULT_CHARSET as u32,
-        OUT_DEFAULT_PRECIS as u32,
-        CLIP_DEFAULT_PRECIS as u32,
-        CLEARTYPE_NATURAL_QUALITY,
-        (DEFAULT_PITCH | FF_SWISS) as u32,
-        face.as_ptr(),
-    )
+    crate::ui_theme::create_ui_font(dpi, 13, bold)
 }
 
 pub fn to_wide(s: &str) -> Vec<u16> {

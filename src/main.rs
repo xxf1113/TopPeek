@@ -23,7 +23,8 @@ mod webview_host;
 
 use crate::webview_host::{
     PanelHost, WM_APP_HOST_DPI, WM_APP_HOST_ENV_FAILED, WM_APP_HOST_ESC, WM_APP_HOST_FAVICON,
-    WM_APP_HOST_SCREENSHOT_FALLBACK, WM_APP_HOST_TAB, WM_APP_HOST_TEXT_FALLBACK, WM_APP_HOST_ZOOM,
+    WM_APP_HOST_LOADING, WM_APP_HOST_SCREENSHOT_FALLBACK, WM_APP_HOST_TAB,
+    WM_APP_HOST_TEXT_FALLBACK, WM_APP_HOST_ZOOM,
 };
 use selection::SelectionCardOutcome;
 use animator::{
@@ -31,10 +32,11 @@ use animator::{
     AnimProxy, SiteSnapshot,
 };
 use config::{
-    config_path, format_dimension, format_external_link_mode, format_horizontal_pos,
-    format_pct_value, format_theme, load_or_create_config, normalize_hot_zone,
-    save_ini_screenshot_prompts, save_ini_site_zoom, save_ini_sites, update_ini_key, AnimStyle,
-    Config, Dimension, HorizontalPos, HostType, HotkeySpec, SiteEntry, Theme,
+    config_path, detect_windows_theme, format_dimension, format_external_link_mode,
+    format_horizontal_pos, format_pct_value, format_theme_pref, load_or_create_config,
+    normalize_hot_zone, save_ini_screenshot_prompts, save_ini_site_zoom, save_ini_sites,
+    update_ini_key, AnimStyle, Config, Dimension, HorizontalPos, HostType, HotkeySpec, SiteEntry,
+    Theme, ThemePref,
 };
 use edge::{
     activate_edge_window, apply_edge_window_theme, close_edge_window, find_edge_exe,
@@ -55,7 +57,8 @@ use tab_switcher::{TabSwitcher, WM_SWITCHER_PICK};
 use tabbar::{
     to_wide, TabBar, WM_TAB_ADJUST_OPACITY, WM_TAB_ADJUST_WIDTH, WM_TAB_BEGIN_DRAG,
     WM_TAB_BEGIN_REORDER, WM_TAB_CONTEXT_MENU, WM_TAB_HIDE_NOW, WM_TAB_NARROW,
-    WM_TAB_OPEN_SETTINGS, WM_TAB_REFRESH, WM_TAB_SWITCH_SITE, WM_TAB_TOGGLE_PIN, WM_TAB_WIDEN,
+    WM_TAB_OPEN_SETTINGS, WM_TAB_OVERFLOW_MENU, WM_TAB_REFRESH, WM_TAB_SWITCH_SITE,
+    WM_TAB_TOGGLE_PIN, WM_TAB_WIDEN,
 };
 use tray::{
     TrayIcon, ID_EDIT_HOTZONE, ID_EXIT, ID_OPEN_CONFIG, ID_PAUSE, ID_PIN, ID_POS_CENTER,
@@ -123,6 +126,7 @@ const WM_APP_SWITCHER_CANCEL: u32 = WM_APP + 34;
 const WM_ENDSESSION: u32 = 0x0016;
 const WM_POWERBROADCAST: u32 = 0x0218;
 const WM_WTSSESSION_CHANGE: u32 = 0x02B1;
+const WM_SETTINGCHANGE: u32 = 0x001A;
 const NOTIFY_FOR_THIS_SESSION: u32 = 0;
 const WTS_CONSOLE_CONNECT: usize = 0x1;
 const WTS_CONSOLE_DISCONNECT: usize = 0x2;
@@ -630,6 +634,7 @@ impl AppState {
         );
         if let Some(tb) = &mut self.tab_bar {
             TABBAR_HWND.store(tb.hwnd() as isize, Ordering::Relaxed);
+            tb.set_site_zooms(&self.cfg.site_zoom);
             tb.update_data(
                 &self.cfg.sites,
                 self.active_site,
@@ -960,7 +965,7 @@ impl AppState {
                 &self.cfg_path,
                 "Appearance",
                 "Theme",
-                format_theme(res.theme),
+                format_theme_pref(res.theme_pref),
             );
             update_ini_key(
                 &self.cfg_path,
@@ -1120,6 +1125,7 @@ impl AppState {
             );
 
             // ---- 更新运行态配置 ----
+            self.cfg.theme_pref = res.theme_pref;
             self.cfg.theme = res.theme;
             self.cfg.width = res.width;
             self.cfg.height = Dimension::Percent(res.height_pct as f32);
@@ -3377,6 +3383,7 @@ impl AppState {
                         let _ = save_ini_site_zoom(&self.cfg_path, &self.cfg.site_zoom);
                     }
                     if let Some(tb) = &mut self.tab_bar {
+                        tb.set_site_zooms(&self.cfg.site_zoom);
                         tb.show_status_hint("缩放 100%");
                     }
                 }
@@ -3629,6 +3636,74 @@ impl AppState {
         self.sync_keyboard_hook();
         // 菜单关闭后把前台焦点交回面板，避免右键取消后快捷键/页面失焦。
         if !opened_external && self.webview_mode() && matches!(self.panel_state, PanelState::Shown) {
+            self.activate_web_panel(false);
+        }
+    }
+
+    fn show_tabbar_overflow_menu(&mut self, from_idx: usize) {
+        if self.modal_open || from_idx >= self.cfg.sites.len() {
+            return;
+        }
+        self.modal_open = true;
+        self.close_tab_switcher();
+        self.reset_tab_hold();
+        self.sync_keyboard_hook();
+
+        let (px, py) = self
+            .tab_bar
+            .as_ref()
+            .and_then(|tb| tb.overflow_button_screen_pos())
+            .unwrap_or_else(|| {
+                let mut pt: POINT = unsafe { std::mem::zeroed() };
+                unsafe {
+                    GetCursorPos(&mut pt);
+                }
+                (pt.x, pt.y)
+            });
+        let menu_owner = self
+            .tab_bar
+            .as_ref()
+            .map(|tb| tb.hwnd())
+            .unwrap_or(self.controller_hwnd);
+
+        let items: Vec<context_menu::MenuItem> = (from_idx..self.cfg.sites.len())
+            .map(|idx| {
+                let site = &self.cfg.sites[idx];
+                context_menu::MenuItem::Action {
+                    id: idx + 1,
+                    icon: None,
+                    label: site.name.clone(),
+                    badge: site.hotkey.as_ref().map(|h| h.display.clone()),
+                    enabled: true,
+                    danger: false,
+                    checked: idx == self.active_site,
+                }
+            })
+            .collect();
+
+        let picked = context_menu::show_context_menu(
+            menu_owner,
+            px,
+            py,
+            Vec::new(),
+            items,
+            self.mon.dpi,
+            self.cfg.theme,
+        );
+
+        self.modal_open = false;
+        self.away_since = None;
+        if let Some(tb) = &self.tab_bar {
+            tb.bring_to_top();
+        }
+        self.sync_keyboard_hook();
+
+        if let Some(id) = picked {
+            let idx = id.saturating_sub(1);
+            if idx < self.cfg.sites.len() {
+                self.switch_site(idx, false);
+            }
+        } else if self.webview_mode() && matches!(self.panel_state, PanelState::Shown) {
             self.activate_web_panel(false);
         }
     }
@@ -3973,6 +4048,11 @@ impl AppState {
                 self.mon.dpi,
                 self.cfg.theme,
             );
+            let loading = self
+                .host
+                .as_ref()
+                .is_some_and(|h| h.active_site_loading());
+            tb.set_loading(loading);
             tb.paint_now();
         }
         let shown = matches!(
@@ -4099,17 +4179,38 @@ impl AppState {
 
     fn toggle_theme(&mut self) {
         self.close_tab_switcher();
-        self.cfg.theme = match self.cfg.theme {
-            Theme::Light => Theme::Dark,
-            Theme::Dark => Theme::Light,
+        self.cfg.theme_pref = match self.cfg.theme_pref {
+            ThemePref::Light => ThemePref::Dark,
+            ThemePref::Dark => ThemePref::System,
+            ThemePref::System => ThemePref::Light,
         };
+        self.cfg.theme = self.cfg.theme_pref.resolve();
         update_ini_key(
             &self.cfg_path,
             "Appearance",
             "Theme",
-            format_theme(self.cfg.theme),
+            format_theme_pref(self.cfg.theme_pref),
         );
         self.apply_theme_runtime();
+        if let Some(tb) = &mut self.tab_bar {
+            let hint = match self.cfg.theme_pref {
+                ThemePref::Light => "主题：浅色",
+                ThemePref::Dark => "主题：深色",
+                ThemePref::System => "主题：跟随系统",
+            };
+            tb.show_status_hint(hint);
+        }
+    }
+
+    fn sync_system_theme_if_needed(&mut self) {
+        if self.cfg.theme_pref != ThemePref::System {
+            return;
+        }
+        let resolved = detect_windows_theme();
+        if resolved != self.cfg.theme {
+            self.cfg.theme = resolved;
+            self.apply_theme_runtime();
+        }
     }
 
     /// 把 `self.cfg.theme` 同步到所有已存在的界面元素（顶栏、切站浮层、Edge 窗口、WebView2 宿主）。
@@ -4857,6 +4958,10 @@ unsafe extern "system" fn controller_wnd_proc(
             state.show_tabbar_context_menu(site_idx);
             0
         }
+        WM_TAB_OVERFLOW_MENU => {
+            state.show_tabbar_overflow_menu(wparam);
+            0
+        }
         WM_TAB_ADJUST_WIDTH => {
             let step = wparam as isize as i32;
             state.adjust_width_by_pct(step);
@@ -4971,8 +5076,19 @@ unsafe extern "system" fn controller_wnd_proc(
                 }
                 let _ = save_ini_site_zoom(&state.cfg_path, &state.cfg.site_zoom);
                 if let Some(tb) = &mut state.tab_bar {
+                    tb.set_site_zooms(&state.cfg.site_zoom);
                     tb.show_status_hint(&format!("缩放 {pct}%"));
                 }
+            }
+            0
+        }
+        WM_APP_HOST_LOADING => {
+            let loading = state
+                .host
+                .as_ref()
+                .is_some_and(|h| h.active_site_loading());
+            if let Some(tb) = &mut state.tab_bar {
+                tb.set_loading(loading);
             }
             0
         }
@@ -5067,6 +5183,10 @@ unsafe extern "system" fn controller_wnd_proc(
             } else {
                 state.apply_layout_live();
             }
+            0
+        }
+        WM_SETTINGCHANGE => {
+            state.sync_system_theme_if_needed();
             0
         }
         WM_WTSSESSION_CHANGE => {
@@ -5299,6 +5419,7 @@ unsafe fn run_app() {
         state_ref.tab_switcher = TabSwitcher::create(hwnd);
         if let Some(tb) = &mut state_ref.tab_bar {
             TABBAR_HWND.store(tb.hwnd() as isize, Ordering::Relaxed);
+            tb.set_site_zooms(&state_ref.cfg.site_zoom);
             tb.update_data(
                 &state_ref.cfg.sites,
                 0,
