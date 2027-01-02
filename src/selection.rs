@@ -608,7 +608,7 @@ unsafe fn build_layout(
 
     let input_top = preview_rect.bottom + gap;
     let input_h = scale(36, dpi);
-    let send_w = input_h;
+    let send_w = scale(52, dpi);
     let input_gap = scale(8, dpi);
     let send_rect = RECT {
         left: width - pad_x - send_w,
@@ -1004,15 +1004,15 @@ unsafe fn paint_card(hdc: HDC, state: &CardState) {
             send_fill,
             None,
         );
-        // 绘制发送按钮纸飞机矢量图标
+        // 绘制发送按钮斜向右上纸飞机矢量图标
         {
             let u = dpi as f32 / 96.0;
-            let cx = (state.send_rect.left + state.send_rect.right) as f32 * 0.5 + 0.4 * u;
+            let cx = (state.send_rect.left + state.send_rect.right) as f32 * 0.5;
             let cy = (state.send_rect.top + state.send_rect.bottom) as f32 * 0.5;
             let mut pen: *mut GpPen = null_mut();
             if GdipCreatePen1(
                 colorref_to_argb(pal.primary_fg),
-                (1.7 * u).max(1.4),
+                (1.65 * u).max(1.35),
                 UnitPixel,
                 &mut pen,
             ) == 0
@@ -1021,30 +1021,25 @@ unsafe fn paint_card(hdc: HDC, state: &CardState) {
                 GdipSetPenStartCap(pen, LineCapRound);
                 GdipSetPenEndCap(pen, LineCapRound);
                 GdipSetPenLineJoin(pen, LineJoinRound);
-                let pts = [
-                    GpPointF {
-                        X: cx - 6.0 * u,
-                        Y: cy - 5.2 * u,
-                    },
-                    GpPointF {
-                        X: cx + 6.4 * u,
-                        Y: cy,
-                    },
-                    GpPointF {
-                        X: cx - 6.0 * u,
-                        Y: cy + 5.2 * u,
-                    },
-                    GpPointF {
-                        X: cx - 3.6 * u,
-                        Y: cy,
-                    },
-                    GpPointF {
-                        X: cx - 6.0 * u,
-                        Y: cy - 5.2 * u,
-                    },
-                ];
+                let tip = GpPointF {
+                    X: cx + 6.2 * u,
+                    Y: cy - 6.2 * u,
+                };
+                let left = GpPointF {
+                    X: cx - 6.2 * u,
+                    Y: cy - 1.85 * u,
+                };
+                let mid = GpPointF {
+                    X: cx - 0.6 * u,
+                    Y: cy + 0.6 * u,
+                };
+                let bot = GpPointF {
+                    X: cx + 1.85 * u,
+                    Y: cy + 6.2 * u,
+                };
+                let pts = [tip, bot, mid, left, tip];
                 GdipDrawLines(g, pen, pts.as_ptr(), pts.len() as i32);
-                GdipDrawLine(g, pen, cx - 3.6 * u, cy, cx + 1.4 * u, cy);
+                GdipDrawLine(g, pen, tip.X, tip.Y, mid.X, mid.Y);
                 GdipDeletePen(pen);
             }
         }
