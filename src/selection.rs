@@ -39,7 +39,7 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Memory::{
     GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
 };
-use windows_sys::Win32::System::Threading::{GetCurrentProcessId, Sleep};
+use windows_sys::Win32::System::Threading::Sleep;
 use windows_sys::Win32::UI::Controls::{EM_SETMARGINS, WM_MOUSELEAVE};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyState, MapVirtualKeyW, SendInput, SetFocus, TrackMouseEvent, INPUT,
@@ -348,25 +348,14 @@ fn uia_worker_sender() -> Option<&'static std::sync::mpsc::Sender<std::sync::mps
 }
 
 fn capture_via_uia() -> Option<String> {
-    unsafe {
-        // 避免前台为 TopPeek 自身窗口时触发同进程 UIA 探测。
-        let fg = GetForegroundWindow();
-        if !fg.is_null() {
-            let mut fg_pid = 0u32;
-            GetWindowThreadProcessId(fg, &mut fg_pid);
-            if fg_pid == GetCurrentProcessId() {
-                return None;
-            }
-        }
-    }
     let tx = uia_worker_sender()?;
     let (reply_tx, reply_rx) = std::sync::mpsc::channel();
     if tx.send(reply_tx).is_err() {
         return None;
     }
-    // 硬性 160ms 超时上限：即使前台应用可访问性树庞大或卡死，也绝不卡住截图热键触发。
+    // 硬性超时上限：兼顾首次 COM/UIA 冷启动与嵌套文档扫描，同时绝不卡死截图热键触发。
     reply_rx
-        .recv_timeout(std::time::Duration::from_millis(160))
+        .recv_timeout(std::time::Duration::from_millis(280))
         .ok()
         .flatten()
 }
@@ -390,13 +379,11 @@ unsafe fn should_skip_clipboard_probe() -> bool {
     if fg.is_null() {
         return false;
     }
-    let mut fg_pid = 0u32;
-    let tid = GetWindowThreadProcessId(fg, &mut fg_pid);
-    if fg_pid == GetCurrentProcessId() {
-        return true;
-    }
+    let tid = GetWindowThreadProcessId(fg, null_mut());
     let fg_cls = class_name_of(fg);
     // 跳过终端、控制台、SSH 与远程桌面窗口，避免发送 Ctrl+C (SIGINT) 误杀前台任务。
+    // 注意保留 TopPeek 自身 WebView2 面板与 Qt 桌面应用（如 Telegram/Anki/PDF 阅读器），
+    // 允许在其中正常划词发送。
     if matches!(
         fg_cls.as_str(),
         "CASCADIA_HOSTING_WINDOW_CLASS"
@@ -408,7 +395,6 @@ unsafe fn should_skip_clipboard_probe() -> bool {
             | "PuTTY"
             | "TscShellContainerClass"
             | "VMUIFrame"
-            | "Qt5QWindowIcon"
     ) {
         return true;
     }
@@ -1327,8 +1313,12 @@ fn digit_prompt_index(vk: u32) -> Option<usize> {
 }
 
 fn finish_card(state: &mut CardState, outcome: SelectionCardOutcome) {
-    state.outcome = Some(outcome);
-    state.done = true;
+    // 仅记录首次结束结果，防止 DestroyWindow 期间同步重入的 WM_ACTIVATE(WA_INACTIVE)
+    // 把已确认的 Send / SwitchToScreenshot 覆盖为 Cancel。
+    if !state.done {
+        state.outcome = Some(outcome);
+        state.done = true;
+    }
 }
 
 unsafe fn send_with_edit_text(state: &mut CardState) {
@@ -2291,6 +2281,11 @@ pub fn show_selection_card(
             DispatchMessageW(&msg);
         }
 
+        (*state_ptr).ready = false;
+        let outcome = (*state_ptr)
+            .outcome
+            .take()
+            .unwrap_or(SelectionCardOutcome::Cancel);
         let edit_hwnd = (*state_ptr).edit_hwnd;
         let edit_old_proc = (*state_ptr).edit_old_proc;
         if !edit_hwnd.is_null() && IsWindow(edit_hwnd) != 0 && edit_old_proc != 0 {
@@ -2298,8 +2293,7 @@ pub fn show_selection_card(
             SetWindowLongPtrW(edit_hwnd, GWLP_USERDATA, 0);
         }
         DestroyWindow(hwnd);
-        let mut state = Box::from_raw(state_ptr);
-        let outcome = state.outcome.take().unwrap_or(SelectionCardOutcome::Cancel);
+        drop(Box::from_raw(state_ptr));
         DeleteObject(font);
         DeleteObject(small_font);
         DeleteObject(keycap_font);

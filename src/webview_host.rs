@@ -445,7 +445,7 @@ const SCREENSHOT_INJECT_TEMPLATE: &str = r##"(() => {
         let inserted = false;
         try { inserted = !!document.execCommand('insertText', false, text); } catch (_) {}
         const curNorm = norm(el.innerText || el.textContent || '');
-        if (!inserted && (!wantNorm || !curNorm.includes(wantNorm))) {
+        if (wantNorm ? !curNorm.includes(wantNorm) : !inserted) {
           try {
             el.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: text }));
           } catch (_) {}
@@ -611,7 +611,7 @@ const TEXT_INJECT_TEMPLATE: &str = r##"(() => {
         let inserted = false;
         try { inserted = !!document.execCommand('insertText', false, value); } catch (_) {}
         const curNorm = norm(el.innerText || el.textContent || '');
-        if (!inserted && (!wantNorm || !curNorm.includes(wantNorm))) {
+        if (wantNorm ? !curNorm.includes(wantNorm) : !inserted) {
           try {
             el.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: value }));
           } catch (_) {}
