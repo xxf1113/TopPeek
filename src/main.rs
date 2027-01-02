@@ -2375,6 +2375,7 @@ impl AppState {
         let shot = screenshot::capture_region_interactive(
             self.cfg.theme,
             &self.cfg.screenshot_prompts,
+            &self.cfg.sites,
             &site_names,
             default_target_idx,
             self.mon.dpi,

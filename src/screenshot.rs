@@ -1,4 +1,8 @@
-use crate::config::{ScreenshotPrompt, Theme};
+use crate::config::{ScreenshotPrompt, SiteEntry, Theme};
+use crate::tab_switcher::{
+    badge_color, draw_custom_favicon, draw_site_icon, favicon_cache_path, site_icon, site_initial,
+    SiteIcon,
+};
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 use std::sync::Once;
@@ -154,6 +158,7 @@ struct OverlayState {
     vy: i32,
     theme: Theme,
     prompts: Vec<ScreenshotPrompt>,
+    sites: Vec<SiteEntry>,
     site_names: Vec<String>,
     selected_site_idx: usize,
     site_menu_mode: SiteMenuMode,
@@ -515,17 +520,38 @@ fn resize_selection(vw: i32, vh: i32, anchor: POINT, cursor: POINT) -> RECT {
 }
 
 fn prompt_display_label(prompt: &ScreenshotPrompt) -> String {
-    let base: String = prompt.label.chars().take(6).collect();
-    if let Some(target) = prompt
+    prompt.label.chars().take(6).collect()
+}
+
+fn bound_site_for_prompt<'a>(
+    sites: &'a [SiteEntry],
+    prompt: &ScreenshotPrompt,
+) -> Option<&'a SiteEntry> {
+    let target = prompt
         .target_site
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let short_site: String = target.chars().take(6).collect();
-        format!("{base} · {short_site}")
-    } else {
-        base
+        .filter(|s| !s.is_empty())?;
+    sites
+        .iter()
+        .find(|s| s.name == target)
+        .or_else(|| sites.iter().find(|s| s.name.eq_ignore_ascii_case(target)))
+}
+
+fn site_has_image_icon(site: &SiteEntry) -> bool {
+    site_icon(site) != SiteIcon::Initial
+        || favicon_cache_path(&site.url).is_some_and(|p| p.is_file())
+}
+
+fn prompt_icon_rect(btn_rect: RECT, dpi: u32) -> RECT {
+    let icon_sz = scale(14, dpi).max(12);
+    let left = btn_rect.left + scale(8, dpi);
+    let top = btn_rect.top + ((btn_rect.bottom - btn_rect.top) - icon_sz) / 2;
+    RECT {
+        left,
+        top,
+        right: left + icon_sz,
+        bottom: top + icon_sz,
     }
 }
 
@@ -816,7 +842,12 @@ unsafe fn relayout_toolbar(state: &mut OverlayState) {
         .take(TOOLBAR_MAX_PROMPTS)
         .map(|(idx, prompt)| {
             let label = prompt_display_label(prompt);
-            let width = measure_text_width(state, &label) + scale(20, dpi);
+            let text_w = measure_text_width(state, &label);
+            let width = if bound_site_for_prompt(&state.sites, prompt).is_some() {
+                scale(8, dpi) + scale(14, dpi).max(12) + scale(5, dpi) + text_w + scale(9, dpi)
+            } else {
+                text_w + scale(20, dpi)
+            };
             (idx, label, width)
         })
         .collect();
@@ -1385,7 +1416,39 @@ unsafe fn draw_toolbar_icons(g: *mut GpGraphics, state: &OverlayState) {
                 GdipDrawLines(g, pen, check.as_ptr(), check.len() as i32);
                 GdipDeletePen(pen);
             }
-            BarAction::Prompt(_) => {}
+            BarAction::Prompt(idx) => {
+                let Some(prompt) = state.prompts.get(idx) else {
+                    continue;
+                };
+                let Some(site) = bound_site_for_prompt(&state.sites, prompt) else {
+                    continue;
+                };
+                let icon_rc = prompt_icon_rect(button.rect, dpi);
+                let builtin = site_icon(site);
+                if builtin != SiteIcon::Initial {
+                    draw_site_icon(g, &icon_rc, builtin);
+                } else if let Some(path) = favicon_cache_path(&site.url) {
+                    if !draw_custom_favicon(g, &icon_rc, &path) {
+                        draw_round_rect(
+                            g,
+                            &icon_rc,
+                            scalef(4.0, dpi),
+                            Some(badge_color(site)),
+                            None,
+                            0.0,
+                        );
+                    }
+                } else {
+                    draw_round_rect(
+                        g,
+                        &icon_rc,
+                        scalef(4.0, dpi),
+                        Some(badge_color(site)),
+                        None,
+                        0.0,
+                    );
+                }
+            }
         }
     }
 }
@@ -1401,16 +1464,42 @@ unsafe fn draw_toolbar_text(state: &OverlayState) {
     for button in &state.bar_buttons {
         let (text, mut text_rect, flags) = match button.action {
             BarAction::Prompt(idx) => {
-                let text = state
-                    .prompts
-                    .get(idx)
-                    .map(prompt_display_label)
-                    .unwrap_or_default();
-                (
-                    text,
-                    button.rect,
-                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-                )
+                let Some(prompt) = state.prompts.get(idx) else {
+                    continue;
+                };
+                let text = prompt_display_label(prompt);
+                if let Some(site) = bound_site_for_prompt(&state.sites, prompt) {
+                    let icon_rc = prompt_icon_rect(button.rect, state.dpi);
+                    if !site_has_image_icon(site) {
+                        let initial = wide(&site_initial(site).to_string());
+                        let prev_f = SelectObject(state.buf_dc, state.dim_font);
+                        SetTextColor(state.buf_dc, bgr(255, 255, 255));
+                        let mut irc = icon_rc;
+                        DrawTextW(
+                            state.buf_dc,
+                            initial.as_ptr(),
+                            -1,
+                            &mut irc,
+                            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                        );
+                        SelectObject(state.buf_dc, prev_f);
+                        SetTextColor(state.buf_dc, pal.text_fg);
+                    }
+                    let mut rect = button.rect;
+                    rect.left = icon_rc.right + scale(5, state.dpi);
+                    rect.right -= scale(8, state.dpi);
+                    (
+                        text,
+                        rect,
+                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                    )
+                } else {
+                    (
+                        text,
+                        button.rect,
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                    )
+                }
             }
             BarAction::TargetSite => {
                 let Some(name) = state.site_names.get(state.selected_site_idx) else {
@@ -2295,6 +2384,7 @@ fn register_overlay_class() {
 pub fn capture_region_interactive(
     theme: Theme,
     prompts: &[ScreenshotPrompt],
+    sites: &[SiteEntry],
     site_names: &[String],
     default_site_idx: usize,
     dpi: u32,
@@ -2481,6 +2571,7 @@ pub fn capture_region_interactive(
             vy,
             theme,
             prompts: prompts.to_vec(),
+            sites: sites.to_vec(),
             site_names: site_names.to_vec(),
             selected_site_idx: initial_site_idx,
             site_menu_mode: SiteMenuMode::Closed,
