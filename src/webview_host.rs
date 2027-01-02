@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
@@ -1138,189 +1138,59 @@ impl HostCore {
         actions
     }
 
-    /// 仅当前站点可见（且铺满网页区），其余站点保持隐藏但存活。
-    /// 先显示目标站点再隐藏其他站点，避免切换瞬间出现空窗黑闪。
-    /// 同时唤醒被挂起的当前站点并恢复 NORMAL 内存水位，其余站点切到 LOW。
-    fn apply_active(&mut self) {
+    /// 收集切换活动站点所需执行的 COM 操作并更新内存状态；调用方释放 `RefCell` 后再执行 COM IPC。
+    fn plan_apply_active(&mut self) -> ApplyActivePlan {
         let active = self.active;
         let bounds = self.web_bounds;
+        let mut active_ctrl = None;
+        let mut active_webview = None;
+        let mut resume_active = false;
+        let mut active_domain = String::new();
         if let Some(session) = self.sessions.get_mut(active) {
-            if let Some(ctrl) = &session.controller {
-                unsafe {
-                    let _ = ctrl.SetBounds(WinRect {
-                        left: bounds.left,
-                        top: bounds.top,
-                        right: bounds.right,
-                        bottom: bounds.bottom,
-                    });
-                    let _ = ctrl.SetIsVisible(WinBool(1));
-                }
-            }
+            active_ctrl = session.controller.clone();
+            active_webview = session.webview.clone();
             session.last_active_at = Instant::now();
             if session.suspended || session.suspending {
-                if let Some(webview) = &session.webview {
-                    if let Ok(core3) = webview.cast::<ICoreWebView2_3>() {
-                        unsafe {
-                            let _ = core3.Resume();
-                        }
-                    }
-                }
+                resume_active = true;
+                active_domain = url_domain(&session.url).to_string();
                 session.suspended = false;
                 session.suspending = false;
-                crate::trace(&format!(
-                    "WebView2: 已唤醒站点 {}",
-                    url_domain(&session.url)
-                ));
-            }
-            if let Some(webview) = &session.webview {
-                set_memory_target_level(webview, false);
             }
         }
+        let mut inactive = Vec::new();
         for (i, session) in self.sessions.iter().enumerate() {
             if i == active {
                 continue;
             }
-            let Some(ctrl) = &session.controller else {
-                continue;
-            };
-            unsafe {
-                let _ = ctrl.SetIsVisible(WinBool(0));
+            if let Some(ctrl) = &session.controller {
+                inactive.push((ctrl.clone(), session.webview.clone()));
             }
-            if let Some(webview) = &session.webview {
-                set_memory_target_level(webview, true);
-            }
+        }
+        ApplyActivePlan {
+            bounds,
+            active_ctrl,
+            active_webview,
+            resume_active,
+            active_domain,
+            inactive,
         }
     }
 
-    /// 面板显示后仅唤醒被挂起的活动站点，不对正常显示的站点重设 bounds / 可见性。
-    fn wake_active_if_suspended(&mut self) {
+    /// 收集唤醒被挂起活动站点所需的 COM 句柄；调用方释放 `RefCell` 后再执行 COM IPC。
+    fn plan_wake_active(&mut self) -> Option<WakeActivePlan> {
         let active = self.active;
-        let Some(session) = self.sessions.get_mut(active) else {
-            return;
-        };
+        let session = self.sessions.get_mut(active)?;
         session.last_active_at = Instant::now();
         if !(session.suspended || session.suspending) {
-            return;
-        }
-        if let Some(controller) = &session.controller {
-            unsafe {
-                let _ = controller.SetIsVisible(WinBool(1));
-            }
-        }
-        if let Some(webview) = &session.webview {
-            let resumed = match webview.cast::<ICoreWebView2_3>() {
-                Ok(core3) => unsafe { core3.Resume() },
-                Err(err) => Err(err),
-            };
-            if let Err(err) = resumed {
-                crate::trace(&format!(
-                    "WebView2: Resume 失败 {}: {err:?}，尝试 Reload",
-                    url_domain(&session.url)
-                ));
-                unsafe {
-                    let _ = webview.Reload();
-                }
-            }
-            set_memory_target_level(webview, false);
+            return None;
         }
         session.suspended = false;
         session.suspending = false;
-        crate::trace(&format!(
-            "WebView2: 已唤醒站点 {}",
-            url_domain(&session.url)
-        ));
-    }
-
-    /// 定时扫描闲置后台标签：超过 BG_SUSPEND_IDLE_SECS 且未在播放音频时调用 TrySuspend 挂起。
-    fn sweep_idle_sessions(&mut self, weak: &Weak<RefCell<HostCore>>) {
-        let pending_idx = self.pending_screenshot.as_ref().map(|p| p.site_idx);
-        let pending_text_idx = self.pending_text_prompt.as_ref().map(|p| p.site_idx);
-        let active = self.active;
-        let visible = self.visible;
-        for i in 0..self.sessions.len() {
-            if i == active && visible {
-                continue;
-            }
-            if pending_idx == Some(i) || pending_text_idx == Some(i) {
-                continue;
-            }
-            let (webview, url) = {
-                let session = &mut self.sessions[i];
-                if !session.nav_completed || session.suspended || session.suspending {
-                    continue;
-                }
-                if session.last_active_at.elapsed().as_secs() < BG_SUSPEND_IDLE_SECS {
-                    continue;
-                }
-                let (Some(controller), Some(webview)) =
-                    (session.controller.as_ref(), session.webview.as_ref())
-                else {
-                    continue;
-                };
-                if is_session_playing_audio(webview) {
-                    continue;
-                }
-                if i == active && visible {
-                    continue;
-                }
-                unsafe {
-                    let _ = controller.SetIsVisible(WinBool(0));
-                }
-                session.suspending = true;
-                (webview.clone(), session.url.clone())
-            };
-            let Ok(core3) = webview.cast::<ICoreWebView2_3>() else {
-                self.sessions[i].suspending = false;
-                continue;
-            };
-            let weak_cb = weak.clone();
-            let url_cb = url.clone();
-            let handler = TrySuspendCompletedHandler::create(Box::new(
-                move |hr: windows::core::Result<()>,
-                      is_successful: bool|
-                      -> windows::core::Result<()> {
-                    let Some(rc) = weak_cb.upgrade() else {
-                        return Ok(());
-                    };
-                    let Ok(mut core) = rc.try_borrow_mut() else {
-                        return Ok(());
-                    };
-                    let Some(pos) = core.sessions.iter().position(|s| s.url == url_cb) else {
-                        return Ok(());
-                    };
-                    if hr.is_ok() && is_successful {
-                        if pos == core.active && core.visible {
-                            core.sessions[pos].suspending = false;
-                            core.sessions[pos].suspended = false;
-                            if let Some(webview) = core.sessions[pos].webview.clone() {
-                                if let Ok(core3) = webview.cast::<ICoreWebView2_3>() {
-                                    unsafe {
-                                        let _ = core3.Resume();
-                                    }
-                                }
-                            }
-                        } else {
-                            core.sessions[pos].suspended = true;
-                            core.sessions[pos].suspending = false;
-                            crate::trace(&format!(
-                                "WebView2: 已挂起闲置后台标签 {}",
-                                url_domain(&url_cb)
-                            ));
-                        }
-                    } else {
-                        core.sessions[pos].suspending = false;
-                    }
-                    Ok(())
-                },
-            ));
-            if let Err(err) = unsafe { core3.TrySuspend(&handler) } {
-                self.sessions[i].suspending = false;
-                crate::trace(&format!(
-                    "WebView2: TrySuspend 调用失败 {}: {err:?}",
-                    url_domain(&url)
-                ));
-            }
-        }
+        Some(WakeActivePlan {
+            controller: session.controller.clone(),
+            webview: session.webview.clone(),
+            domain: url_domain(&session.url).to_string(),
+        })
     }
 
     /// 收集需要更新 bounds 的控制器（始终跳过已挂起/挂起中的后台标签，避免对挂起渲染进程
@@ -1349,38 +1219,21 @@ impl HostCore {
         out
     }
 
-    fn apply_theme_to_pages(&self, theme: Theme) {
-        let scheme = if theme == Theme::Dark {
-            COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK
-        } else {
-            COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT
-        };
-        let (a, r, g, b) = match theme {
-            Theme::Light => (255u8, 255u8, 255u8, 255u8),
-            Theme::Dark => (255u8, 0x18u8, 0x1Au8, 0x1Fu8),
-        };
-        let bg = COREWEBVIEW2_COLOR {
-            A: a,
-            R: r,
-            G: g,
-            B: b,
-        };
-        for session in &self.sessions {
-            if let Some(ctrl) = &session.controller {
-                if let Ok(ctrl2) = ctrl.cast::<ICoreWebView2Controller2>() {
-                    unsafe {
-                        let _ = ctrl2.SetDefaultBackgroundColor(bg);
-                    }
-                }
-            }
-            if let Some(webview) = &session.webview {
-                set_webview_theme(webview, scheme);
-            }
-        }
+    fn collect_theme_targets(
+        &self,
+    ) -> Vec<(Option<ICoreWebView2Controller>, Option<ICoreWebView2>)> {
+        self.sessions
+            .iter()
+            .map(|s| (s.controller.clone(), s.webview.clone()))
+            .collect()
     }
 
-    /// 按 URL 差量同步站点；返回本次需要新建 controller 的 URL 列表（已标记 pending）。
-    fn plan_creations(&mut self, sites: &[SiteEntry], max_preload: usize) -> Vec<String> {
+    /// 按 URL 差量同步站点；返回 `(待新建 URL 列表, 待关闭的旧会话)`（由调用方释放借用后再关闭 COM）。
+    fn plan_creations(
+        &mut self,
+        sites: &[SiteEntry],
+        max_preload: usize,
+    ) -> (Vec<String>, Vec<SiteSession>) {
         self.max_preload = max_preload;
         let mut old = std::mem::take(&mut self.sessions);
         self.sessions = sites
@@ -1406,14 +1259,10 @@ impl HostCore {
                 }
             })
             .collect();
-        // 被移除站点的会话由调用方负责关闭（这里借道返回值之外的 old）。
-        for removed in old {
-            close_session(removed);
-        }
         if self.active >= self.sessions.len() {
             self.active = 0;
         }
-        self.collect_pending()
+        (self.collect_pending(), old)
     }
 
     /// 选取应启动的会话：活动站点总是可以懒加载；其余站点受 max_preload 上限约束（0=不限）。
@@ -1481,6 +1330,257 @@ fn pending_plan(
         alive += 1;
     }
     out
+}
+
+struct ApplyActivePlan {
+    bounds: RECT,
+    active_ctrl: Option<ICoreWebView2Controller>,
+    active_webview: Option<ICoreWebView2>,
+    resume_active: bool,
+    active_domain: String,
+    inactive: Vec<(ICoreWebView2Controller, Option<ICoreWebView2>)>,
+}
+
+fn execute_apply_active(plan: ApplyActivePlan) {
+    if let Some(ctrl) = &plan.active_ctrl {
+        unsafe {
+            let _ = ctrl.SetBounds(WinRect {
+                left: plan.bounds.left,
+                top: plan.bounds.top,
+                right: plan.bounds.right,
+                bottom: plan.bounds.bottom,
+            });
+            let _ = ctrl.SetIsVisible(WinBool(1));
+        }
+    }
+    if plan.resume_active {
+        if let Some(webview) = &plan.active_webview {
+            if let Ok(core3) = webview.cast::<ICoreWebView2_3>() {
+                unsafe {
+                    let _ = core3.Resume();
+                }
+            }
+        }
+        crate::trace(&format!("WebView2: 已唤醒站点 {}", plan.active_domain));
+    }
+    if let Some(webview) = &plan.active_webview {
+        set_memory_target_level(webview, false);
+    }
+    for (ctrl, webview) in &plan.inactive {
+        unsafe {
+            let _ = ctrl.SetIsVisible(WinBool(0));
+        }
+        if let Some(wv) = webview {
+            set_memory_target_level(wv, true);
+        }
+    }
+}
+
+struct WakeActivePlan {
+    controller: Option<ICoreWebView2Controller>,
+    webview: Option<ICoreWebView2>,
+    domain: String,
+}
+
+fn execute_wake_active(plan: WakeActivePlan) {
+    if let Some(controller) = &plan.controller {
+        unsafe {
+            let _ = controller.SetIsVisible(WinBool(1));
+        }
+    }
+    if let Some(webview) = &plan.webview {
+        let resumed = match webview.cast::<ICoreWebView2_3>() {
+            Ok(core3) => unsafe { core3.Resume() },
+            Err(err) => Err(err),
+        };
+        if let Err(err) = resumed {
+            crate::trace(&format!(
+                "WebView2: Resume 失败 {}: {err:?}，尝试 Reload",
+                plan.domain
+            ));
+            unsafe {
+                let _ = webview.Reload();
+            }
+        }
+        set_memory_target_level(webview, false);
+    }
+    crate::trace(&format!("WebView2: 已唤醒站点 {}", plan.domain));
+}
+
+fn sweep_idle_sessions_detached(rc: &Rc<RefCell<HostCore>>) {
+    let candidates: Vec<(ICoreWebView2Controller, ICoreWebView2, String)> = {
+        let Ok(mut core) = rc.try_borrow_mut() else {
+            return;
+        };
+        if core.last_memory_sweep.elapsed().as_secs() < MEMORY_SWEEP_INTERVAL_SECS {
+            return;
+        }
+        core.last_memory_sweep = Instant::now();
+        let pending_idx = core.pending_screenshot.as_ref().map(|p| p.site_idx);
+        let pending_text_idx = core.pending_text_prompt.as_ref().map(|p| p.site_idx);
+        let active = core.active;
+        let visible = core.visible;
+        let mut out = Vec::new();
+        for (i, session) in core.sessions.iter().enumerate() {
+            if (i == active && visible)
+                || pending_idx == Some(i)
+                || pending_text_idx == Some(i)
+                || !session.nav_completed
+                || session.suspended
+                || session.suspending
+                || session.last_active_at.elapsed().as_secs() < BG_SUSPEND_IDLE_SECS
+            {
+                continue;
+            }
+            if let (Some(ctrl), Some(wv)) = (session.controller.clone(), session.webview.clone()) {
+                out.push((ctrl, wv, session.url.clone()));
+            }
+        }
+        out
+    };
+
+    let weak = Rc::downgrade(rc);
+    for (controller, webview, url) in candidates {
+        if is_session_playing_audio(&webview) {
+            continue;
+        }
+        let marked = {
+            let Ok(mut core) = rc.try_borrow_mut() else {
+                break;
+            };
+            let Some(pos) = core.sessions.iter().position(|s| s.url == url) else {
+                continue;
+            };
+            if (pos == core.active && core.visible)
+                || core.sessions[pos].suspended
+                || core.sessions[pos].suspending
+            {
+                false
+            } else {
+                core.sessions[pos].suspending = true;
+                true
+            }
+        };
+        if !marked {
+            continue;
+        }
+        unsafe {
+            let _ = controller.SetIsVisible(WinBool(0));
+        }
+        let Ok(core3) = webview.cast::<ICoreWebView2_3>() else {
+            if let Ok(mut core) = rc.try_borrow_mut() {
+                if let Some(s) = core.sessions.iter_mut().find(|s| s.url == url) {
+                    s.suspending = false;
+                }
+            }
+            continue;
+        };
+        let weak_cb = weak.clone();
+        let url_cb = url.clone();
+        let handler = TrySuspendCompletedHandler::create(Box::new(
+            move |hr: windows::core::Result<()>,
+                  is_successful: bool|
+                  -> windows::core::Result<()> {
+                let Some(rc) = weak_cb.upgrade() else {
+                    return Ok(());
+                };
+                let (restore_ctrl, restore_wv, do_resume) = {
+                    let Ok(mut core) = rc.try_borrow_mut() else {
+                        return Ok(());
+                    };
+                    let Some(pos) = core.sessions.iter().position(|s| s.url == url_cb) else {
+                        return Ok(());
+                    };
+                    let is_active_now = pos == core.active && core.visible;
+                    if hr.is_ok() && is_successful {
+                        if is_active_now {
+                            core.sessions[pos].suspending = false;
+                            core.sessions[pos].suspended = false;
+                            (
+                                core.sessions[pos].controller.clone(),
+                                core.sessions[pos].webview.clone(),
+                                true,
+                            )
+                        } else {
+                            core.sessions[pos].suspended = true;
+                            core.sessions[pos].suspending = false;
+                            crate::trace(&format!(
+                                "WebView2: 已挂起闲置后台标签 {}",
+                                url_domain(&url_cb)
+                            ));
+                            (None, None, false)
+                        }
+                    } else {
+                        core.sessions[pos].suspending = false;
+                        if is_active_now {
+                            (core.sessions[pos].controller.clone(), None, false)
+                        } else {
+                            (None, None, false)
+                        }
+                    }
+                };
+                if let Some(ctrl) = restore_ctrl {
+                    unsafe {
+                        let _ = ctrl.SetIsVisible(WinBool(1));
+                    }
+                }
+                if do_resume {
+                    if let Some(wv) = restore_wv {
+                        if let Ok(core3) = wv.cast::<ICoreWebView2_3>() {
+                            unsafe {
+                                let _ = core3.Resume();
+                            }
+                        }
+                    }
+                }
+                Ok(())
+            },
+        ));
+        if let Err(err) = unsafe { core3.TrySuspend(&handler) } {
+            if let Ok(mut core) = rc.try_borrow_mut() {
+                if let Some(s) = core.sessions.iter_mut().find(|s| s.url == url) {
+                    s.suspending = false;
+                }
+            }
+            crate::trace(&format!(
+                "WebView2: TrySuspend 调用失败 {}: {err:?}",
+                url_domain(&url)
+            ));
+        }
+    }
+}
+
+fn apply_theme_to_targets(
+    targets: &[(Option<ICoreWebView2Controller>, Option<ICoreWebView2>)],
+    theme: Theme,
+) {
+    let scheme = if theme == Theme::Dark {
+        COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK
+    } else {
+        COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT
+    };
+    let (a, r, g, b) = match theme {
+        Theme::Light => (255u8, 255u8, 255u8, 255u8),
+        Theme::Dark => (255u8, 0x18u8, 0x1Au8, 0x1Fu8),
+    };
+    let bg = COREWEBVIEW2_COLOR {
+        A: a,
+        R: r,
+        G: g,
+        B: b,
+    };
+    for (ctrl, webview) in targets {
+        if let Some(ctrl) = ctrl {
+            if let Ok(ctrl2) = ctrl.cast::<ICoreWebView2Controller2>() {
+                unsafe {
+                    let _ = ctrl2.SetDefaultBackgroundColor(bg);
+                }
+            }
+        }
+        if let Some(webview) = webview {
+            set_webview_theme(webview, scheme);
+        }
+    }
 }
 
 fn apply_bounds_to_controllers(controllers: &[ICoreWebView2Controller], bounds: RECT) {
@@ -1861,10 +1961,10 @@ impl PanelHost {
                             let mut raw = PWSTR::null();
                             let ok = env.BrowserVersionString(&mut raw).is_ok();
                             let version = if ok { take_pwstr(raw) } else { String::new() };
-                            let mut core = rc.borrow_mut();
-                            core.ua = desktop_edge_ua(&version);
-                            core.env = Some(env);
-                            drop(core);
+                            if let Ok(mut core) = rc.try_borrow_mut() {
+                                core.ua = desktop_edge_ua(&version);
+                                core.env = Some(env);
+                            }
                             start_pending_controllers(&rc);
                             None
                         }
@@ -1877,9 +1977,12 @@ impl PanelHost {
                     };
                     if let Some(reason) = failure {
                         crate::trace(&format!("WebView2: {reason}"));
-                        let ctrl = rc.borrow().controller_hwnd;
-                        rc.borrow_mut().env_failed = Some(reason);
-                        PostMessageW(ctrl, WM_APP_HOST_ENV_FAILED, 0, 0);
+                        if let Ok(mut core) = rc.try_borrow_mut() {
+                            let ctrl = core.controller_hwnd;
+                            core.env_failed = Some(reason);
+                            drop(core);
+                            PostMessageW(ctrl, WM_APP_HOST_ENV_FAILED, 0, 0);
+                        }
                     }
                     Ok(())
                 },
@@ -1903,13 +2006,7 @@ impl PanelHost {
     }
 
     pub fn poll_scripts(&self) {
-        let weak = Rc::downgrade(&self.core);
-        if let Ok(mut core) = self.core.try_borrow_mut() {
-            if core.last_memory_sweep.elapsed().as_secs() >= MEMORY_SWEEP_INTERVAL_SECS {
-                core.last_memory_sweep = Instant::now();
-                core.sweep_idle_sessions(&weak);
-            }
-        }
+        sweep_idle_sessions_detached(&self.core);
         let Ok(mut core) = self.core.try_borrow_mut() else {
             return;
         };
@@ -1980,20 +2077,24 @@ impl PanelHost {
 
     /// 按 URL 差量同步站点，不销毁未改动的会话；新站点按预加载上限启动。
     pub fn sync_sites(&mut self, sites: &[SiteEntry], max_preload: usize) {
-        let urls = self.core.borrow_mut().plan_creations(sites, max_preload);
+        let (urls, removed) = self.core.borrow_mut().plan_creations(sites, max_preload);
+        for session in removed {
+            close_session(session);
+        }
         for url in urls {
             start_controller(&self.core, url);
         }
     }
 
     pub fn set_active(&mut self, idx: usize) {
-        {
+        let plan = {
             let mut core = self.core.borrow_mut();
             if idx < core.sessions.len() {
                 core.active = idx;
             }
-            core.apply_active();
-        }
+            core.plan_apply_active()
+        };
+        execute_apply_active(plan);
         // 先 drop 掉可变借用，再触发懒加载：目标站点不在初始预加载窗口内时也能立刻出内容。
         start_pending_controllers(&self.core);
     }
@@ -2187,8 +2288,10 @@ impl PanelHost {
             ShowWindow(self.hwnd, if visible { SW_SHOWNOACTIVATE } else { SW_HIDE });
         }
         if visible {
-            let mut core = self.core.borrow_mut();
-            core.wake_active_if_suspended();
+            let plan = self.core.borrow_mut().plan_wake_active();
+            if let Some(plan) = plan {
+                execute_wake_active(plan);
+            }
         }
     }
 
@@ -2533,11 +2636,12 @@ impl PanelHost {
     }
 
     pub fn set_theme(&mut self, theme: Theme) {
-        {
+        let targets = {
             let mut core = self.core.borrow_mut();
             core.theme = theme;
-            core.apply_theme_to_pages(theme);
-        }
+            core.collect_theme_targets()
+        };
+        apply_theme_to_targets(&targets, theme);
         apply_dwm_attrs(self.hwnd, theme);
         unsafe {
             InvalidateRect(self.hwnd, std::ptr::null(), 1);
@@ -2816,16 +2920,19 @@ fn apply_dwm_attrs(hwnd: HWND, theme: Theme) {
 }
 
 fn start_pending_controllers(rc: &Rc<RefCell<HostCore>>) {
-    let urls = rc.borrow_mut().collect_pending();
+    let urls = match rc.try_borrow_mut() {
+        Ok(mut core) => core.collect_pending(),
+        Err(_) => return,
+    };
     for url in urls {
         start_controller(rc, url);
     }
 }
 
 fn start_controller(rc: &Rc<RefCell<HostCore>>, url: String) {
-    let (env, panel_hwnd) = {
-        let core = rc.borrow();
-        (core.env.clone(), core.panel_hwnd)
+    let (env, panel_hwnd) = match rc.try_borrow() {
+        Ok(core) => (core.env.clone(), core.panel_hwnd),
+        Err(_) => return,
     };
     let Some(env) = env else {
         return;
@@ -2840,13 +2947,10 @@ fn start_controller(rc: &Rc<RefCell<HostCore>>, url: String) {
                 (true, Some(c)) => c,
                 _ => {
                     crate::trace(&format!("WebView2: 创建 controller 失败: {url_cb}"));
-                    if let Some(s) = rc_cb
-                        .borrow_mut()
-                        .sessions
-                        .iter_mut()
-                        .find(|s| s.url == url_cb)
-                    {
-                        s.pending = false;
+                    if let Ok(mut core) = rc_cb.try_borrow_mut() {
+                        if let Some(s) = core.sessions.iter_mut().find(|s| s.url == url_cb) {
+                            s.pending = false;
+                        }
                     }
                     return Ok(());
                 }
@@ -2856,13 +2960,10 @@ fn start_controller(rc: &Rc<RefCell<HostCore>>, url: String) {
                 Err(err) => {
                     crate::trace(&format!("WebView2: CoreWebView2 失败: {err:?}"));
                     let _ = unsafe { controller.Close() };
-                    if let Some(s) = rc_cb
-                        .borrow_mut()
-                        .sessions
-                        .iter_mut()
-                        .find(|s| s.url == url_cb)
-                    {
-                        s.pending = false;
+                    if let Ok(mut core) = rc_cb.try_borrow_mut() {
+                        if let Some(s) = core.sessions.iter_mut().find(|s| s.url == url_cb) {
+                            s.pending = false;
+                        }
                     }
                     return Ok(());
                 }
@@ -2872,8 +2973,7 @@ fn start_controller(rc: &Rc<RefCell<HostCore>>, url: String) {
             let mut matched = false;
             let mut restore_zoom = 100u16;
             let mut restore_muted = false;
-            {
-                let mut core = rc_cb.borrow_mut();
+            let active_plan = if let Ok(mut core) = rc_cb.try_borrow_mut() {
                 if let Some(session) = core.sessions.iter_mut().find(|s| s.url == url_cb) {
                     session.pending = false;
                     session.controller = Some(controller.clone());
@@ -2883,8 +2983,15 @@ fn start_controller(rc: &Rc<RefCell<HostCore>>, url: String) {
                     matched = true;
                 }
                 if matched {
-                    core.apply_active();
+                    Some(core.plan_apply_active())
+                } else {
+                    None
                 }
+            } else {
+                None
+            };
+            if let Some(plan) = active_plan {
+                execute_apply_active(plan);
             }
             if !matched {
                 // 会话在等待期间已被差量移除：直接关闭。
@@ -2917,8 +3024,7 @@ fn start_controller(rc: &Rc<RefCell<HostCore>>, url: String) {
                     }
                     let pct = (factor * 100.0).round().clamp(50.0, 200.0) as u16;
                     let mut post_ctrl: Option<HWND> = None;
-                    {
-                        let mut core = rc_zoom.borrow_mut();
+                    if let Ok(mut core) = rc_zoom.try_borrow_mut() {
                         let changed = core
                             .sessions
                             .iter_mut()
@@ -2993,7 +3099,9 @@ const ZOOM_WHEEL_SCRIPT: &str = r#"(() => {
 fn apply_session_zoom(rc: &Rc<RefCell<HostCore>>, url: &str, pct: u16) {
     let pct = ((pct as f64 / 5.0).round() as i32 * 5).clamp(50, 200) as u16;
     let (controller, post_ctrl) = {
-        let mut core = rc.borrow_mut();
+        let Ok(mut core) = rc.try_borrow_mut() else {
+            return;
+        };
         let Some(session) = core.sessions.iter_mut().find(|s| s.url == url) else {
             return;
         };
@@ -3021,13 +3129,16 @@ fn apply_session_zoom(rc: &Rc<RefCell<HostCore>>, url: &str, pct: u16) {
 }
 
 fn step_session_zoom(rc: &Rc<RefCell<HostCore>>, url: &str, delta: i32) {
-    let cur = rc
-        .borrow()
+    let Ok(core) = rc.try_borrow() else {
+        return;
+    };
+    let cur = core
         .sessions
         .iter()
         .find(|s| s.url == url)
         .map(|s| s.zoom_pct)
         .unwrap_or(100);
+    drop(core);
     let next = ((cur as i32 + delta).clamp(50, 200) as f64 / 5.0).round() as i32 * 5;
     apply_session_zoom(rc, url, next.clamp(50, 200) as u16);
 }
@@ -3910,7 +4021,10 @@ fn handle_new_window(rc: &Rc<RefCell<HostCore>>, args: ICoreWebView2NewWindowReq
             f.HasSize(&mut has_size).is_ok() && has_size.as_bool()
         })
     };
-    let mode = rc.borrow().external_link_mode;
+    let mode = match rc.try_borrow() {
+        Ok(core) => core.external_link_mode,
+        Err(_) => ExternalLinkMode::Popup,
+    };
     let open_in_browser =
         is_http && (ctrl_held || (mode == ExternalLinkMode::Browser && !is_sized_popup));
     if open_in_browser {
@@ -3931,16 +4045,23 @@ fn handle_new_window(rc: &Rc<RefCell<HostCore>>, args: ICoreWebView2NewWindowReq
         let _ = unsafe { deferral.Complete() };
         return;
     }
-    let (env, panel_hwnd, theme, allow) = {
-        let core = rc.borrow();
-        (
+    let (env, panel_hwnd, theme, allow) = match rc.try_borrow() {
+        Ok(core) => (
             core.env.clone(),
             core.panel_hwnd,
             core.theme,
             core.popups.len() < MAX_POPUPS,
-        )
+        ),
+        Err(_) => (None, std::ptr::null_mut(), Theme::Light, false),
     };
-    let Some(env) = env.filter(|_| allow) else {
+    if !allow {
+        unsafe {
+            let _ = args.SetHandled(WinBool(1));
+            let _ = deferral.Complete();
+        }
+        return;
+    }
+    let Some(env) = env else {
         let _ = unsafe { deferral.Complete() };
         return;
     };
@@ -3964,7 +4085,9 @@ fn handle_new_window(rc: &Rc<RefCell<HostCore>>, args: ICoreWebView2NewWindowReq
               -> windows::core::Result<()> {
             let mut delivered = false;
             if let (true, Some(controller)) = (hr.is_ok(), controller) {
-                if let Ok(webview) = unsafe { controller.CoreWebView2() } {
+                if unsafe { IsWindow(popup_hwnd) } == 0 {
+                    let _ = unsafe { controller.Close() };
+                } else if let Ok(webview) = unsafe { controller.CoreWebView2() } {
                     let bounds = client_rect(popup_hwnd);
                     unsafe {
                         let _ = controller.SetBounds(WinRect {
@@ -3976,10 +4099,10 @@ fn handle_new_window(rc: &Rc<RefCell<HostCore>>, args: ICoreWebView2NewWindowReq
                         let _ = controller.SetIsVisible(WinBool(1));
                     }
                     // 弹窗也套用主题/UA/背景色（与主站点同一份逻辑）。
-                    let (theme, ua) = {
-                        let core = rc_cb.borrow();
-                        (core.theme, core.ua.clone())
-                    };
+                    let (theme, ua) = rc_cb
+                        .try_borrow()
+                        .map(|c| (c.theme, c.ua.clone()))
+                        .unwrap_or((Theme::Light, String::new()));
                     apply_page_appearance(&controller, &webview, theme, &ua);
                     // 页面自己发起关闭（window.close）时销毁弹窗；计数与 controller 清理
                     // 统一在 popup_wnd_proc 的 WM_DESTROY 里做一次，这里不重复递减。
@@ -4001,14 +4124,17 @@ fn handle_new_window(rc: &Rc<RefCell<HostCore>>, args: ICoreWebView2NewWindowReq
                     {
                         crate::trace("WebView2: 弹窗 add_WindowCloseRequested 注册失败");
                     }
-                    // 先把 controller/webview 记进弹窗条目，确保任何失败路径下 WM_DESTROY 都能 Close() 掉它。
-                    with_popup_entry(&rc_cb, popup_hwnd, |core| {
+                    let mut stored = false;
+                    if let Ok(mut core) = rc_cb.try_borrow_mut() {
                         for p in core.popups.iter_mut().filter(|p| p.hwnd == popup_hwnd) {
                             p.controller = Some(controller.clone());
                             p.webview = Some(webview.clone());
+                            stored = true;
                         }
-                    });
-                    if unsafe { args.SetNewWindow(&webview) }.is_ok() {
+                    }
+                    if !stored {
+                        let _ = unsafe { controller.Close() };
+                    } else if unsafe { args.SetNewWindow(&webview) }.is_ok() {
                         if let Err(err) =
                             unsafe { args.SetHandled(windows::Win32::Foundation::BOOL(1)) }
                         {
@@ -4016,6 +4142,8 @@ fn handle_new_window(rc: &Rc<RefCell<HostCore>>, args: ICoreWebView2NewWindowReq
                         }
                         delivered = true;
                     }
+                } else {
+                    let _ = unsafe { controller.Close() };
                 }
             }
             if !delivered {
@@ -4195,23 +4323,22 @@ unsafe extern "system" fn popup_wnd_proc(
         WM_XBUTTONUP => {
             let rc_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<HostCore>;
             if !rc_ptr.is_null() {
-                if let Ok(core) = (&*rc_ptr).try_borrow() {
+                let webview = (&*rc_ptr).try_borrow().ok().and_then(|core| {
+                    core.popups
+                        .iter()
+                        .find(|p| p.hwnd == hwnd)
+                        .and_then(|p| p.webview.clone())
+                });
+                if let Some(webview) = webview {
                     let button = ((wparam >> 16) & 0xFFFF) as u32;
-                    if let Some(webview) =
-                        core.sessions.get(core.active).and_then(|s| s.webview.clone())
+                    let mut can = WinBool(0);
+                    if button == 1 && webview.CanGoBack(&mut can).is_ok() && can.as_bool() {
+                        let _ = webview.GoBack();
+                    } else if button == 2
+                        && webview.CanGoForward(&mut can).is_ok()
+                        && can.as_bool()
                     {
-                        let mut can = WinBool(0);
-                        if button == 1
-                            && webview.CanGoBack(&mut can).is_ok()
-                            && can.as_bool()
-                        {
-                            let _ = webview.GoBack();
-                        } else if button == 2
-                            && webview.CanGoForward(&mut can).is_ok()
-                            && can.as_bool()
-                        {
-                            let _ = webview.GoForward();
-                        }
+                        let _ = webview.GoForward();
                     }
                 }
             }
@@ -4307,23 +4434,21 @@ unsafe extern "system" fn panel_wnd_proc(
         WM_XBUTTONUP => {
             let rc_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<HostCore>;
             if !rc_ptr.is_null() {
-                if let Ok(core) = (&*rc_ptr).try_borrow() {
+                let webview = (&*rc_ptr).try_borrow().ok().and_then(|core| {
+                    core.sessions
+                        .get(core.active)
+                        .and_then(|s| s.webview.clone())
+                });
+                if let Some(webview) = webview {
                     let button = ((wparam >> 16) & 0xFFFF) as u32;
-                    if let Some(webview) =
-                        core.sessions.get(core.active).and_then(|s| s.webview.clone())
+                    let mut can = WinBool(0);
+                    if button == 1 && webview.CanGoBack(&mut can).is_ok() && can.as_bool() {
+                        let _ = webview.GoBack();
+                    } else if button == 2
+                        && webview.CanGoForward(&mut can).is_ok()
+                        && can.as_bool()
                     {
-                        let mut can = WinBool(0);
-                        if button == 1
-                            && webview.CanGoBack(&mut can).is_ok()
-                            && can.as_bool()
-                        {
-                            let _ = webview.GoBack();
-                        } else if button == 2
-                            && webview.CanGoForward(&mut can).is_ok()
-                            && can.as_bool()
-                        {
-                            let _ = webview.GoForward();
-                        }
+                        let _ = webview.GoForward();
                     }
                 }
             }

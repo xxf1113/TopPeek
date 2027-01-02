@@ -1182,53 +1182,76 @@ unsafe fn dropdown_notify_change(hwnd: HWND, owner: HWND) {
     SendMessageW(owner, WM_COMMAND, wp, hwnd as LPARAM);
 }
 
-unsafe fn dropdown_open_popup(hwnd: HWND, data: &mut DropdownData) {
-    if data.open || data.items.is_empty() {
-        return;
-    }
-    let sites = if data.use_live_sites && !data.state_ptr.is_null() {
-        Some((*data.state_ptr).sites_draft.clone())
-    } else {
-        data.static_sites.clone()
+unsafe fn dropdown_open_popup(hwnd: HWND, ptr: *mut DropdownData) {
+    let (sites, theme, owner, offset, animations) = {
+        let data = &mut *ptr;
+        if data.open || data.items.is_empty() {
+            return;
+        }
+        let sites = if data.use_live_sites && !data.state_ptr.is_null() {
+            Some((*data.state_ptr).sites_draft.clone())
+        } else {
+            data.static_sites.clone()
+        };
+        let theme = ComboPopupTheme {
+            is_dark: data.is_dark,
+            dpi: data.dpi,
+            font: data.font,
+            small_font: data.small_font,
+            card_brush: data.card_brush,
+            text_col: data.text_col,
+            muted_col: data.muted_col,
+            border_col: data.border_col,
+            accent_col: data.accent_col,
+            hover_col: data.hover_col,
+            sel_col: data.sel_col,
+        };
+        let owner = data.owner;
+        let offset = data.sites_offset;
+        let animations = data.animations_enabled;
+        data.open = true;
+        (sites, theme, owner, offset, animations)
     };
-    let theme = ComboPopupTheme {
-        is_dark: data.is_dark,
-        dpi: data.dpi,
-        font: data.font,
-        small_font: data.small_font,
-        card_brush: data.card_brush,
-        text_col: data.text_col,
-        muted_col: data.muted_col,
-        border_col: data.border_col,
-        accent_col: data.accent_col,
-        hover_col: data.hover_col,
-        sel_col: data.sel_col,
-    };
-    let owner = data.owner;
-    let offset = data.sites_offset;
-    let animations = data.animations_enabled;
-
-    data.open = true;
+    // 必须在弹出嵌套模态窗口前释放对 DropdownData 的可变借用，避免重入别名 UB 及销毁后的 UAF。
     InvalidateRect(hwnd, null_mut(), 0);
     UpdateWindow(hwnd);
 
     let (chosen, clicked_anchor) =
         show_combo_popup_standalone(owner, hwnd, sites, offset, theme, animations);
-    data.open = false;
-    data.closed_at = if clicked_anchor {
-        Some(std::time::Instant::now())
-    } else {
-        None
-    };
 
-    if let Some(new_idx) = chosen {
-        if new_idx < data.items.len() && data.selected != new_idx {
-            data.selected = new_idx;
-            dropdown_notify_change(hwnd, owner);
-        }
+    if windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(hwnd) == 0 {
+        return;
     }
-    InvalidateRect(hwnd, null_mut(), 0);
-    UpdateWindow(hwnd);
+    let live_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut DropdownData;
+    if live_ptr.is_null() {
+        return;
+    }
+    let notify = {
+        let data = &mut *live_ptr;
+        data.open = false;
+        data.closed_at = if clicked_anchor {
+            Some(std::time::Instant::now())
+        } else {
+            None
+        };
+        if let Some(new_idx) = chosen {
+            if new_idx < data.items.len() && data.selected != new_idx {
+                data.selected = new_idx;
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    };
+    if notify {
+        dropdown_notify_change(hwnd, owner);
+    }
+    if windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(hwnd) != 0 {
+        InvalidateRect(hwnd, null_mut(), 0);
+        UpdateWindow(hwnd);
+    }
 }
 
 unsafe fn paint_dropdown(hdc: HDC, hwnd: HWND, data: &DropdownData) {
@@ -1466,25 +1489,31 @@ unsafe extern "system" fn dropdown_wnd_proc(
             0
         }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
-            if let Some(at) = data.closed_at.take() {
-                if at.elapsed().as_millis() < 220 {
-                    SetFocus(hwnd);
-                    InvalidateRect(hwnd, null_mut(), 0);
-                    return 0;
+            let skip = {
+                if let Some(at) = data.closed_at.take() {
+                    at.elapsed().as_millis() < 220
+                } else {
+                    false
                 }
-            }
+            };
+            let _ = data;
             SetFocus(hwnd);
-            dropdown_open_popup(hwnd, data);
+            if skip {
+                InvalidateRect(hwnd, null_mut(), 0);
+                return 0;
+            }
+            dropdown_open_popup(hwnd, ptr);
             0
         }
         WM_KEYDOWN => {
             let vk = wparam as u16;
             let alt_down = (GetKeyState(VK_MENU as i32) as u16 & 0x8000) != 0;
             if vk == VK_SPACE || vk == VK_F4 || (alt_down && (vk == VK_DOWN || vk == VK_UP)) {
-                dropdown_open_popup(hwnd, data);
+                let _ = data;
+                dropdown_open_popup(hwnd, ptr);
                 return 0;
             }
-            if !data.items.is_empty() {
+            let notify_owner = if !data.items.is_empty() {
                 let prev = data.selected;
                 if vk == VK_DOWN && data.selected + 1 < data.items.len() {
                     data.selected += 1;
@@ -1496,9 +1525,17 @@ unsafe extern "system" fn dropdown_wnd_proc(
                     data.selected = data.items.len() - 1;
                 }
                 if data.selected != prev {
-                    InvalidateRect(hwnd, null_mut(), 0);
-                    dropdown_notify_change(hwnd, data.owner);
+                    Some(data.owner)
+                } else {
+                    None
                 }
+            } else {
+                None
+            };
+            let _ = data;
+            if let Some(owner) = notify_owner {
+                InvalidateRect(hwnd, null_mut(), 0);
+                dropdown_notify_change(hwnd, owner);
             }
             0
         }
@@ -3137,7 +3174,7 @@ unsafe fn show_combo_popup_standalone(
     };
 
     ensure_combo_popup_class();
-    let mut popup_state = Box::new(ComboPopupState {
+    let popup_state = Box::new(ComboPopupState {
         items,
         sites,
         sites_offset,
@@ -3173,7 +3210,7 @@ unsafe fn show_combo_popup_standalone(
         chosen: None,
         done: false,
     });
-    let popup_ptr: *mut ComboPopupState = &mut *popup_state;
+    let popup_ptr: *mut ComboPopupState = Box::into_raw(popup_state);
     let hinst = GetModuleHandleW(null_mut());
     let popup = CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
@@ -3190,6 +3227,7 @@ unsafe fn show_combo_popup_standalone(
         popup_ptr as *const _,
     );
     if popup.is_null() {
+        drop(Box::from_raw(popup_ptr));
         return (None, false);
     }
 
@@ -3225,7 +3263,10 @@ unsafe fn show_combo_popup_standalone(
     }
 
     let mut msg: MSG = std::mem::zeroed();
-    while !popup_state.done {
+    loop {
+        if (*popup_ptr).done {
+            break;
+        }
         let ret = GetMessageW(&mut msg, null_mut(), 0, 0);
         if ret <= 0 {
             if ret == 0 {
@@ -3237,8 +3278,9 @@ unsafe fn show_combo_popup_standalone(
         DispatchMessageW(&msg);
     }
 
-    let chosen = popup_state.chosen;
     DestroyWindow(popup);
+    let popup_state = Box::from_raw(popup_ptr);
+    let chosen = popup_state.chosen;
 
     let clicked_anchor = if chosen.is_none() {
         let mut cur_pt = POINT { x: 0, y: 0 };
@@ -8512,7 +8554,7 @@ unsafe fn show_modern_dialog(owner: HWND, spec: ModernDialogSpec<'_>) -> bool {
     let x = (cx - dlg_w / 2).clamp(work.left + 8, (work.right - dlg_w - 8).max(work.left + 8));
     let y = (cy - dlg_h / 2).clamp(work.top + 8, (work.bottom - dlg_h - 8).max(work.top + 8));
 
-    let mut state = Box::new(ModernDialogState {
+    let state = Box::new(ModernDialogState {
         tone: spec.tone,
         title: spec.title.to_string(),
         body: spec.body.to_string(),
@@ -8549,7 +8591,7 @@ unsafe fn show_modern_dialog(owner: HWND, spec: ModernDialogSpec<'_>) -> bool {
         confirmed: false,
         done: false,
     });
-    let state_ptr: *mut ModernDialogState = &mut *state;
+    let state_ptr: *mut ModernDialogState = Box::into_raw(state);
     let hinst = GetModuleHandleW(null_mut());
     let hwnd = CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
@@ -8566,6 +8608,7 @@ unsafe fn show_modern_dialog(owner: HWND, spec: ModernDialogSpec<'_>) -> bool {
         state_ptr as *const _,
     );
     if hwnd.is_null() {
+        drop(Box::from_raw(state_ptr));
         DeleteObject(card_brush);
         DeleteObject(footer_brush);
         DeleteObject(font);
@@ -8607,7 +8650,7 @@ unsafe fn show_modern_dialog(owner: HWND, spec: ModernDialogSpec<'_>) -> bool {
         force_foreground_window(hwnd);
         SetTimer(hwnd, TIMER_MODERN_DIALOG_FADE, 10, None);
     } else {
-        state.fade_start = None;
+        (*state_ptr).fade_start = None;
         SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
         ShowWindow(hwnd, SW_SHOW);
         UpdateWindow(hwnd);
@@ -8615,7 +8658,10 @@ unsafe fn show_modern_dialog(owner: HWND, spec: ModernDialogSpec<'_>) -> bool {
     }
 
     let mut msg: MSG = std::mem::zeroed();
-    while !state.done {
+    loop {
+        if (*state_ptr).done {
+            break;
+        }
         let ret = GetMessageW(&mut msg, null_mut(), 0, 0);
         if ret <= 0 {
             if ret == 0 {
@@ -8627,8 +8673,9 @@ unsafe fn show_modern_dialog(owner: HWND, spec: ModernDialogSpec<'_>) -> bool {
         DispatchMessageW(&msg);
     }
 
-    let confirmed = state.confirmed;
     DestroyWindow(hwnd);
+    let state = Box::from_raw(state_ptr);
+    let confirmed = state.confirmed;
     if !owner.is_null() {
         EnableWindow(owner, 1);
         force_foreground_window(owner);
@@ -8712,10 +8759,7 @@ unsafe fn apply_config_import(
     if cfg_path.exists() {
         let _ = std::fs::copy(&cfg_path, cfg_path.with_extension("ini.bak"));
     }
-    if let Some(parent) = cfg_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    if let Err(e) = std::fs::write(&cfg_path, text.as_bytes()) {
+    if let Err(e) = crate::config::atomic_write_string(&cfg_path, text) {
         show_modern_dialog(
             hwnd,
             ModernDialogSpec {
@@ -10689,7 +10733,10 @@ unsafe fn show_prompt_manager_dialog(
     }
 
     let mut msg: MSG = std::mem::zeroed();
-    while !(*state_ptr).done {
+    loop {
+        if (*state_ptr).done {
+            break;
+        }
         let ret = GetMessageW(&mut msg, null_mut(), 0, 0);
         if ret <= 0 {
             if ret == 0 {
@@ -10697,10 +10744,10 @@ unsafe fn show_prompt_manager_dialog(
             }
             break;
         }
-        let st_ref = &*state_ptr;
+        let text_edit_hwnd = (*state_ptr).text_edit;
         let multiline_enter = msg.message == WM_KEYDOWN
             && msg.wParam as u32 == VK_RETURN as u32
-            && msg.hwnd == st_ref.text_edit;
+            && msg.hwnd == text_edit_hwnd;
         if multiline_enter {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
@@ -11706,7 +11753,10 @@ unsafe fn show_site_hotkeys_dialog(
     }
 
     let mut msg: MSG = std::mem::zeroed();
-    while !(*state_ptr).done {
+    loop {
+        if (*state_ptr).done {
+            break;
+        }
         let ret = GetMessageW(&mut msg, null_mut(), 0, 0);
         if ret <= 0 {
             if ret == 0 {
@@ -11714,18 +11764,15 @@ unsafe fn show_site_hotkeys_dialog(
             }
             break;
         }
-        let st_ref = &*state_ptr;
+        let recording = (*state_ptr).recording;
+        let hk_box = (*state_ptr).hotkey_box;
         let key_msg = matches!(
             msg.message,
             WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP | WM_SYSCHAR | WM_CHAR
         );
-        if st_ref.recording
-            && key_msg
-            && !st_ref.hotkey_box.is_null()
-            && GetFocus() == st_ref.hotkey_box
-        {
-            SendMessageW(st_ref.hotkey_box, msg.message, msg.wParam, msg.lParam);
-        } else if !st_ref.recording
+        if recording && key_msg && !hk_box.is_null() && GetFocus() == hk_box {
+            SendMessageW(hk_box, msg.message, msg.wParam, msg.lParam);
+        } else if !recording
             && msg.message == WM_KEYDOWN
             && msg.wParam as u32 == VK_ESCAPE as u32
         {

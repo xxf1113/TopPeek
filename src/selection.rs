@@ -32,18 +32,20 @@ use windows_sys::Win32::Graphics::GdiPlus::{
     SmoothingModeHighQuality, UnitPixel,
 };
 use windows_sys::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
-    IsClipboardFormatAvailable, OpenClipboard, SetClipboardData,
+    CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
+    GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard, SetClipboardData,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
-use windows_sys::Win32::System::Threading::Sleep;
+use windows_sys::Win32::System::Memory::{
+    GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
+};
+use windows_sys::Win32::System::Threading::{GetCurrentProcessId, Sleep};
 use windows_sys::Win32::UI::Controls::{EM_SETMARGINS, WM_MOUSELEAVE};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyState, SendInput, SetFocus, TrackMouseEvent, INPUT, INPUT_0,
-    INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, TME_LEAVE, TRACKMOUSEEVENT, VK_C, VK_CONTROL,
-    VK_ESCAPE, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RETURN, VK_RMENU, VK_RSHIFT, VK_RWIN,
-    VK_SHIFT, VK_TAB,
+    GetAsyncKeyState, GetKeyState, MapVirtualKeyW, SendInput, SetFocus, TrackMouseEvent, INPUT,
+    INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, TME_LEAVE,
+    TRACKMOUSEEVENT, VK_C, VK_CONTROL, VK_ESCAPE, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN,
+    VK_MENU, VK_RCONTROL, VK_RETURN, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_TAB,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
@@ -307,6 +309,15 @@ unsafe fn capture_unfocused_document_via_uia(automation: &IUIAutomation) -> Opti
 
 fn capture_via_uia() -> Option<String> {
     unsafe {
+        // 避免前台为 TopPeek 自身窗口时在主 STA 线程内触发同进程 UIA 重入死锁。
+        let fg = GetForegroundWindow();
+        if !fg.is_null() {
+            let mut fg_pid = 0u32;
+            GetWindowThreadProcessId(fg, &mut fg_pid);
+            if fg_pid == GetCurrentProcessId() {
+                return None;
+            }
+        }
         let automation: IUIAutomation = CoCreateInstance(
             &CUIAutomation,
             None::<&windows::core::IUnknown>,
@@ -341,10 +352,31 @@ unsafe fn should_skip_clipboard_probe() -> bool {
     if fg.is_null() {
         return false;
     }
+    let mut fg_pid = 0u32;
+    let tid = GetWindowThreadProcessId(fg, &mut fg_pid);
+    if fg_pid == GetCurrentProcessId() {
+        return true;
+    }
+    let fg_cls = class_name_of(fg);
+    // 跳过终端、控制台、SSH 与远程桌面窗口，避免发送 Ctrl+C (SIGINT) 误杀前台任务。
+    if matches!(
+        fg_cls.as_str(),
+        "CASCADIA_HOSTING_WINDOW_CLASS"
+            | "ConsoleWindowClass"
+            | "mintty"
+            | "VirtualConsoleClass"
+            | "Alacritty"
+            | "org.wezfurlong.wezterm"
+            | "PuTTY"
+            | "TscShellContainerClass"
+            | "VMUIFrame"
+            | "Qt5QWindowIcon"
+    ) {
+        return true;
+    }
     if !is_shell_window(fg) {
         return false;
     }
-    let tid = GetWindowThreadProcessId(fg, null_mut());
     let mut info: GUITHREADINFO = std::mem::zeroed();
     info.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
     let focus = if tid != 0 && GetGUIThreadInfo(tid, &mut info) != 0 {
@@ -356,6 +388,75 @@ unsafe fn should_skip_clipboard_probe() -> bool {
     !focus_cls.contains("edit")
 }
 
+unsafe fn open_clipboard_with_retry() -> bool {
+    for attempt in 0..6 {
+        if OpenClipboard(null_mut()) != 0 {
+            return true;
+        }
+        if attempt + 1 < 6 {
+            Sleep(5);
+        }
+    }
+    false
+}
+
+fn is_hglobal_clipboard_format(fmt: u32) -> bool {
+    // 跳过 GDI 对象/渲染器句柄格式与保留区，防止 GlobalSize/GlobalLock 访问非 HGLOBAL 句柄。
+    !matches!(
+        fmt,
+        2 | 3 | 9 | 14 | 0x0080 | 0x0082 | 0x0083 | 0x008E | 0x0200..=0x03FF
+    )
+}
+
+unsafe fn snapshot_clipboard_after_open() -> Vec<(u32, Vec<u8>)> {
+    const MAX_BACKUP_TOTAL_BYTES: usize = 32 * 1024 * 1024;
+    let mut entries = Vec::new();
+    let mut total_bytes = 0usize;
+    let mut fmt = EnumClipboardFormats(0);
+    while fmt != 0 {
+        if is_hglobal_clipboard_format(fmt) {
+            let handle = GetClipboardData(fmt);
+            if !handle.is_null() {
+                let sz = GlobalSize(handle);
+                if sz > 0 && total_bytes.saturating_add(sz) <= MAX_BACKUP_TOTAL_BYTES {
+                    let ptr = GlobalLock(handle) as *const u8;
+                    if !ptr.is_null() {
+                        let bytes = std::slice::from_raw_parts(ptr, sz).to_vec();
+                        GlobalUnlock(handle);
+                        total_bytes += bytes.len();
+                        entries.push((fmt, bytes));
+                    }
+                }
+            }
+        }
+        fmt = EnumClipboardFormats(fmt);
+    }
+    entries
+}
+
+unsafe fn restore_clipboard_entries_after_open(entries: &[(u32, Vec<u8>)]) {
+    let _ = EmptyClipboard();
+    for (fmt, bytes) in entries {
+        if bytes.is_empty() {
+            continue;
+        }
+        let hmem = GlobalAlloc(GMEM_MOVEABLE, bytes.len());
+        if hmem.is_null() {
+            continue;
+        }
+        let ptr = GlobalLock(hmem) as *mut u8;
+        if ptr.is_null() {
+            GlobalFree(hmem);
+            continue;
+        }
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
+        GlobalUnlock(hmem);
+        if SetClipboardData(*fmt, hmem).is_null() {
+            GlobalFree(hmem);
+        }
+    }
+}
+
 unsafe fn clipboard_unicode_after_open() -> Option<Vec<u16>> {
     if IsClipboardFormatAvailable(CF_UNICODETEXT) == 0 {
         return None;
@@ -364,12 +465,16 @@ unsafe fn clipboard_unicode_after_open() -> Option<Vec<u16>> {
     if handle.is_null() {
         return None;
     }
+    let max_units = GlobalSize(handle) / std::mem::size_of::<u16>();
+    if max_units == 0 {
+        return None;
+    }
     let ptr = GlobalLock(handle) as *const u16;
     if ptr.is_null() {
         return None;
     }
     let mut len = 0usize;
-    while *ptr.add(len) != 0 {
+    while len < max_units && *ptr.add(len) != 0 {
         len += 1;
     }
     let data = std::slice::from_raw_parts(ptr, len).to_vec();
@@ -401,21 +506,10 @@ unsafe fn set_clipboard_unicode_after_open(data: &[u16]) -> bool {
     }
 }
 
-unsafe fn restore_clipboard(backup: Option<&[u16]>) {
-    if OpenClipboard(null_mut()) == 0 {
-        return;
-    }
-    let _ = EmptyClipboard();
-    if let Some(data) = backup {
-        let _ = set_clipboard_unicode_after_open(data);
-    }
-    CloseClipboard();
-}
-
 pub fn write_text_to_clipboard(text: &str) -> bool {
     let data: Vec<u16> = text.encode_utf16().collect();
     unsafe {
-        if OpenClipboard(null_mut()) == 0 {
+        if !open_clipboard_with_retry() {
             return false;
         }
         let ok = EmptyClipboard() != 0 && set_clipboard_unicode_after_open(&data);
@@ -424,14 +518,23 @@ pub fn write_text_to_clipboard(text: &str) -> bool {
     }
 }
 
+fn is_extended_vk(vk: u16) -> bool {
+    matches!(vk, VK_RMENU | VK_RCONTROL | VK_LWIN | VK_RWIN)
+}
+
 fn key_event(vk: u16, keyup: bool) -> INPUT {
+    let scan = unsafe { MapVirtualKeyW(vk as u32, 0) as u16 };
+    let mut flags = if keyup { KEYEVENTF_KEYUP } else { 0 };
+    if is_extended_vk(vk) {
+        flags |= KEYEVENTF_EXTENDEDKEY;
+    }
     INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
                 wVk: vk,
-                wScan: 0,
-                dwFlags: if keyup { KEYEVENTF_KEYUP } else { 0 },
+                wScan: scan,
+                dwFlags: flags,
                 time: 0,
                 dwExtraInfo: 0,
             },
@@ -445,28 +548,43 @@ fn capture_via_clipboard() -> Option<String> {
             return None;
         }
         let seq_before = GetClipboardSequenceNumber();
-        if OpenClipboard(null_mut()) == 0 {
+        if !open_clipboard_with_retry() {
             return None;
         }
-        let backup = clipboard_unicode_after_open();
+        let backup = snapshot_clipboard_after_open();
         CloseClipboard();
 
+        let ctrl_already_down =
+            GetAsyncKeyState(VK_LCONTROL as i32) < 0 || GetAsyncKeyState(VK_RCONTROL as i32) < 0;
         let mut inputs: Vec<INPUT> = Vec::with_capacity(10);
         for vk in [VK_LMENU, VK_RMENU, VK_LSHIFT, VK_RSHIFT, VK_LWIN, VK_RWIN] {
             if GetAsyncKeyState(vk as i32) < 0 {
                 inputs.push(key_event(vk, true));
             }
         }
-        inputs.push(key_event(VK_CONTROL, false));
+        if !ctrl_already_down {
+            inputs.push(key_event(VK_CONTROL, false));
+        }
         inputs.push(key_event(VK_C, false));
         inputs.push(key_event(VK_C, true));
-        inputs.push(key_event(VK_CONTROL, true));
+        if !ctrl_already_down {
+            inputs.push(key_event(VK_CONTROL, true));
+        }
         let sent = SendInput(
             inputs.len() as u32,
             inputs.as_ptr(),
             std::mem::size_of::<INPUT>() as i32,
         );
         if sent != inputs.len() as u32 {
+            // 若部分发送失败，确保不会把合成按下的 Ctrl 留在按下状态。
+            if !ctrl_already_down {
+                let release = [key_event(VK_C, true), key_event(VK_CONTROL, true)];
+                SendInput(
+                    release.len() as u32,
+                    release.as_ptr(),
+                    std::mem::size_of::<INPUT>() as i32,
+                );
+            }
             return None;
         }
 
@@ -481,18 +599,16 @@ fn capture_via_clipboard() -> Option<String> {
         if !changed {
             return None;
         }
-        if IsClipboardFormatAvailable(CF_HDROP) != 0 {
-            restore_clipboard(backup.as_deref());
+        if !open_clipboard_with_retry() {
             return None;
         }
-        if OpenClipboard(null_mut()) == 0 {
-            return None;
-        }
-        let new_text = clipboard_unicode_after_open();
-        let _ = EmptyClipboard();
-        if let Some(data) = backup.as_deref() {
-            let _ = set_clipboard_unicode_after_open(data);
-        }
+        let is_file_drop = IsClipboardFormatAvailable(CF_HDROP) != 0;
+        let new_text = if is_file_drop {
+            None
+        } else {
+            clipboard_unicode_after_open()
+        };
+        restore_clipboard_entries_after_open(&backup);
         CloseClipboard();
         let data = new_text?;
         let text = String::from_utf16_lossy(&data);
@@ -1650,71 +1766,75 @@ unsafe extern "system" fn edit_subclass_proc(
     if state_ptr.is_null() {
         return DefWindowProcW(hwnd, msg, wparam, lparam);
     }
-    let state = &mut *state_ptr;
-    match msg {
-        WM_GETDLGCODE => return DLGC_WANTALLKEYS as LRESULT,
-        WM_KEYDOWN => {
-            let vk = wparam as u32;
-            if vk == VK_RETURN as u32 {
-                send_with_edit_text(state);
-                return 0;
-            }
-            if vk == VK_TAB as u32 {
-                finish_card(state, SelectionCardOutcome::SwitchToScreenshot);
-                return 0;
-            }
-            if vk == VK_ESCAPE as u32 {
-                finish_card(state, SelectionCardOutcome::Cancel);
-                return 0;
-            }
-            if let Some(idx) = digit_prompt_index(vk) {
-                if no_modifiers_down() && read_hwnd_text(state.edit_hwnd).trim().is_empty() {
-                    if send_prompt_by_index(state, idx) {
+    let old_proc = {
+        let state = &mut *state_ptr;
+        match msg {
+            WM_GETDLGCODE => return DLGC_WANTALLKEYS as LRESULT,
+            WM_KEYDOWN => {
+                let vk = wparam as u32;
+                if vk == VK_RETURN as u32 {
+                    send_with_edit_text(state);
+                    return 0;
+                }
+                if vk == VK_TAB as u32 {
+                    finish_card(state, SelectionCardOutcome::SwitchToScreenshot);
+                    return 0;
+                }
+                if vk == VK_ESCAPE as u32 {
+                    finish_card(state, SelectionCardOutcome::Cancel);
+                    return 0;
+                }
+                if let Some(idx) = digit_prompt_index(vk) {
+                    if no_modifiers_down()
+                        && read_hwnd_text(state.edit_hwnd).trim().is_empty()
+                        && send_prompt_by_index(state, idx)
+                    {
                         return 0;
                     }
                 }
             }
-        }
-        WM_CHAR => {
-            let ch = wparam as u32;
-            if ch == 13 || ch == 9 || ch == 27 {
-                return 0;
-            }
-            if let Some(idx) = digit_prompt_index(ch) {
-                if read_hwnd_text(state.edit_hwnd).trim().is_empty()
-                    && idx < state.prompts.len().min(9)
-                {
+            WM_CHAR => {
+                let ch = wparam as u32;
+                if ch == 13 || ch == 9 || ch == 27 {
                     return 0;
                 }
-            }
-        }
-        WM_MOUSEWHEEL => {
-            if state.site_names.len() > 1 {
-                let delta = ((wparam >> 16) & 0xFFFF) as u16 as i16;
-                if delta != 0 {
-                    let count = state.site_names.len();
-                    if delta < 0 {
-                        state.selected_site_idx = (state.selected_site_idx + 1) % count;
-                    } else {
-                        state.selected_site_idx = (state.selected_site_idx + count - 1) % count;
+                if let Some(idx) = digit_prompt_index(ch) {
+                    if read_hwnd_text(state.edit_hwnd).trim().is_empty()
+                        && idx < state.prompts.len().min(9)
+                    {
+                        return 0;
                     }
-                    state.target_text = state
-                        .site_names
-                        .get(state.selected_site_idx)
-                        .cloned()
-                        .unwrap_or_default();
-                    layout_header_rects(state);
-                    let parent = GetParent(hwnd);
-                    if !parent.is_null() {
-                        InvalidateRect(parent, null_mut(), 0);
-                    }
-                    return 0;
                 }
             }
+            WM_MOUSEWHEEL => {
+                if state.site_names.len() > 1 {
+                    let delta = ((wparam >> 16) & 0xFFFF) as u16 as i16;
+                    if delta != 0 {
+                        let count = state.site_names.len();
+                        if delta < 0 {
+                            state.selected_site_idx = (state.selected_site_idx + 1) % count;
+                        } else {
+                            state.selected_site_idx = (state.selected_site_idx + count - 1) % count;
+                        }
+                        state.target_text = state
+                            .site_names
+                            .get(state.selected_site_idx)
+                            .cloned()
+                            .unwrap_or_default();
+                        layout_header_rects(state);
+                        let parent = GetParent(hwnd);
+                        if !parent.is_null() {
+                            InvalidateRect(parent, null_mut(), 0);
+                        }
+                        return 0;
+                    }
+                }
+            }
+            _ => {}
         }
-        _ => {}
-    }
-    let old = std::mem::transmute::<isize, WNDPROC>(state.edit_old_proc);
+        state.edit_old_proc
+    };
+    let old = std::mem::transmute::<isize, WNDPROC>(old_proc);
     CallWindowProcW(old, hwnd, msg, wparam, lparam)
 }
 
@@ -1750,6 +1870,9 @@ unsafe extern "system" fn card_wnd_proc(
             state.edit_brush as LRESULT
         }
         WM_SETCURSOR => {
+            if wparam as HWND != hwnd {
+                return DefWindowProcW(hwnd, msg, wparam, lparam);
+            }
             let cur = match state.hover {
                 Some(CardHover::Switch)
                 | Some(CardHover::Send)
@@ -1810,45 +1933,48 @@ unsafe extern "system" fn card_wnd_proc(
         WM_LBUTTONDOWN => {
             let x = (lparam as i16) as i32;
             let y = ((lparam >> 16) as i16) as i32;
+            let mut focus_edit: HWND = null_mut();
             if pt_in_rect(&state.send_rect, x, y) {
                 send_with_edit_text(state);
                 return 0;
             }
             if !state.edit_hwnd.is_null() && pt_in_rect(&state.input_rect, x, y) {
-                SetFocus(state.edit_hwnd);
-                return 0;
-            }
-            match hit_test_card(state, x, y) {
-                Some(CardHover::Switch) => {
-                    finish_card(state, SelectionCardOutcome::SwitchToScreenshot)
-                }
-                Some(CardHover::Send) => send_with_edit_text(state),
-                Some(CardHover::Chip(idx)) => {
-                    let _ = send_prompt_by_index(state, idx);
-                }
-                Some(CardHover::Target) => {
-                    if state.site_names.len() > 1 {
-                        state.selected_site_idx =
-                            (state.selected_site_idx + 1) % state.site_names.len();
-                        state.target_text = state
-                            .site_names
-                            .get(state.selected_site_idx)
-                            .cloned()
-                            .unwrap_or_default();
-                        layout_header_rects(state);
+                focus_edit = state.edit_hwnd;
+            } else {
+                match hit_test_card(state, x, y) {
+                    Some(CardHover::Switch) => {
+                        finish_card(state, SelectionCardOutcome::SwitchToScreenshot)
+                    }
+                    Some(CardHover::Send) => send_with_edit_text(state),
+                    Some(CardHover::Chip(idx)) => {
+                        let _ = send_prompt_by_index(state, idx);
+                    }
+                    Some(CardHover::Target) => {
+                        if state.site_names.len() > 1 {
+                            state.selected_site_idx =
+                                (state.selected_site_idx + 1) % state.site_names.len();
+                            state.target_text = state
+                                .site_names
+                                .get(state.selected_site_idx)
+                                .cloned()
+                                .unwrap_or_default();
+                            layout_header_rects(state);
+                            InvalidateRect(hwnd, null_mut(), 0);
+                        }
+                    }
+                    Some(CardHover::NewChat) => {
+                        state.new_chat = !state.new_chat;
+                        state.new_chat_overridden = true;
                         InvalidateRect(hwnd, null_mut(), 0);
                     }
-                }
-                Some(CardHover::NewChat) => {
-                    state.new_chat = !state.new_chat;
-                    state.new_chat_overridden = true;
-                    InvalidateRect(hwnd, null_mut(), 0);
-                }
-                None => {
-                    if !state.edit_hwnd.is_null() {
-                        SetFocus(state.edit_hwnd);
+                    None => {
+                        focus_edit = state.edit_hwnd;
                     }
                 }
+            }
+            let _ = state;
+            if !focus_edit.is_null() {
+                SetFocus(focus_edit);
             }
             0
         }
@@ -2000,8 +2126,10 @@ pub fn show_selection_card(
         let collapsed = state.preview_text.clone();
         build_layout(&mut state, &collapsed, prompts);
         let (x, y) = compute_card_position(state.width, state.height, dpi);
+        let card_w = state.width;
+        let card_h = state.height;
 
-        let state_ptr: *mut CardState = state.as_mut();
+        let state_ptr: *mut CardState = Box::into_raw(state);
         let hwnd = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             cls.as_ptr(),
@@ -2009,14 +2137,15 @@ pub fn show_selection_card(
             WS_POPUP | WS_CLIPCHILDREN,
             x,
             y,
-            state.width,
-            state.height,
+            card_w,
+            card_h,
             null_mut(),
             null_mut(),
             hinst,
             state_ptr as *mut _,
         );
         if hwnd.is_null() {
+            drop(Box::from_raw(state_ptr));
             DeleteObject(font);
             DeleteObject(small_font);
             DeleteObject(keycap_font);
@@ -2028,10 +2157,11 @@ pub fn show_selection_card(
         crate::ui_theme::apply_rounded_dwm_frame(hwnd, theme, pal.border);
 
         let edit_h = scale(22, dpi);
-        let edit_x = state.input_rect.left + scale(12, dpi);
-        let edit_w = (state.send_rect.left - edit_x - scale(8, dpi)).max(scale(20, dpi));
-        let edit_y =
-            state.input_rect.top + ((state.input_rect.bottom - state.input_rect.top) - edit_h) / 2;
+        let input_rc = (*state_ptr).input_rect;
+        let send_rc = (*state_ptr).send_rect;
+        let edit_x = input_rc.left + scale(12, dpi);
+        let edit_w = (send_rc.left - edit_x - scale(8, dpi)).max(scale(20, dpi));
+        let edit_y = input_rc.top + ((input_rc.bottom - input_rc.top) - edit_h) / 2;
         let edit = CreateWindowExW(
             0,
             to_wide("EDIT").as_ptr(),
@@ -2059,19 +2189,23 @@ pub fn show_selection_card(
             );
             SetWindowLongPtrW(edit, GWLP_USERDATA, state_ptr as isize);
             let old = SetWindowLongPtrW(edit, GWLP_WNDPROC, edit_subclass_proc as *const () as isize);
-            state.edit_old_proc = old;
-            state.edit_hwnd = edit;
+            (*state_ptr).edit_old_proc = old;
+            (*state_ptr).edit_hwnd = edit;
         }
 
         ShowWindow(hwnd, SW_SHOW);
         SetForegroundWindow(hwnd);
-        if !state.edit_hwnd.is_null() {
-            SetFocus(state.edit_hwnd);
+        let focus_edit = (*state_ptr).edit_hwnd;
+        if !focus_edit.is_null() {
+            SetFocus(focus_edit);
         }
-        state.ready = true;
+        (*state_ptr).ready = true;
 
         let mut msg: MSG = std::mem::zeroed();
-        while !state.done {
+        loop {
+            if (*state_ptr).done {
+                break;
+            }
             let ret = GetMessageW(&mut msg, null_mut(), 0, 0);
             if ret <= 0 {
                 if ret == 0 {
@@ -2083,11 +2217,15 @@ pub fn show_selection_card(
             DispatchMessageW(&msg);
         }
 
-        let outcome = state.outcome.take().unwrap_or(SelectionCardOutcome::Cancel);
-        if !state.edit_hwnd.is_null() && IsWindow(state.edit_hwnd) != 0 && state.edit_old_proc != 0 {
-            SetWindowLongPtrW(state.edit_hwnd, GWLP_WNDPROC, state.edit_old_proc);
+        let edit_hwnd = (*state_ptr).edit_hwnd;
+        let edit_old_proc = (*state_ptr).edit_old_proc;
+        if !edit_hwnd.is_null() && IsWindow(edit_hwnd) != 0 && edit_old_proc != 0 {
+            SetWindowLongPtrW(edit_hwnd, GWLP_WNDPROC, edit_old_proc);
+            SetWindowLongPtrW(edit_hwnd, GWLP_USERDATA, 0);
         }
         DestroyWindow(hwnd);
+        let mut state = Box::from_raw(state_ptr);
+        let outcome = state.outcome.take().unwrap_or(SelectionCardOutcome::Cancel);
         DeleteObject(font);
         DeleteObject(small_font);
         DeleteObject(keycap_font);

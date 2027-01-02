@@ -2033,24 +2033,28 @@ unsafe fn finish_confirm(
     if state.phase != Phase::Editing {
         return;
     }
+    if GetCapture() == hwnd {
+        ReleaseCapture();
+    }
     state.confirmed_rect = Some(state.sel_rect);
     state.confirmed_prompt = prompt;
     state.confirmed_copy_only = false;
     state.confirmed_new_chat = new_chat;
     close_site_menu(state);
     state.done = true;
-    DestroyWindow(hwnd);
 }
 
 unsafe fn finish_copy_only(hwnd: HWND, state: &mut OverlayState) {
     if state.phase != Phase::Editing {
         return;
     }
+    if GetCapture() == hwnd {
+        ReleaseCapture();
+    }
     state.confirmed_rect = Some(state.sel_rect);
     state.confirmed_prompt = None;
     state.confirmed_copy_only = true;
     state.done = true;
-    DestroyWindow(hwnd);
 }
 
 fn close_site_menu(state: &mut OverlayState) {
@@ -2074,7 +2078,6 @@ unsafe fn cancel_overlay(hwnd: HWND, state: &mut OverlayState) {
     state.confirmed_copy_only = false;
     close_site_menu(state);
     state.done = true;
-    DestroyWindow(hwnd);
 }
 
 unsafe fn handle_bar_action(hwnd: HWND, state: &mut OverlayState, action: BarAction) {
@@ -2780,7 +2783,10 @@ pub fn capture_region_interactive(
         UpdateWindow(hwnd);
 
         let mut msg: MSG = std::mem::zeroed();
-        while !(*state_ptr).done {
+        loop {
+            if (*state_ptr).done {
+                break;
+            }
             let ret = GetMessageW(&mut msg, null_mut(), 0, 0);
             if ret <= 0 {
                 if ret == 0 {

@@ -35,8 +35,8 @@ use config::{
     config_path, detect_windows_theme, format_dimension, format_external_link_mode,
     format_horizontal_pos, format_pct_value, format_theme_pref, load_or_create_config,
     normalize_hot_zone, save_ini_screenshot_prompts, save_ini_site_zoom, save_ini_sites,
-    update_ini_key, AnimStyle, Config, Dimension, HorizontalPos, HostType, HotkeySpec, SiteEntry,
-    Theme, ThemePref,
+    save_settings_batch, update_ini_key, AnimStyle, Config, Dimension, HorizontalPos, HostType,
+    HotkeySpec, SiteEntry, Theme, ThemePref,
 };
 use edge::{
     activate_edge_window, apply_edge_window_theme, close_edge_window, find_edge_exe,
@@ -961,180 +961,74 @@ impl AppState {
                 }
             }
             Some(settings_dialog::SettingsDialogOutcome::Saved(res)) => {
-            // ---- 写回 config.ini（节名/键名与 config.rs 解析保持一致） ----
-            update_ini_key(
-                &self.cfg_path,
-                "Appearance",
-                "Theme",
-                format_theme_pref(res.theme_pref),
-            );
-            update_ini_key(
-                &self.cfg_path,
-                "Panel",
-                "Width",
-                &format_dimension(res.width),
-            );
-            update_ini_key(
-                &self.cfg_path,
-                "Panel",
-                "Height",
-                &format!("{}%", res.height_pct),
-            );
-            update_ini_key(
-                &self.cfg_path,
-                "Panel",
-                "PosX",
-                &format_horizontal_pos(res.pos_x),
-            );
-            update_ini_key(
-                &self.cfg_path,
-                "Panel",
-                "TabBarHeightDip",
-                &res.tab_bar_height_dip.to_string(),
-            );
-            update_ini_key(
-                &self.cfg_path,
-                "Trigger",
-                "HotZoneStartPct",
-                &format_pct_value(res.hot_zone_start_pct),
-            );
-            update_ini_key(
-                &self.cfg_path,
-                "Trigger",
-                "HotZoneEndPct",
-                &format_pct_value(res.hot_zone_end_pct),
-            );
-            update_ini_key(
-                &self.cfg_path,
-                "Trigger",
-                "HotZonePx",
-                &res.hot_zone_px.to_string(),
-            );
-            update_ini_key(
-                &self.cfg_path,
-                "Trigger",
-                "ShowDelayMs",
-                &res.show_delay_ms.to_string(),
-            );
-            update_ini_key(
-                &self.cfg_path,
-                "Trigger",
-                "HideDelayMs",
-                &res.hide_delay_ms.to_string(),
-            );
-            update_ini_key(
-                &self.cfg_path,
-                "Trigger",
-                "AnimStyle",
-                match res.anim_style {
-                    AnimStyle::Pop => "Pop",
-                    AnimStyle::Slide => "Slide",
-                    AnimStyle::Reveal => "Reveal",
-                },
-            );
-            update_ini_key(
-                &self.cfg_path,
-                "Trigger",
-                "AnimDurationMs",
-                &res.anim_duration_ms.to_string(),
-            );
+            // ---- 批量合并写回 config.ini（单次原子落盘，替代 29 次截断写盘） ----
             let raw_hotkey = res
                 .toggle_hotkey
                 .as_ref()
                 .map(|hk| hk.display.clone())
                 .unwrap_or_default();
-            update_ini_key(&self.cfg_path, "Behavior", "ToggleHotkey", &raw_hotkey);
             let raw_shot_hotkey = res
                 .screenshot_hotkey
                 .as_ref()
                 .map(|hk| hk.display.clone())
                 .unwrap_or_default();
-            update_ini_key(
+            let updates: Vec<(&str, &str, String)> = vec![
+                ("Appearance", "Theme", format_theme_pref(res.theme_pref).to_string()),
+                ("Panel", "Width", format_dimension(res.width)),
+                ("Panel", "Height", format!("{}%", res.height_pct)),
+                ("Panel", "PosX", format_horizontal_pos(res.pos_x)),
+                ("Panel", "TabBarHeightDip", res.tab_bar_height_dip.to_string()),
+                ("Trigger", "HotZoneStartPct", format_pct_value(res.hot_zone_start_pct)),
+                ("Trigger", "HotZoneEndPct", format_pct_value(res.hot_zone_end_pct)),
+                ("Trigger", "HotZonePx", res.hot_zone_px.to_string()),
+                ("Trigger", "ShowDelayMs", res.show_delay_ms.to_string()),
+                ("Trigger", "HideDelayMs", res.hide_delay_ms.to_string()),
+                (
+                    "Trigger",
+                    "AnimStyle",
+                    match res.anim_style {
+                        AnimStyle::Pop => "Pop",
+                        AnimStyle::Slide => "Slide",
+                        AnimStyle::Reveal => "Reveal",
+                    }
+                    .to_string(),
+                ),
+                ("Trigger", "AnimDurationMs", res.anim_duration_ms.to_string()),
+                ("Behavior", "ToggleHotkey", raw_hotkey),
+                ("Behavior", "ScreenshotHotkey", raw_shot_hotkey),
+                ("Behavior", "ScreenshotTargetSite", res.screenshot_target_site.trim().to_string()),
+                ("Behavior", "PromptAutoSend", bool_ini(res.prompt_auto_send).to_string()),
+                ("Behavior", "PromptNewChat", bool_ini(res.prompt_new_chat).to_string()),
+                ("Behavior", "PauseOnFullscreen", bool_ini(res.pause_on_fullscreen).to_string()),
+                ("Behavior", "KeepOpenWhenFocused", bool_ini(res.keep_open_when_focused).to_string()),
+                ("Behavior", "AutoFocusOnShow", bool_ini(res.auto_focus_on_show).to_string()),
+                ("Behavior", "PreloadDefaultSite", bool_ini(res.preload_default_site).to_string()),
+                ("Behavior", "MaxPreloadSites", res.max_preload_sites.to_string()),
+                (
+                    "Behavior",
+                    "HostType",
+                    match res.host_type {
+                        HostType::WebView2 => "webview2",
+                        HostType::Edge => "edge",
+                    }
+                    .to_string(),
+                ),
+                ("Behavior", "Portable", bool_ini(res.portable).to_string()),
+                ("Behavior", "UserDataDir", res.user_data_dir.trim().to_string()),
+                ("Behavior", "DownloadDir", res.download_dir.trim().to_string()),
+                (
+                    "Behavior",
+                    "ExternalLinkMode",
+                    format_external_link_mode(res.external_link_mode).to_string(),
+                ),
+            ];
+            let sites_to_save = (!res.sites.is_empty() && res.sites != self.cfg.sites)
+                .then_some(res.sites.as_slice());
+            let _ = save_settings_batch(
                 &self.cfg_path,
-                "Behavior",
-                "ScreenshotHotkey",
-                &raw_shot_hotkey,
-            );
-            update_ini_key(
-                &self.cfg_path,
-                "Behavior",
-                "ScreenshotTargetSite",
-                res.screenshot_target_site.trim(),
-            );
-            update_ini_key(
-                &self.cfg_path,
-                "Behavior",
-                "PromptAutoSend",
-                bool_ini(res.prompt_auto_send),
-            );
-            update_ini_key(
-                &self.cfg_path,
-                "Behavior",
-                "PromptNewChat",
-                bool_ini(res.prompt_new_chat),
-            );
-            update_ini_key(
-                &self.cfg_path,
-                "Behavior",
-                "PauseOnFullscreen",
-                bool_ini(res.pause_on_fullscreen),
-            );
-            update_ini_key(
-                &self.cfg_path,
-                "Behavior",
-                "KeepOpenWhenFocused",
-                bool_ini(res.keep_open_when_focused),
-            );
-            update_ini_key(
-                &self.cfg_path,
-                "Behavior",
-                "AutoFocusOnShow",
-                bool_ini(res.auto_focus_on_show),
-            );
-            update_ini_key(
-                &self.cfg_path,
-                "Behavior",
-                "PreloadDefaultSite",
-                bool_ini(res.preload_default_site),
-            );
-            update_ini_key(
-                &self.cfg_path,
-                "Behavior",
-                "MaxPreloadSites",
-                &res.max_preload_sites.to_string(),
-            );
-            update_ini_key(
-                &self.cfg_path,
-                "Behavior",
-                "HostType",
-                match res.host_type {
-                    HostType::WebView2 => "webview2",
-                    HostType::Edge => "edge",
-                },
-            );
-            update_ini_key(
-                &self.cfg_path,
-                "Behavior",
-                "Portable",
-                bool_ini(res.portable),
-            );
-            update_ini_key(
-                &self.cfg_path,
-                "Behavior",
-                "UserDataDir",
-                res.user_data_dir.trim(),
-            );
-            update_ini_key(
-                &self.cfg_path,
-                "Behavior",
-                "DownloadDir",
-                res.download_dir.trim(),
-            );
-            update_ini_key(
-                &self.cfg_path,
-                "Behavior",
-                "ExternalLinkMode",
-                format_external_link_mode(res.external_link_mode),
+                &updates,
+                sites_to_save,
+                Some(&res.screenshot_prompts),
             );
 
             // ---- 更新运行态配置 ----
@@ -1189,7 +1083,6 @@ impl AppState {
             self.cfg.screenshot_hotkey = res.screenshot_hotkey.clone();
             self.cfg.screenshot_target_site = res.screenshot_target_site.trim().to_string();
             self.cfg.screenshot_prompts = res.screenshot_prompts.clone();
-            let _ = save_ini_screenshot_prompts(&self.cfg_path, &self.cfg.screenshot_prompts);
             if !self.register_screenshot_hotkey() {
                 self.cfg.screenshot_hotkey = old_screenshot_hotkey.clone();
                 let raw_old_shot = old_screenshot_hotkey
@@ -1219,7 +1112,6 @@ impl AppState {
                 let new_len = res.sites.len();
 
                 self.cfg.sites = res.sites;
-                save_ini_sites(&self.cfg_path, &self.cfg.sites);
 
                 self.active_site = old_active_url
                     .as_deref()
@@ -5506,11 +5398,13 @@ unsafe fn run_app() {
 
     let mut msg: MSG = std::mem::zeroed();
     'main_loop: loop {
-        let state_ref = &mut *state_ptr;
-        if state_ref.is_animating()
-            || state_ref.active_drag.is_some()
-            || state_ref.tab_reorder.is_some()
-        {
+        let active_tick = {
+            let state_ref = &*state_ptr;
+            state_ref.is_animating()
+                || state_ref.active_drag.is_some()
+                || state_ref.tab_reorder.is_some()
+        };
+        if active_tick {
             while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
                 if msg.message == WM_QUIT {
                     break 'main_loop;
@@ -5518,27 +5412,30 @@ unsafe fn run_app() {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
-            if state_ref.is_animating() {
-                if !matches!(
-                    state_ref.panel_state,
-                    PanelState::Hidden | PanelState::Shown
-                ) {
-                    state_ref.step_animation();
+            let need_vsync = {
+                let state_ref = &mut *state_ptr;
+                if state_ref.is_animating() {
+                    if !matches!(
+                        state_ref.panel_state,
+                        PanelState::Hidden | PanelState::Shown
+                    ) {
+                        state_ref.step_animation();
+                    }
+                    if state_ref.width_anim.is_some() {
+                        state_ref.step_width_animation();
+                    }
                 }
-                if state_ref.width_anim.is_some() {
-                    state_ref.step_width_animation();
+                if state_ref.active_drag.is_some() {
+                    state_ref.step_drag();
                 }
-            }
-            if state_ref.active_drag.is_some() {
-                state_ref.step_drag();
-            }
-            if state_ref.tab_reorder.is_some() {
-                state_ref.step_tab_reorder();
-            }
-            if state_ref.is_animating()
-                || state_ref.active_drag.is_some()
-                || state_ref.tab_reorder.is_some()
-            {
+                if state_ref.tab_reorder.is_some() {
+                    state_ref.step_tab_reorder();
+                }
+                state_ref.is_animating()
+                    || state_ref.active_drag.is_some()
+                    || state_ref.tab_reorder.is_some()
+            };
+            if need_vsync {
                 wait_vsync();
             }
         } else {

@@ -576,6 +576,62 @@ pub fn set_autostart(enabled: bool) -> Result<(), String> {
     result
 }
 
+pub(crate) fn atomic_write_string(path: &Path, content: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+    ensure_parent_dir(path);
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("config.ini");
+    let pid = std::process::id();
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!(".{file_name}.toppeek-{pid}-{seq}.tmp"));
+
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)?;
+        f.write_all(content.as_bytes())?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    Ok(())
+}
+
+fn read_ini_for_update(path: &Path) -> Option<String> {
+    match fs::read_to_string(path) {
+        Ok(content) => Some(content),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            Some(DEFAULT_CONFIG_INI.to_string())
+        }
+        Err(_) => None,
+    }
+}
+
+fn strip_newlines(s: &str) -> String {
+    s.chars().filter(|&c| c != '\r' && c != '\n').collect()
+}
+
+fn sanitize_pipe_field(s: &str) -> String {
+    s.chars()
+        .filter(|&c| c != '\r' && c != '\n')
+        .map(|c| if c == '|' { '｜' } else { c })
+        .collect()
+}
+
 pub fn load_or_create_config(path: &Path) -> Config {
     match fs::read_to_string(path) {
         Ok(content) => {
@@ -600,9 +656,12 @@ pub fn load_or_create_config(path: &Path) -> Config {
             }
             cfg
         }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            let _ = atomic_write_string(path, DEFAULT_CONFIG_INI);
+            parse_ini(DEFAULT_CONFIG_INI)
+        }
         Err(_) => {
-            ensure_parent_dir(path);
-            let _ = fs::write(path, DEFAULT_CONFIG_INI);
+            // 读取异常（文件被占用、权限不足或非 UTF-8）时绝不覆盖用户原配置，仅内存回退默认配置。
             parse_ini(DEFAULT_CONFIG_INI)
         }
     }
@@ -613,17 +672,45 @@ pub fn validate_config_ini(content: &str) -> Result<(), String> {
     if text.trim().is_empty() {
         return Err("配置文件为空。".to_string());
     }
-    let has_section = text.lines().any(|line| {
+    let mut has_section = false;
+    let mut section = String::new();
+    let mut has_explicit_site = false;
+    let mut has_panel_url = false;
+    for line in text.lines() {
         let t = line.trim();
-        t.eq_ignore_ascii_case("[Window]")
-            || t.eq_ignore_ascii_case("[Trigger]")
-            || t.eq_ignore_ascii_case("[Sites]")
-            || t.eq_ignore_ascii_case("[Hotkey]")
-    });
-    if !has_section {
-        return Err("缺少有效的 TopPeek 配置节（如 [Sites] / [Trigger]）。".to_string());
+        if t.is_empty() || t.starts_with(';') || t.starts_with('#') {
+            continue;
+        }
+        if t.starts_with('[') && t.ends_with(']') {
+            let name = t[1..t.len() - 1].trim();
+            if name.eq_ignore_ascii_case("Panel")
+                || name.eq_ignore_ascii_case("Appearance")
+                || name.eq_ignore_ascii_case("Sites")
+                || name.eq_ignore_ascii_case("Trigger")
+                || name.eq_ignore_ascii_case("Behavior")
+                || name.eq_ignore_ascii_case("ScreenshotPrompts")
+                || name.eq_ignore_ascii_case("SiteZoom")
+            {
+                has_section = true;
+            }
+            section = name.to_ascii_lowercase();
+            continue;
+        }
+        if let Some((k, v)) = t.split_once('=') {
+            if section == "sites" && parse_site_entry(v).is_some() {
+                has_explicit_site = true;
+            } else if section == "panel"
+                && k.trim().eq_ignore_ascii_case("url")
+                && normalize_site_url(v).is_some()
+            {
+                has_panel_url = true;
+            }
+        }
     }
-    if parse_ini(text).sites.is_empty() {
+    if !has_section {
+        return Err("缺少有效的 TopPeek 配置节（如 [Panel] / [Sites] / [Trigger]）。".to_string());
+    }
+    if !has_explicit_site && !has_panel_url {
         return Err("配置中未包含任何有效站点。".to_string());
     }
     Ok(())
@@ -747,12 +834,16 @@ pub fn parse_ini(content: &str) -> Config {
                 }
                 "hotzonestartpct" => {
                     if let Ok(n) = val.trim_end_matches('%').trim().parse::<f32>() {
-                        cfg.hot_zone_start_pct = n.clamp(0.0, 99.0);
+                        if n.is_finite() {
+                            cfg.hot_zone_start_pct = n.clamp(0.0, 99.0);
+                        }
                     }
                 }
                 "hotzoneendpct" => {
                     if let Ok(n) = val.trim_end_matches('%').trim().parse::<f32>() {
-                        cfg.hot_zone_end_pct = n.clamp(1.0, 100.0);
+                        if n.is_finite() {
+                            cfg.hot_zone_end_pct = n.clamp(1.0, 100.0);
+                        }
                     }
                 }
                 "showdelayms" => {
@@ -903,6 +994,9 @@ fn parse_horizontal_pos(val: &str) -> Option<HorizontalPos> {
     }
     if let Some(pct_str) = s.strip_suffix('%') {
         let pct = pct_str.trim().parse::<f32>().ok()?;
+        if !pct.is_finite() {
+            return None;
+        }
         return Some(HorizontalPos::Percent(pct.clamp(0.0, 100.0)));
     }
     let px = s
@@ -988,25 +1082,25 @@ pub fn normalize_hot_zone(start_pct: f32, end_pct: f32, hot_zone_px: i32) -> (f3
     (start, end, px)
 }
 
-pub fn update_ini_key(
-    path: &Path,
+fn update_ini_key_in_text(
+    raw: &str,
     target_section: &str,
     target_key: &str,
     new_value: &str,
-) -> bool {
-    let raw = fs::read_to_string(path).unwrap_or_else(|_| DEFAULT_CONFIG_INI.to_string());
+) -> String {
     let eol = if raw.contains("\r\n") { "\r\n" } else { "\n" };
-    let clean = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+    let clean = raw.strip_prefix('\u{feff}').unwrap_or(raw);
     let has_bom = raw.starts_with('\u{feff}');
     let had_trailing_newline = clean.ends_with('\n');
+    let safe_val = strip_newlines(new_value);
 
     let mut lines: Vec<String> = clean.lines().map(|l| l.to_string()).collect();
     let mut current_section = String::new();
     let mut section_header_idx: Option<usize> = None;
     let mut section_last_item_idx: Option<usize> = None;
-    let mut replaced = false;
+    let mut last_match: Option<(usize, String)> = None;
 
-    for (idx, line) in lines.iter_mut().enumerate() {
+    for (idx, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with(';') || trimmed.starts_with('#') {
             continue;
@@ -1022,16 +1116,16 @@ pub fn update_ini_key(
             section_last_item_idx = Some(idx);
             if let Some((k, _)) = trimmed.split_once('=') {
                 if k.trim().eq_ignore_ascii_case(target_key) {
-                    *line = format!("{}={}", k.trim(), new_value);
-                    replaced = true;
-                    break;
+                    last_match = Some((idx, k.trim().to_string()));
                 }
             }
         }
     }
 
-    if !replaced {
-        let new_line = format!("{target_key}={new_value}");
+    if let Some((idx, key_name)) = last_match {
+        lines[idx] = format!("{key_name}={safe_val}");
+    } else {
+        let new_line = format!("{target_key}={safe_val}");
         if let Some(insert_after) = section_last_item_idx.or(section_header_idx) {
             lines.insert(insert_after + 1, new_line);
         } else {
@@ -1048,26 +1142,44 @@ pub fn update_ini_key(
     if had_trailing_newline {
         out.push_str(eol);
     }
-    ensure_parent_dir(path);
-    fs::write(path, out).is_ok()
+    out
+}
+
+pub fn update_ini_key(
+    path: &Path,
+    target_section: &str,
+    target_key: &str,
+    new_value: &str,
+) -> bool {
+    let Some(raw) = read_ini_for_update(path) else {
+        return false;
+    };
+    let out = update_ini_key_in_text(&raw, target_section, target_key, new_value);
+    atomic_write_string(path, &out).is_ok()
 }
 
 pub fn normalize_site_url(raw: &str) -> Option<String> {
     let s = raw.trim();
-    if s.is_empty() || s.chars().any(char::is_whitespace) {
+    if s.is_empty() || s.chars().any(char::is_whitespace) || s.contains('|') {
         return None;
     }
-    if s.contains("://") {
-        Some(s.to_string())
+    if let Some((scheme, rest)) = s.split_once("://") {
+        if rest.is_empty() {
+            return None;
+        }
+        if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") {
+            Some(s.to_string())
+        } else {
+            None
+        }
     } else {
         Some(format!("https://{s}"))
     }
 }
 
-pub fn save_ini_sites(path: &Path, sites: &[SiteEntry]) -> bool {
-    let raw = fs::read_to_string(path).unwrap_or_else(|_| DEFAULT_CONFIG_INI.to_string());
+fn save_ini_sites_in_text(raw: &str, sites: &[SiteEntry]) -> String {
     let eol = if raw.contains("\r\n") { "\r\n" } else { "\n" };
-    let clean = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+    let clean = raw.strip_prefix('\u{feff}').unwrap_or(raw);
     let has_bom = raw.starts_with('\u{feff}');
     let had_trailing_newline = clean.ends_with('\n');
 
@@ -1079,24 +1191,26 @@ pub fn save_ini_sites(path: &Path, sites: &[SiteEntry]) -> bool {
 
     let append_site_lines = |dst: &mut Vec<String>| {
         for (idx, site) in sites.iter().enumerate() {
+            let name = sanitize_pipe_field(&site.name);
+            let url = sanitize_pipe_field(&site.url);
             match (&site.hotkey, site.auto_focus) {
                 (Some(hk), true) => {
-                    dst.push(format!("{}={}|{}|{}", idx + 1, site.name, site.url, hk.display));
+                    dst.push(format!("{}={}|{}|{}", idx + 1, name, url, hk.display));
                 }
                 (None, true) => {
-                    dst.push(format!("{}={}|{}", idx + 1, site.name, site.url));
+                    dst.push(format!("{}={}|{}", idx + 1, name, url));
                 }
                 (Some(hk), false) => {
                     dst.push(format!(
                         "{}={}|{}|{}|nofocus",
                         idx + 1,
-                        site.name,
-                        site.url,
+                        name,
+                        url,
                         hk.display
                     ));
                 }
                 (None, false) => {
-                    dst.push(format!("{}={}|{}||nofocus", idx + 1, site.name, site.url));
+                    dst.push(format!("{}={}|{}||nofocus", idx + 1, name, url));
                 }
             }
         }
@@ -1118,11 +1232,11 @@ pub fn save_ini_sites(path: &Path, sites: &[SiteEntry]) -> bool {
         }
 
         if current_section == "sites" {
-            if trimmed.is_empty() || trimmed.starts_with(';') || trimmed.starts_with('#') {
+            if (trimmed.is_empty() || trimmed.starts_with(';') || trimmed.starts_with('#'))
+                && !wrote_sites
+            {
                 // Keep leading comments under [Sites] before site items are written.
-                if !wrote_sites {
-                    new_lines.push(line);
-                }
+                new_lines.push(line);
             }
             continue;
         }
@@ -1148,8 +1262,15 @@ pub fn save_ini_sites(path: &Path, sites: &[SiteEntry]) -> bool {
     if had_trailing_newline {
         out.push_str(eol);
     }
-    ensure_parent_dir(path);
-    fs::write(path, out).is_ok()
+    out
+}
+
+pub fn save_ini_sites(path: &Path, sites: &[SiteEntry]) -> bool {
+    let Some(raw) = read_ini_for_update(path) else {
+        return false;
+    };
+    let out = save_ini_sites_in_text(&raw, sites);
+    atomic_write_string(path, &out).is_ok()
 }
 
 pub fn escape_prompt_value(s: &str) -> String {
@@ -1252,10 +1373,9 @@ fn split_prompt_meta(rest: &str) -> (&str, Option<String>, PromptNewChatMode) {
     (cur, target_site, new_chat)
 }
 
-pub fn save_ini_screenshot_prompts(path: &Path, prompts: &[ScreenshotPrompt]) -> bool {
-    let raw = fs::read_to_string(path).unwrap_or_else(|_| DEFAULT_CONFIG_INI.to_string());
+fn save_ini_screenshot_prompts_in_text(raw: &str, prompts: &[ScreenshotPrompt]) -> String {
     let eol = if raw.contains("\r\n") { "\r\n" } else { "\n" };
-    let clean = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+    let clean = raw.strip_prefix('\u{feff}').unwrap_or(raw);
     let has_bom = raw.starts_with('\u{feff}');
     let had_trailing_newline = clean.ends_with('\n');
 
@@ -1267,18 +1387,16 @@ pub fn save_ini_screenshot_prompts(path: &Path, prompts: &[ScreenshotPrompt]) ->
 
     let append_prompt_lines = |dst: &mut Vec<String>| {
         for (idx, item) in prompts.iter().enumerate() {
+            let label = sanitize_pipe_field(&item.label);
             let escaped = escape_prompt_value(&item.prompt);
-            let mut line = format!("{}={}|{}", idx + 1, item.label, escaped);
+            let mut line = format!("{}={}|{}", idx + 1, label, escaped);
             if let Some(site) = item
                 .target_site
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
-                let clean_site: String = site
-                    .chars()
-                    .filter(|&c| c != '\r' && c != '\n')
-                    .collect();
+                let clean_site = sanitize_pipe_field(site);
                 line.push_str("|@");
                 line.push_str(&clean_site);
             }
@@ -1307,10 +1425,10 @@ pub fn save_ini_screenshot_prompts(path: &Path, prompts: &[ScreenshotPrompt]) ->
         }
 
         if current_section == "screenshotprompts" {
-            if trimmed.is_empty() || trimmed.starts_with(';') || trimmed.starts_with('#') {
-                if !wrote_prompts {
-                    new_lines.push(line);
-                }
+            if (trimmed.is_empty() || trimmed.starts_with(';') || trimmed.starts_with('#'))
+                && !wrote_prompts
+            {
+                new_lines.push(line);
             }
             continue;
         }
@@ -1336,15 +1454,46 @@ pub fn save_ini_screenshot_prompts(path: &Path, prompts: &[ScreenshotPrompt]) ->
     if had_trailing_newline {
         out.push_str(eol);
     }
-    ensure_parent_dir(path);
-    fs::write(path, out).is_ok()
+    out
+}
+
+pub fn save_ini_screenshot_prompts(path: &Path, prompts: &[ScreenshotPrompt]) -> bool {
+    let Some(raw) = read_ini_for_update(path) else {
+        return false;
+    };
+    let out = save_ini_screenshot_prompts_in_text(&raw, prompts);
+    atomic_write_string(path, &out).is_ok()
+}
+
+/// 将多组键值与站点/提示词变更在内存中一次合并并原子落盘，避免设置保存时多次截断写盘。
+pub fn save_settings_batch(
+    path: &Path,
+    updates: &[(&str, &str, String)],
+    sites: Option<&[SiteEntry]>,
+    prompts: Option<&[ScreenshotPrompt]>,
+) -> bool {
+    let Some(mut text) = read_ini_for_update(path) else {
+        return false;
+    };
+    for (section, key, val) in updates {
+        text = update_ini_key_in_text(&text, section, key, val);
+    }
+    if let Some(prompts) = prompts {
+        text = save_ini_screenshot_prompts_in_text(&text, prompts);
+    }
+    if let Some(sites) = sites {
+        text = save_ini_sites_in_text(&text, sites);
+    }
+    atomic_write_string(path, &text).is_ok()
 }
 
 pub fn save_ini_site_zoom(
     path: &Path,
     zooms: &std::collections::HashMap<String, u16>,
 ) -> bool {
-    let raw = fs::read_to_string(path).unwrap_or_else(|_| DEFAULT_CONFIG_INI.to_string());
+    let Some(raw) = read_ini_for_update(path) else {
+        return false;
+    };
     let eol = if raw.contains("\r\n") { "\r\n" } else { "\n" };
     let clean = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
     let has_bom = raw.starts_with('\u{feff}');
@@ -1363,7 +1512,8 @@ pub fn save_ini_site_zoom(
     items.sort_by(|a, b| a.0.cmp(b.0));
     let append_zoom_lines = |dst: &mut Vec<String>| {
         for (idx, (url, pct)) in items.iter().enumerate() {
-            dst.push(format!("{}={}|{}", idx + 1, pct, url));
+            let safe_url = strip_newlines(url);
+            dst.push(format!("{}={}|{}", idx + 1, pct, safe_url));
         }
     };
 
@@ -1383,10 +1533,10 @@ pub fn save_ini_site_zoom(
         }
 
         if current_section == "sitezoom" {
-            if trimmed.is_empty() || trimmed.starts_with(';') || trimmed.starts_with('#') {
-                if !wrote_zoom {
-                    new_lines.push(line);
-                }
+            if (trimmed.is_empty() || trimmed.starts_with(';') || trimmed.starts_with('#'))
+                && !wrote_zoom
+            {
+                new_lines.push(line);
             }
             continue;
         }
@@ -1412,8 +1562,7 @@ pub fn save_ini_site_zoom(
     if had_trailing_newline {
         out.push_str(eol);
     }
-    ensure_parent_dir(path);
-    fs::write(path, out).is_ok()
+    atomic_write_string(path, &out).is_ok()
 }
 
 fn parse_bool(val: &str, default: bool) -> bool {

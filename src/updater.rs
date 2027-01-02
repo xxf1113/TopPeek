@@ -361,11 +361,25 @@ fn sha256_file_hex(path: &Path) -> Result<String, String> {
     Ok(hex)
 }
 
+fn is_safe_setup_filename(name: &str) -> bool {
+    if !name.ends_with("-setup-x64.exe") || name.len() <= "-setup-x64.exe".len() {
+        return false;
+    }
+    if name.starts_with('.') || name.contains("..") {
+        return false;
+    }
+    name.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+}
+
 fn parse_expected_sha256(sums_text: &str, file_name: &str) -> Option<String> {
-    for line in sums_text.lines() {
+    let clean = sums_text.strip_prefix('\u{feff}').unwrap_or(sums_text);
+    for line in clean.lines() {
         let mut parts = line.split_whitespace();
-        let hash = parts.next()?;
-        let name = parts.next()?.trim_start_matches('*');
+        let (Some(hash), Some(raw_name)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        let name = raw_name.trim_start_matches('*');
         if name.eq_ignore_ascii_case(file_name)
             && hash.len() == 64
             && hash.bytes().all(|b| b.is_ascii_hexdigit())
@@ -437,7 +451,7 @@ fn extract_release_assets(json: &str) -> (Option<String>, Option<String>, Option
                             extract_json_string(obj, "browser_download_url"),
                         ) {
                             if url.starts_with(RELEASE_DOWNLOAD_PREFIX) {
-                                if name.ends_with("-setup-x64.exe") {
+                                if is_safe_setup_filename(&name) {
                                     setup_name = Some(name);
                                     setup_url = Some(url);
                                 } else if name == "SHA256SUMS.txt" {
@@ -642,11 +656,16 @@ fn parse_semver(tag: &str) -> Option<(u32, u32, u32)> {
     Some((major, minor, patch))
 }
 
-fn open_shell_target(target: &str) {
+fn open_shell_target(target: &str) -> Result<(), String> {
     let op = wide("open");
     let t = wide(target);
-    unsafe {
-        ShellExecuteW(null_mut(), op.as_ptr(), t.as_ptr(), null(), null(), SW_SHOWNORMAL);
+    let rc = unsafe {
+        ShellExecuteW(null_mut(), op.as_ptr(), t.as_ptr(), null(), null(), SW_SHOWNORMAL) as isize
+    };
+    if rc > 32 {
+        Ok(())
+    } else {
+        Err(format!("无法启动目标（ShellExecuteW 返回 {rc}）。"))
     }
 }
 
@@ -663,22 +682,27 @@ fn show_update_message(text: &[u16], flags: u32) -> i32 {
 }
 
 fn download_and_launch_installer(info: &ReleaseInfo, setup_url: &str, setup_name: &str) -> Result<(), String> {
+    if !is_safe_setup_filename(setup_name) {
+        return Err(format!("安装包文件名不安全：{setup_name}"));
+    }
+    let sums_url = info
+        .checksums_url
+        .as_deref()
+        .ok_or_else(|| "发布页缺少 SHA256SUMS.txt 校验文件，已中止自动安装。".to_string())?;
+    let sums_bytes = download_https_bytes(sums_url, CHECKSUMS_MAX_BYTES)?;
+    let sums_text = String::from_utf8(sums_bytes)
+        .map_err(|_| "校验文件不是有效的 UTF-8。".to_string())?;
+    let expected = parse_expected_sha256(&sums_text, setup_name)
+        .ok_or_else(|| format!("SHA256SUMS.txt 中未找到 {setup_name} 的校验记录，已中止自动安装。"))?;
+
     let dest = std::env::temp_dir().join("TopPeek-update").join(setup_name);
     download_https_to_file(setup_url, &dest, INSTALLER_MAX_BYTES)?;
-    if let Some(sums_url) = info.checksums_url.as_deref() {
-        let sums_bytes = download_https_bytes(sums_url, CHECKSUMS_MAX_BYTES)?;
-        let sums_text = String::from_utf8(sums_bytes)
-            .map_err(|_| "校验文件不是有效的 UTF-8。".to_string())?;
-        if let Some(expected) = parse_expected_sha256(&sums_text, setup_name) {
-            let actual = sha256_file_hex(&dest)?;
-            if actual != expected {
-                let _ = fs::remove_file(&dest);
-                return Err(format!("安装包 SHA-256 校验失败。\n预期：{expected}\n实际：{actual}"));
-            }
-        }
+    let actual = sha256_file_hex(&dest)?;
+    if actual != expected {
+        let _ = fs::remove_file(&dest);
+        return Err(format!("安装包 SHA-256 校验失败。\n预期：{expected}\n实际：{actual}"));
     }
-    open_shell_target(&dest.to_string_lossy());
-    Ok(())
+    open_shell_target(&dest.to_string_lossy())
 }
 
 pub fn check_for_updates_async() {
@@ -715,11 +739,11 @@ pub fn check_for_updates_async() {
                                             MB_YESNO | MB_ICONWARNING,
                                         ) == IDYES
                                         {
-                                            open_shell_target(&info.html_url);
+                                            let _ = open_shell_target(&info.html_url);
                                         }
                                     }
                                 } else if answer == IDNO {
-                                    open_shell_target(&info.html_url);
+                                    let _ = open_shell_target(&info.html_url);
                                 }
                                 return;
                             }
@@ -729,7 +753,7 @@ pub fn check_for_updates_async() {
                             info.tag
                         ));
                         if show_update_message(&text, MB_YESNO | MB_ICONINFORMATION) == IDYES {
-                            open_shell_target(&info.html_url);
+                            let _ = open_shell_target(&info.html_url);
                         }
                     }
                     (Some(_), Some(_)) => {

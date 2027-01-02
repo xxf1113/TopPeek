@@ -1230,6 +1230,13 @@ unsafe extern "system" fn menu_wnd_proc(
     if data_ptr.is_null() {
         return DefWindowProcW(hwnd, msg, wparam, lparam);
     }
+    if msg == WM_DESTROY {
+        KillTimer(hwnd, TIMER_OPEN_SUBMENU);
+        KillTimer(hwnd, TIMER_CLOSE_SUBMENU);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        drop(Box::from_raw(data_ptr));
+        return 0;
+    }
     let data = &mut *data_ptr;
 
     match msg {
@@ -1433,13 +1440,6 @@ unsafe extern "system" fn menu_wnd_proc(
             session.done = true;
             0
         }
-        WM_DESTROY => {
-            KillTimer(hwnd, TIMER_OPEN_SUBMENU);
-            KillTimer(hwnd, TIMER_CLOSE_SUBMENU);
-            let _ = Box::from_raw(data_ptr);
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-            0
-        }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }
@@ -1470,7 +1470,7 @@ pub fn show_context_menu(
         let small_font = create_menu_font(dpi, 11);
         let bg_brush = CreateSolidBrush(pal.bg);
 
-        let mut session = Box::new(Session {
+        let session = Box::new(Session {
             result: None,
             done: false,
             root_hwnd: null_mut(),
@@ -1483,10 +1483,10 @@ pub fn show_context_menu(
             small_font,
             bg_brush,
         });
-        let session_ptr: *mut Session = session.as_mut();
+        let session_ptr: *mut Session = Box::into_raw(session);
 
         let (width, height, quick_rects, row_rects, quick_divider_y) =
-            compute_layout(&session, &quick_actions, &items);
+            compute_layout(&*session_ptr, &quick_actions, &items);
 
         let hmon = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
         let mut mi: MONITORINFO = std::mem::zeroed();
@@ -1528,23 +1528,27 @@ pub fn show_context_menu(
             pending_sub_row: None,
         });
         let root_ptr = Box::into_raw(root_data);
-        let root_hwnd = create_menu_window(px, py, width, height, &session, root_ptr);
+        let root_hwnd = create_menu_window(px, py, width, height, &*session_ptr, root_ptr);
         if root_hwnd.is_null() {
             drop(Box::from_raw(root_ptr));
+            drop(Box::from_raw(session_ptr));
             DeleteObject(font);
             DeleteObject(small_font);
             DeleteObject(bg_brush);
             return None;
         }
         (*root_ptr).hwnd = root_hwnd;
-        session.root_hwnd = root_hwnd;
+        (*session_ptr).root_hwnd = root_hwnd;
 
         let _ = owner;
         ShowWindow(root_hwnd, SW_SHOW);
         crate::focus::force_foreground_window(root_hwnd);
 
         let mut msg: MSG = std::mem::zeroed();
-        while !session.done {
+        loop {
+            if (*session_ptr).done {
+                break;
+            }
             let ret = GetMessageW(&mut msg, null_mut(), 0, 0);
             if ret <= 0 {
                 if ret == 0 {
@@ -1557,8 +1561,9 @@ pub fn show_context_menu(
             DispatchMessageW(&msg);
         }
 
-        close_submenu(&mut session);
+        close_submenu(&mut *session_ptr);
         DestroyWindow(root_hwnd);
+        let session = Box::from_raw(session_ptr);
         let result = session.result;
         DeleteObject(font);
         DeleteObject(small_font);
