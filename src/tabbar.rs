@@ -15,8 +15,8 @@ use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
     CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC, InvalidateRect,
     LineTo, MoveToEx, ReleaseDC, SelectObject, SetBkMode, SetTextColor, UpdateWindow,
-    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CALCRECT, DT_CENTER,
-    DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, FF_SWISS, FW_NORMAL, FW_SEMIBOLD, HDC,
+    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CALCRECT, DT_CENTER,
+    DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, FF_SWISS, FW_BOLD, FW_NORMAL, HDC,
     HFONT, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
 };
 use windows_sys::Win32::Graphics::GdiPlus::{
@@ -36,8 +36,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW, KillTimer,
-    LoadCursorW, PostMessageW, RegisterClassExW, SendMessageW, SetCursor, SetTimer,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW, IsWindowVisible,
+    KillTimer, LoadCursorW, PostMessageW, RegisterClassExW, SendMessageW, SetCursor, SetTimer,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, CREATESTRUCTW, GWLP_USERDATA, HTCLIENT,
     HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_SIZEWE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
     SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, WM_APP, WM_CREATE, WM_ERASEBKGND,
@@ -60,6 +60,8 @@ pub const WM_TAB_ADJUST_OPACITY: u32 = WM_APP + 30;
 pub const WM_TAB_ADJUST_WIDTH: u32 = WM_APP + 36;
 const MK_CONTROL_FLAG: usize = 0x0008;
 const TIMER_OPACITY_HINT: usize = 1;
+const TIMER_PILL_ANIM: usize = 2;
+const PILL_ANIM_DURATION_MS: f32 = 150.0;
 
 const fn bgr(r: u8, g: u8, b: u8) -> u32 {
     (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
@@ -105,14 +107,14 @@ const LIGHT_PALETTE: Palette = Palette {
     tab_drag_border_argb: argb(0xFF, 0x1A, 0x73, 0xE8),
     tab_text_active_bgr: bgr(0x1F, 0x23, 0x28),
     tab_text_inactive_bgr: bgr(0x5F, 0x63, 0x68),
-    icon_stroke_argb: argb(0xFF, 0x44, 0x47, 0x46),
+    icon_stroke_argb: argb(0xFF, 0x5F, 0x65, 0x6D),
     icon_stroke_hover_argb: argb(0xFF, 0x1F, 0x23, 0x28),
     icon_hover_bg_argb: argb(0xFF, 0xE4, 0xE8, 0xEE),
     pin_active_bg_argb: argb(0xFF, 0xE8, 0xF0, 0xFE),
     pin_active_stroke_argb: argb(0xFF, 0x1A, 0x73, 0xE8),
     close_hover_bg_argb: argb(0xFF, 0xFD, 0xEC, 0xEC),
     close_hover_stroke_argb: argb(0xFF, 0xD9, 0x30, 0x25),
-    group_divider_argb: argb(0xFF, 0xD5, 0xDA, 0xE2),
+    group_divider_argb: argb(0xFF, 0xDD, 0xE1, 0xE8),
     grip_idle_bgr: bgr(0xCB, 0xD2, 0xDC),
     grip_hover_bgr: bgr(0x5F, 0x63, 0x68),
 };
@@ -129,14 +131,14 @@ const DARK_PALETTE: Palette = Palette {
     tab_drag_border_argb: argb(0xFF, 0x60, 0xA5, 0xFA),
     tab_text_active_bgr: bgr(0xF8, 0xFA, 0xFC),
     tab_text_inactive_bgr: bgr(0x9C, 0xA3, 0xAF),
-    icon_stroke_argb: argb(0xFF, 0xB0, 0xB7, 0xC3),
+    icon_stroke_argb: argb(0xFF, 0x8E, 0x96, 0xA4),
     icon_stroke_hover_argb: argb(0xFF, 0xF8, 0xFA, 0xFC),
     icon_hover_bg_argb: argb(0xFF, 0x2D, 0x33, 0x3B),
     pin_active_bg_argb: argb(0xFF, 0x3B, 0x2F, 0x14),
     pin_active_stroke_argb: argb(0xFF, 0xF5, 0x9E, 0x0B),
     close_hover_bg_argb: argb(0xFF, 0x4B, 0x1D, 0x1D),
     close_hover_stroke_argb: argb(0xFF, 0xF8, 0x71, 0x71),
-    group_divider_argb: argb(0xFF, 0x38, 0x40, 0x4F),
+    group_divider_argb: argb(0xFF, 0x32, 0x39, 0x46),
     grip_idle_bgr: bgr(0x30, 0x36, 0x42),
     grip_hover_bgr: bgr(0xF8, 0xFA, 0xFC),
 };
@@ -194,6 +196,14 @@ struct TabBarState {
     height: i32,
     status_hint: Option<String>,
     muted_sites: Vec<bool>,
+    pill_from_l: f32,
+    pill_from_r: f32,
+    pill_to_l: f32,
+    pill_to_r: f32,
+    pill_cur_l: f32,
+    pill_cur_r: f32,
+    pill_anim_start: Option<std::time::Instant>,
+    pill_valid: bool,
 }
 
 pub struct TabBar {
@@ -264,6 +274,14 @@ impl TabBar {
                 height: 40,
                 status_hint: None,
                 muted_sites: Vec::new(),
+                pill_from_l: 0.0,
+                pill_from_r: 0.0,
+                pill_to_l: 0.0,
+                pill_to_r: 0.0,
+                pill_cur_l: 0.0,
+                pill_cur_r: 0.0,
+                pill_anim_start: None,
+                pill_valid: false,
             });
             let state_ptr = Box::into_raw(state);
 
@@ -363,12 +381,45 @@ impl TabBar {
     ) {
         unsafe {
             let state = &mut *self.state_ptr;
+            let old_active = state.active_index;
+            let old_site_count = state.sites.len();
+            let old_span = if state.pill_valid {
+                Some((state.pill_cur_l, state.pill_cur_r))
+            } else {
+                active_tab_span(state)
+            };
             state.sites = sites.to_vec();
             state.active_index = active_index;
             state.pinned = pinned;
             state.dpi = dpi;
             state.theme = theme;
             recompute_layout(state);
+            let new_span = active_tab_span(state);
+            let visible = IsWindowVisible(self.hwnd) != 0;
+            let moved = match (old_span, new_span) {
+                (Some((ol, or)), Some((nl, nr))) => ol != nl || or != nr,
+                _ => false,
+            };
+            if old_active != active_index
+                && old_site_count == sites.len()
+                && state.dragging_site.is_none()
+                && visible
+                && moved
+            {
+                let (ol, or) = old_span.unwrap();
+                let (nl, nr) = new_span.unwrap();
+                state.pill_from_l = ol;
+                state.pill_from_r = or;
+                state.pill_to_l = nl;
+                state.pill_to_r = nr;
+                state.pill_cur_l = ol;
+                state.pill_cur_r = or;
+                state.pill_valid = true;
+                state.pill_anim_start = Some(std::time::Instant::now());
+                SetTimer(self.hwnd, TIMER_PILL_ANIM, 10, None);
+            } else {
+                snap_pill_to_active(self.hwnd, state);
+            }
             sync_tooltips(self.hwnd, state);
             InvalidateRect(self.hwnd, null_mut(), 0);
         }
@@ -390,6 +441,7 @@ impl TabBar {
             state.dpi = geom.dpi;
             if resized {
                 recompute_layout(state);
+                snap_pill_to_active(self.hwnd, state);
                 sync_tooltips(self.hwnd, state);
             }
             let mut flags = SWP_NOZORDER | SWP_NOACTIVATE;
@@ -429,6 +481,7 @@ impl TabBar {
             state.dpi = geom.dpi;
             if resized {
                 recompute_layout(state);
+                snap_pill_to_active(self.hwnd, state);
             }
             if self.is_child {
                 SetWindowPos(
@@ -477,6 +530,7 @@ impl TabBar {
             state.dpi = geom.dpi;
             if resized {
                 recompute_layout(state);
+                snap_pill_to_active(self.hwnd, state);
                 sync_tooltips(self.hwnd, state);
             }
 
@@ -527,6 +581,7 @@ impl TabBar {
             state.dpi = geom.dpi;
             if resized {
                 recompute_layout(state);
+                snap_pill_to_active(self.hwnd, state);
                 sync_tooltips(self.hwnd, state);
             }
 
@@ -565,6 +620,7 @@ impl TabBar {
             state.dpi = geom.dpi;
             if resized {
                 recompute_layout(state);
+                snap_pill_to_active(self.hwnd, state);
                 sync_tooltips(self.hwnd, state);
             }
 
@@ -698,6 +754,9 @@ impl TabBar {
 impl Drop for TabBar {
     fn drop(&mut self) {
         unsafe {
+            if !self.hwnd.is_null() {
+                KillTimer(self.hwnd, TIMER_PILL_ANIM);
+            }
             if !self.state_ptr.is_null() {
                 let tt = (*self.state_ptr).tooltip_hwnd;
                 if !tt.is_null() {
@@ -712,6 +771,35 @@ impl Drop for TabBar {
                 drop(Box::from_raw(self.state_ptr));
                 self.state_ptr = null_mut();
             }
+        }
+    }
+}
+
+fn active_tab_span(state: &TabBarState) -> Option<(f32, f32)> {
+    state.buttons.iter().find_map(|b| match b.target {
+        HitTarget::Site(idx) if idx == state.active_index => {
+            Some((b.rect.left as f32, b.rect.right as f32))
+        }
+        _ => None,
+    })
+}
+
+fn snap_pill_to_active(hwnd: HWND, state: &mut TabBarState) {
+    unsafe {
+        if state.pill_anim_start.is_some() {
+            KillTimer(hwnd, TIMER_PILL_ANIM);
+            state.pill_anim_start = None;
+        }
+        if let Some((l, r)) = active_tab_span(state) {
+            state.pill_from_l = l;
+            state.pill_from_r = r;
+            state.pill_to_l = l;
+            state.pill_to_r = r;
+            state.pill_cur_l = l;
+            state.pill_cur_r = r;
+            state.pill_valid = true;
+        } else {
+            state.pill_valid = false;
         }
     }
 }
@@ -755,7 +843,7 @@ fn estimate_tab_ideal_width(name: &str, dpi: u32) -> i32 {
             7
         };
     }
-    scale((text_dip + 24).clamp(48, 136), dpi)
+    scale((text_dip + 26).clamp(48, 140), dpi)
 }
 
 fn recompute_layout(state: &mut TabBarState) {
@@ -852,9 +940,18 @@ fn recompute_layout(state: &mut TabBarState) {
         let mut tab_x = margin + seg_pad;
         let max_even_tab = ((avail_inner - total_gaps) / (site_count as i32)).max(scale(38, dpi));
         let need_shrink = ideal_sum > avail_inner;
+        let compact_icon = need_shrink && max_even_tab < scale(58, dpi);
+        let compact_icon_w = scale(34, dpi);
+        let compact_plain_w = max_even_tab.max(scale(42, dpi));
 
         for (idx, (ideal, icon)) in tabs.into_iter().enumerate() {
-            let tab_w = if need_shrink {
+            let tab_w = if compact_icon {
+                if icon.is_some() {
+                    compact_icon_w
+                } else {
+                    compact_plain_w
+                }
+            } else if need_shrink {
                 ideal.min(max_even_tab)
             } else {
                 ideal
@@ -1168,6 +1265,27 @@ unsafe extern "system" fn tabbar_wnd_proc(
             InvalidateRect(hwnd, null_mut(), 0);
             0
         }
+        WM_TIMER if wparam == TIMER_PILL_ANIM => {
+            if let Some(start) = state.pill_anim_start {
+                let t = (start.elapsed().as_secs_f32() * 1000.0 / PILL_ANIM_DURATION_MS)
+                    .clamp(0.0, 1.0);
+                let eased = 1.0 - (1.0 - t).powi(3);
+                state.pill_cur_l =
+                    state.pill_from_l + (state.pill_to_l - state.pill_from_l) * eased;
+                state.pill_cur_r =
+                    state.pill_from_r + (state.pill_to_r - state.pill_from_r) * eased;
+                if t >= 1.0 {
+                    state.pill_cur_l = state.pill_to_l;
+                    state.pill_cur_r = state.pill_to_r;
+                    state.pill_anim_start = None;
+                    KillTimer(hwnd, TIMER_PILL_ANIM);
+                }
+                InvalidateRect(hwnd, null_mut(), 0);
+            } else {
+                KillTimer(hwnd, TIMER_PILL_ANIM);
+            }
+            0
+        }
         WM_PAINT => {
             paint_tabbar(hwnd, state);
             0
@@ -1460,54 +1578,79 @@ unsafe fn paint_tabbar_into_dc(mem_dc: HDC, w: i32, h: i32, state: &TabBarState)
             gdip_round_rect(g, seg, seg_r, Some(pal.seg_bg_argb), None);
         }
 
-        // 2. Site tabs + Right icon buttons
+        // 2. 非激活标签的 hover / drag 底色（先于激活胶囊）
         let tab_r = (6.0 * (state.dpi as f32) / 96.0).max(3.0);
         let btn_r = (6.0 * (state.dpi as f32) / 96.0).max(3.0);
 
         for btn in &state.buttons {
+            if let HitTarget::Site(idx) = btn.target {
+                let is_active = idx == state.active_index;
+                let is_hovered = state.hover == Some(btn.target);
+                let is_dragging = state.dragging_site == Some(idx);
+                if !is_active && (is_hovered || is_dragging) {
+                    gdip_round_rect(
+                        g,
+                        &btn.rect,
+                        tab_r,
+                        Some(pal.tab_hover_bg_argb),
+                        if is_dragging {
+                            Some(pal.tab_drag_border_argb)
+                        } else {
+                            None
+                        },
+                    );
+                }
+            }
+        }
+
+        // 3. 滑动激活胶囊（独立绘制层）
+        if state.pill_valid {
+            if let Some(active_btn) = state
+                .buttons
+                .iter()
+                .find(|b| b.target == HitTarget::Site(state.active_index))
+            {
+                let pill_rc = RECT {
+                    left: state.pill_cur_l.round() as i32,
+                    top: active_btn.rect.top,
+                    right: state.pill_cur_r.round() as i32,
+                    bottom: active_btn.rect.bottom,
+                };
+                if pill_rc.right - pill_rc.left > 1 {
+                    let shadow_rc = RECT {
+                        left: pill_rc.left,
+                        top: pill_rc.top + 1,
+                        right: pill_rc.right,
+                        bottom: pill_rc.bottom + 1,
+                    };
+                    gdip_round_rect(
+                        g,
+                        &shadow_rc,
+                        tab_r,
+                        Some(pal.tab_active_shadow_argb),
+                        None,
+                    );
+                    let is_drag_active = state.dragging_site == Some(state.active_index);
+                    gdip_round_rect(
+                        g,
+                        &pill_rc,
+                        tab_r,
+                        Some(pal.tab_active_bg_argb),
+                        Some(if is_drag_active {
+                            pal.tab_drag_border_argb
+                        } else {
+                            pal.tab_active_border_argb
+                        }),
+                    );
+                }
+            }
+        }
+
+        // 4. 静音角标 + 右侧工具图标按钮
+        for btn in &state.buttons {
             let is_hovered = state.hover == Some(btn.target);
             match btn.target {
                 HitTarget::Site(idx) => {
-                    let is_active = idx == state.active_index;
-                    let is_dragging = state.dragging_site == Some(idx);
-                    if is_active {
-                        let shadow_rc = RECT {
-                            left: btn.rect.left,
-                            top: btn.rect.top + 1,
-                            right: btn.rect.right,
-                            bottom: btn.rect.bottom + 1,
-                        };
-                        gdip_round_rect(
-                            g,
-                            &shadow_rc,
-                            tab_r,
-                            Some(pal.tab_active_shadow_argb),
-                            None,
-                        );
-                        gdip_round_rect(
-                            g,
-                            &btn.rect,
-                            tab_r,
-                            Some(pal.tab_active_bg_argb),
-                            Some(if is_dragging {
-                                pal.tab_drag_border_argb
-                            } else {
-                                pal.tab_active_border_argb
-                            }),
-                        );
-                    } else if is_hovered || is_dragging {
-                        gdip_round_rect(
-                            g,
-                            &btn.rect,
-                            tab_r,
-                            Some(pal.tab_hover_bg_argb),
-                            if is_dragging {
-                                Some(pal.tab_drag_border_argb)
-                            } else {
-                                None
-                            },
-                        );
-                    }
                     if state.muted_sites.get(idx).copied().unwrap_or(false) {
                         // 克制的低饱和灰微型静音喇叭图标（右上角内缩，不抢眼）
                         let s = scale(8, state.dpi).max(6) as f32;
@@ -1665,7 +1808,7 @@ unsafe fn paint_tabbar_into_dc(mem_dc: HDC, w: i32, h: i32, state: &TabBarState)
                 let gap = scale(TAB_ICON_GAP_DIP, state.dpi);
                 let available = text_rect.right - text_rect.left - size - gap;
                 // 以当前字重实测宽度，使图文整体居中；窄到只够省略号时单独显示图标。
-                let text_w = if available >= scale(24, state.dpi) {
+                let text_w = if available >= scale(30, state.dpi) {
                     let mut measure = text_rect;
                     DrawTextW(
                         mem_dc,
@@ -1855,15 +1998,16 @@ unsafe fn create_hint_font(dpi: u32) -> HFONT {
 }
 
 unsafe fn create_tab_font(dpi: u32, bold: bool) -> HFONT {
+    const CLEARTYPE_NATURAL_QUALITY: u32 = 6;
     let height = -scale(13, dpi);
-    let face = to_wide("Segoe UI Variable Text");
+    let face = to_wide("Microsoft YaHei UI");
     CreateFontW(
         height,
         0,
         0,
         0,
         if bold {
-            FW_SEMIBOLD as i32
+            FW_BOLD as i32
         } else {
             FW_NORMAL as i32
         },
@@ -1873,7 +2017,7 @@ unsafe fn create_tab_font(dpi: u32, bold: bool) -> HFONT {
         DEFAULT_CHARSET as u32,
         OUT_DEFAULT_PRECIS as u32,
         CLIP_DEFAULT_PRECIS as u32,
-        CLEARTYPE_QUALITY as u32,
+        CLEARTYPE_NATURAL_QUALITY,
         (DEFAULT_PITCH | FF_SWISS) as u32,
         face.as_ptr(),
     )
