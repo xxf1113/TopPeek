@@ -42,8 +42,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CS_DBLCLKS, GWLP_USERDATA, IDC_CROSS, IDC_HAND, IDC_SIZEALL, IDC_SIZENESW,
     IDC_SIZENWSE, MSG, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
     SM_YVIRTUALSCREEN, SW_SHOW, WM_CLOSE, WM_CREATE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN,
-    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP,
-    WM_SETCURSOR, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT,
+    WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const OVERLAY_CLASS: &str = "TopPeekScreenshotOverlay";
@@ -555,6 +555,69 @@ fn prompt_icon_rect(btn_rect: RECT, dpi: u32) -> RECT {
     }
 }
 
+fn site_menu_icon_rect(item_rect: RECT, dpi: u32) -> RECT {
+    let icon_sz = scale(14, dpi).max(12);
+    let left = item_rect.left + scale(26, dpi);
+    let top = item_rect.top + ((item_rect.bottom - item_rect.top) - icon_sz) / 2;
+    RECT {
+        left,
+        top,
+        right: left + icon_sz,
+        bottom: top + icon_sz,
+    }
+}
+
+unsafe fn draw_site_icon_gp(g: *mut GpGraphics, site: &SiteEntry, icon_rc: &RECT, dpi: u32) {
+    let builtin = site_icon(site);
+    if builtin != SiteIcon::Initial {
+        draw_site_icon(g, icon_rc, builtin);
+    } else if let Some(path) = favicon_cache_path(&site.url) {
+        if !draw_custom_favicon(g, icon_rc, &path) {
+            draw_round_rect(
+                g,
+                icon_rc,
+                scalef(4.0, dpi),
+                Some(badge_color(site)),
+                None,
+                0.0,
+            );
+        }
+    } else {
+        draw_round_rect(
+            g,
+            icon_rc,
+            scalef(4.0, dpi),
+            Some(badge_color(site)),
+            None,
+            0.0,
+        );
+    }
+}
+
+unsafe fn draw_site_initial_if_needed(
+    state: &OverlayState,
+    site: &SiteEntry,
+    icon_rc: RECT,
+    restore_color: u32,
+) {
+    if site_has_image_icon(site) {
+        return;
+    }
+    let initial = wide(&site_initial(site).to_string());
+    let prev_f = SelectObject(state.buf_dc, state.dim_font);
+    SetTextColor(state.buf_dc, bgr(255, 255, 255));
+    let mut irc = icon_rc;
+    DrawTextW(
+        state.buf_dc,
+        initial.as_ptr(),
+        -1,
+        &mut irc,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+    );
+    SelectObject(state.buf_dc, prev_f);
+    SetTextColor(state.buf_dc, restore_color);
+}
+
 fn site_display_label(name: &str) -> String {
     if name.chars().count() > 8 {
         let mut label: String = name.chars().take(7).collect();
@@ -867,7 +930,14 @@ unsafe fn relayout_toolbar(state: &mut OverlayState) {
     if state.site_names.len() > 1 {
         let selected = state.selected_site_idx.min(state.site_names.len() - 1);
         let site_label = site_display_label(&state.site_names[selected]);
-        let site_w = (measure_text_width(state, &site_label) + scale(34, dpi)).max(item_w);
+        let has_icon = state.sites.get(selected).is_some();
+        let icon_extra = if has_icon {
+            scale(14, dpi).max(12) + scale(5, dpi)
+        } else {
+            0
+        };
+        let site_w = (measure_text_width(state, &site_label) + icon_extra + scale(30, dpi))
+            .max(item_w);
         items.push((BarAction::TargetSite, site_w, rel));
         rel += site_w + item_gap;
     }
@@ -937,8 +1007,8 @@ unsafe fn relayout_site_menu(state: &mut OverlayState) {
         .unwrap_or(0);
     let bounds = monitor_rect_for_rect(state, state.sel_rect);
     let bounds_w = bounds.right - bounds.left;
-    let menu_w = (max_text_w + scale(54, dpi))
-        .max(scale(160, dpi))
+    let menu_w = (max_text_w + scale(74, dpi))
+        .max(scale(172, dpi))
         .min((bounds_w - edge * 2).max(scale(120, dpi)));
     let menu_h = pad * 2 + item_h * state.site_names.len() as i32;
     let bar = state.bar_rect;
@@ -1384,6 +1454,10 @@ unsafe fn draw_toolbar_icons(g: *mut GpGraphics, state: &OverlayState) {
                 );
             }
             BarAction::TargetSite => {
+                if let Some(site) = state.sites.get(state.selected_site_idx) {
+                    let icon_rc = prompt_icon_rect(button.rect, dpi);
+                    draw_site_icon_gp(g, site, &icon_rc, dpi);
+                }
                 let pen = create_icon_pen(pal.icon_fg, base_w);
                 if pen.is_null() {
                     continue;
@@ -1424,30 +1498,7 @@ unsafe fn draw_toolbar_icons(g: *mut GpGraphics, state: &OverlayState) {
                     continue;
                 };
                 let icon_rc = prompt_icon_rect(button.rect, dpi);
-                let builtin = site_icon(site);
-                if builtin != SiteIcon::Initial {
-                    draw_site_icon(g, &icon_rc, builtin);
-                } else if let Some(path) = favicon_cache_path(&site.url) {
-                    if !draw_custom_favicon(g, &icon_rc, &path) {
-                        draw_round_rect(
-                            g,
-                            &icon_rc,
-                            scalef(4.0, dpi),
-                            Some(badge_color(site)),
-                            None,
-                            0.0,
-                        );
-                    }
-                } else {
-                    draw_round_rect(
-                        g,
-                        &icon_rc,
-                        scalef(4.0, dpi),
-                        Some(badge_color(site)),
-                        None,
-                        0.0,
-                    );
-                }
+                draw_site_icon_gp(g, site, &icon_rc, dpi);
             }
         }
     }
@@ -1470,21 +1521,7 @@ unsafe fn draw_toolbar_text(state: &OverlayState) {
                 let text = prompt_display_label(prompt);
                 if let Some(site) = bound_site_for_prompt(&state.sites, prompt) {
                     let icon_rc = prompt_icon_rect(button.rect, state.dpi);
-                    if !site_has_image_icon(site) {
-                        let initial = wide(&site_initial(site).to_string());
-                        let prev_f = SelectObject(state.buf_dc, state.dim_font);
-                        SetTextColor(state.buf_dc, bgr(255, 255, 255));
-                        let mut irc = icon_rc;
-                        DrawTextW(
-                            state.buf_dc,
-                            initial.as_ptr(),
-                            -1,
-                            &mut irc,
-                            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-                        );
-                        SelectObject(state.buf_dc, prev_f);
-                        SetTextColor(state.buf_dc, pal.text_fg);
-                    }
+                    draw_site_initial_if_needed(state, site, icon_rc, pal.text_fg);
                     let mut rect = button.rect;
                     rect.left = icon_rc.right + scale(5, state.dpi);
                     rect.right -= scale(8, state.dpi);
@@ -1507,8 +1544,14 @@ unsafe fn draw_toolbar_text(state: &OverlayState) {
                 };
                 let text = site_display_label(name);
                 let mut rect = button.rect;
-                rect.left += scale(8, state.dpi);
-                rect.right -= scale(20, state.dpi);
+                if let Some(site) = state.sites.get(state.selected_site_idx) {
+                    let icon_rc = prompt_icon_rect(button.rect, state.dpi);
+                    draw_site_initial_if_needed(state, site, icon_rc, pal.text_fg);
+                    rect.left = icon_rc.right + scale(5, state.dpi);
+                } else {
+                    rect.left += scale(8, state.dpi);
+                }
+                rect.right -= scale(18, state.dpi);
                 (
                     text,
                     rect,
@@ -1597,6 +1640,10 @@ unsafe fn draw_site_menu_background(g: *mut GpGraphics, state: &OverlayState) {
                 GdipDeletePen(check_pen);
             }
         }
+        if let Some(site) = state.sites.get(idx) {
+            let icon_rc = site_menu_icon_rect(rect, dpi);
+            draw_site_icon_gp(g, site, &icon_rc, dpi);
+        }
     }
 }
 
@@ -1616,7 +1663,13 @@ unsafe fn draw_site_menu_text(state: &OverlayState) {
             continue;
         };
         let mut text_rect = rect;
-        text_rect.left += scale(28, state.dpi);
+        if let Some(site) = state.sites.get(idx) {
+            let icon_rc = site_menu_icon_rect(rect, state.dpi);
+            draw_site_initial_if_needed(state, site, icon_rc, pal.text_fg);
+            text_rect.left = icon_rc.right + scale(6, state.dpi);
+        } else {
+            text_rect.left += scale(28, state.dpi);
+        }
         text_rect.right -= scale(8, state.dpi);
         let text_wide = wide(name);
         DrawTextW(
@@ -2272,6 +2325,28 @@ unsafe extern "system" fn overlay_wnd_proc(
                 && matches!(hit_test(state, pt), HitTarget::Inside)
             {
                 finish_confirm(hwnd, state, None);
+            }
+            0
+        }
+        WM_MOUSEWHEEL => {
+            if state.phase == Phase::Editing
+                && matches!(state.drag_mode, DragMode::None)
+                && state.site_names.len() > 1
+            {
+                let delta = ((wparam >> 16) & 0xFFFF) as u16 as i16;
+                if delta != 0 {
+                    let count = state.site_names.len();
+                    if delta < 0 {
+                        state.selected_site_idx = (state.selected_site_idx + 1) % count;
+                    } else {
+                        state.selected_site_idx = (state.selected_site_idx + count - 1) % count;
+                    }
+                    relayout_toolbar(state);
+                    if !matches!(&state.site_menu_mode, SiteMenuMode::Closed) {
+                        relayout_site_menu(state);
+                    }
+                    InvalidateRect(hwnd, null_mut(), 0);
+                }
             }
             0
         }

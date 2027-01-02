@@ -39,16 +39,16 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GetClassNameW, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetMessageW,
+    GetClassNameW, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetMessageW, GetParent,
     GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsWindow,
     LoadCursorW, PostQuitMessage, RegisterClassExW, SendMessageW, SetCursor,
     SetForegroundWindow, SetWindowLongPtrW, ShowWindow, TranslateMessage, CREATESTRUCTW,
     CS_DROPSHADOW, DLGC_WANTALLKEYS, EC_LEFTMARGIN, EC_RIGHTMARGIN, ES_AUTOHSCROLL, GUITHREADINFO,
     GWLP_USERDATA, GWLP_WNDPROC, IDC_ARROW, IDC_HAND, MSG, SW_SHOW, WA_INACTIVE, WM_ACTIVATE,
     WM_CANCELMODE, WM_CHAR, WM_CLOSE, WM_CREATE, WM_CTLCOLOREDIT, WM_DESTROY, WM_ERASEBKGND,
-    WM_GETDLGCODE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETFONT,
-    WM_SETCURSOR, WNDCLASSEXW, WNDPROC, WS_CHILD, WS_CLIPCHILDREN, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP, WS_VISIBLE,
+    WM_GETDLGCODE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT,
+    WM_SETFONT, WM_SETCURSOR, WNDCLASSEXW, WNDPROC, WS_CHILD, WS_CLIPCHILDREN, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
 };
 
 const CARD_CLASS: &str = "TopPeekSelectionCard";
@@ -1219,6 +1219,29 @@ unsafe extern "system" fn edit_subclass_proc(
                 }
             }
         }
+        WM_MOUSEWHEEL => {
+            if state.site_names.len() > 1 {
+                let delta = ((wparam >> 16) & 0xFFFF) as u16 as i16;
+                if delta != 0 {
+                    let count = state.site_names.len();
+                    if delta < 0 {
+                        state.selected_site_idx = (state.selected_site_idx + 1) % count;
+                    } else {
+                        state.selected_site_idx = (state.selected_site_idx + count - 1) % count;
+                    }
+                    state.target_text = state
+                        .site_names
+                        .get(state.selected_site_idx)
+                        .cloned()
+                        .unwrap_or_default();
+                    let parent = GetParent(hwnd);
+                    if !parent.is_null() {
+                        InvalidateRect(parent, null_mut(), 0);
+                    }
+                    return 0;
+                }
+            }
+        }
         _ => {}
     }
     let old = std::mem::transmute::<isize, WNDPROC>(state.edit_old_proc);
@@ -1289,6 +1312,26 @@ unsafe extern "system" fn card_wnd_proc(
             state.tracking_leave = false;
             if state.hover.take().is_some() {
                 InvalidateRect(hwnd, null_mut(), 0);
+            }
+            0
+        }
+        WM_MOUSEWHEEL => {
+            if state.site_names.len() > 1 {
+                let delta = ((wparam >> 16) & 0xFFFF) as u16 as i16;
+                if delta != 0 {
+                    let count = state.site_names.len();
+                    if delta < 0 {
+                        state.selected_site_idx = (state.selected_site_idx + 1) % count;
+                    } else {
+                        state.selected_site_idx = (state.selected_site_idx + count - 1) % count;
+                    }
+                    state.target_text = state
+                        .site_names
+                        .get(state.selected_site_idx)
+                        .cloned()
+                        .unwrap_or_default();
+                    InvalidateRect(hwnd, null_mut(), 0);
+                }
             }
             0
         }
