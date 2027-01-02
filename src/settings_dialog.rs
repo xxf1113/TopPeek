@@ -186,6 +186,8 @@ const ID_DAV_TOGGLE_PW: i32 = 351;
 const BOX_CLASS: &str = "TopHoverPanelHotkeyBox";
 const NAV_CLASS: &str = "TopHoverPanelNavItem";
 const SEG_CLASS: &str = "TopPeekSegmentedControl";
+const HOTZONE_PREVIEW_CLASS: &str = "TopPeekHotzonePreview";
+const SS_CENTERIMAGE_STYLE: u32 = 0x0000_0200;
 const WM_APP_SETTINGS_PAGE: u32 = WM_APP + 60;
 const EM_SETCUEBANNER: u32 = 0x1501;
 
@@ -396,6 +398,7 @@ struct SettingsState {
     site_tracking_leave: bool,
     // 分页：触发与动画
     hotzone_summary: HWND,
+    hotzone_preview_hover: bool,
     show_delay_edit: HWND,
     hide_delay_edit: HWND,
     anim_style_combo: HWND,
@@ -478,15 +481,6 @@ unsafe fn end_recording(state: &mut SettingsState) {
             InvalidateRect(hwnd, null_mut(), 0);
         }
     }
-}
-
-fn hot_zone_summary_text(start: f32, end: f32, px: i32) -> String {
-    format!(
-        "{}%~{}%，高度 {}px",
-        format_pct_value(start),
-        format_pct_value(end),
-        px
-    )
 }
 
 unsafe fn get_text(hwnd: HWND) -> String {
@@ -577,6 +571,24 @@ unsafe fn mk_static(parent: HWND, text: &str, x: i32, y: i32, w: i32, h: i32) ->
         to_wide("STATIC").as_ptr(),
         to_wide(text).as_ptr(),
         WS_CHILD | WS_VISIBLE,
+        x,
+        y,
+        w,
+        h,
+        parent,
+        null_mut(),
+        hinst,
+        null_mut(),
+    )
+}
+
+unsafe fn mk_static_vcenter(parent: HWND, text: &str, x: i32, y: i32, w: i32, h: i32) -> HWND {
+    let hinst = GetModuleHandleW(null_mut());
+    CreateWindowExW(
+        0,
+        to_wide("STATIC").as_ptr(),
+        to_wide(text).as_ptr(),
+        WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE_STYLE,
         x,
         y,
         w,
@@ -967,6 +979,291 @@ unsafe fn paint_toggle_switch(state: &SettingsState, dis: &DRAWITEMSTRUCT, entry
     }
 
     BitBlt(dis.hDC, rc.left, rc.top, w, h, mem_dc, 0, 0, SRCCOPY);
+    SelectObject(mem_dc, old_bmp);
+    DeleteObject(bmp);
+    DeleteDC(mem_dc);
+}
+
+unsafe fn mk_hotzone_preview(
+    state: &mut SettingsState,
+    pos: (i32, i32, i32, i32),
+) -> HWND {
+    let (x, y, w, h) = pos;
+    let hinst = GetModuleHandleW(null_mut());
+    let hwnd = CreateWindowExW(
+        0,
+        to_wide(HOTZONE_PREVIEW_CLASS).as_ptr(),
+        to_wide("").as_ptr(),
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+        x,
+        y,
+        w,
+        h,
+        state.dlg,
+        null_mut(),
+        hinst,
+        null_mut(),
+    );
+    if !hwnd.is_null() {
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, state as *mut SettingsState as isize);
+    }
+    hwnd
+}
+
+unsafe extern "system" fn hotzone_preview_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let state_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SettingsState;
+    if state_ptr.is_null() {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+    let state = &mut *state_ptr;
+    match msg {
+        WM_ERASEBKGND => 1,
+        WM_SETCURSOR => {
+            SetCursor(LoadCursorW(null_mut(), IDC_HAND));
+            1
+        }
+        WM_MOUSEMOVE => {
+            if !state.hotzone_preview_hover {
+                state.hotzone_preview_hover = true;
+                let mut tme: TRACKMOUSEEVENT = std::mem::zeroed();
+                tme.cbSize = std::mem::size_of::<TRACKMOUSEEVENT>() as u32;
+                tme.dwFlags = TME_LEAVE;
+                tme.hwndTrack = hwnd;
+                TrackMouseEvent(&mut tme);
+                InvalidateRect(hwnd, null_mut(), 0);
+            }
+            0
+        }
+        WM_MOUSELEAVE => {
+            if state.hotzone_preview_hover {
+                state.hotzone_preview_hover = false;
+                InvalidateRect(hwnd, null_mut(), 0);
+            }
+            0
+        }
+        WM_LBUTTONDOWN => {
+            let dlg = state.dlg;
+            windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
+                dlg,
+                WM_COMMAND,
+                ID_EDIT_HOTZONE as usize,
+                0,
+            );
+            0
+        }
+        WM_PAINT => {
+            let mut ps: PAINTSTRUCT = std::mem::zeroed();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            paint_hotzone_preview(hdc, hwnd, state);
+            EndPaint(hwnd, &mut ps);
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+unsafe fn paint_hotzone_preview(hdc: HDC, hwnd: HWND, state: &SettingsState) {
+    let mut rc: RECT = std::mem::zeroed();
+    GetClientRect(hwnd, &mut rc);
+    let w = (rc.right - rc.left).max(1);
+    let h = (rc.bottom - rc.top).max(1);
+    let mem_dc = CreateCompatibleDC(hdc);
+    let bmp = CreateCompatibleBitmap(hdc, w, h);
+    if mem_dc.is_null() || bmp.is_null() {
+        if !bmp.is_null() {
+            DeleteObject(bmp);
+        }
+        if !mem_dc.is_null() {
+            DeleteDC(mem_dc);
+        }
+        return;
+    }
+    let old_bmp = SelectObject(mem_dc, bmp);
+    let local = RECT {
+        left: 0,
+        top: 0,
+        right: w,
+        bottom: h,
+    };
+    FillRect(mem_dc, &local, state.card_brush);
+
+    let dpi = state.dpi;
+    let hovered = state.hotzone_preview_hover;
+    let (start_pct, end_pct, px_h) = state.hot_zone;
+
+    let accent_blue = if state.is_dark {
+        rgb(104, 158, 255)
+    } else {
+        rgb(52, 110, 230)
+    };
+    let bg_col = if hovered {
+        if state.is_dark {
+            rgb(35, 46, 66)
+        } else {
+            rgb(239, 244, 255)
+        }
+    } else {
+        blend_color(
+            state.card_col,
+            state.hover_col,
+            if state.is_dark { 0.85 } else { 0.65 },
+        )
+    };
+    let border_col = if hovered {
+        if state.is_dark {
+            rgb(96, 146, 240)
+        } else {
+            rgb(122, 165, 245)
+        }
+    } else {
+        state.border_col
+    };
+    let track_bg = if state.is_dark {
+        rgb(56, 61, 74)
+    } else {
+        rgb(218, 223, 232)
+    };
+
+    let pad_l = scale(10, dpi);
+    let track_w = scale(58, dpi);
+    let track_h = scale(7, dpi).max(5);
+    let track_x = pad_l as f32;
+    let track_y = ((h - track_h) as f32) * 0.5;
+
+    // 阶段 1：纯 GDI+ 绘制圆角外胶囊与顶部热区微缩示意条
+    let mut g: *mut GpGraphics = null_mut();
+    if GdipCreateFromHDC(mem_dc, &mut g) == 0 && !g.is_null() {
+        GdipSetSmoothingMode(g, SmoothingModeHighQuality);
+
+        // 外框胶囊
+        let mut outer_p: *mut GpPath = null_mut();
+        if GdipCreatePath(FillModeAlternate, &mut outer_p) == 0 && !outer_p.is_null() {
+            add_round_rect_path(
+                outer_p,
+                0.5,
+                0.5,
+                (w - 1).max(1) as f32,
+                (h - 1).max(1) as f32,
+                scale(7, dpi) as f32,
+            );
+            let mut fill_b: *mut GpSolidFill = null_mut();
+            if GdipCreateSolidFill(colorref_to_argb(bg_col), &mut fill_b) == 0
+                && !fill_b.is_null()
+            {
+                GdipFillPath(g, fill_b as *mut GpBrush, outer_p);
+                GdipDeleteBrush(fill_b as *mut GpBrush);
+            }
+            let mut border_p: *mut GpPen = null_mut();
+            if GdipCreatePen1(colorref_to_argb(border_col), 1.0, UnitPixel, &mut border_p) == 0
+                && !border_p.is_null()
+            {
+                GdipDrawPath(g, border_p, outer_p);
+                GdipDeletePen(border_p);
+            }
+            GdipDeletePath(outer_p);
+        }
+
+        // 屏幕顶边微缩轨道
+        let track_r = track_h as f32 * 0.5;
+        let mut trk_p: *mut GpPath = null_mut();
+        if GdipCreatePath(FillModeAlternate, &mut trk_p) == 0 && !trk_p.is_null() {
+            add_round_rect_path(trk_p, track_x, track_y, track_w as f32, track_h as f32, track_r);
+            let mut tfill: *mut GpSolidFill = null_mut();
+            if GdipCreateSolidFill(colorref_to_argb(track_bg), &mut tfill) == 0
+                && !tfill.is_null()
+            {
+                GdipFillPath(g, tfill as *mut GpBrush, trk_p);
+                GdipDeleteBrush(tfill as *mut GpBrush);
+            }
+            GdipDeletePath(trk_p);
+        }
+
+        // 当前热区高亮段
+        let s_frac = (start_pct / 100.0).clamp(0.0, 1.0);
+        let e_frac = (end_pct / 100.0).clamp(s_frac, 1.0);
+        let min_seg = scale(6, dpi) as f32;
+        let raw_w = (e_frac - s_frac) * track_w as f32;
+        let seg_w = raw_w.max(min_seg).min(track_w as f32);
+        let max_x = track_x + track_w as f32 - seg_w;
+        let seg_x = (track_x + s_frac * track_w as f32).clamp(track_x, max_x.max(track_x));
+        let mut seg_p: *mut GpPath = null_mut();
+        if GdipCreatePath(FillModeAlternate, &mut seg_p) == 0 && !seg_p.is_null() {
+            add_round_rect_path(seg_p, seg_x, track_y, seg_w, track_h as f32, track_r);
+            let mut sfill: *mut GpSolidFill = null_mut();
+            if GdipCreateSolidFill(colorref_to_argb(accent_blue), &mut sfill) == 0
+                && !sfill.is_null()
+            {
+                GdipFillPath(g, sfill as *mut GpBrush, seg_p);
+                GdipDeleteBrush(sfill as *mut GpBrush);
+            }
+            GdipDeletePath(seg_p);
+        }
+
+        GdipDeleteGraphics(g);
+    }
+
+    // 阶段 2：纯 GDI 绘制范围与高度文案（精确垂直居中，杜绝混绘）
+    let range_text = format!(
+        "{}%–{}%",
+        format_pct_value(start_pct),
+        format_pct_value(end_pct)
+    );
+    let height_text = format!("· {}px", px_h);
+    let text_x = pad_l + track_w + scale(10, dpi);
+    let text_r = w - scale(8, dpi);
+
+    SetBkMode(mem_dc, TRANSPARENT as i32);
+    let old_font = SelectObject(mem_dc, state.font);
+    SetTextColor(mem_dc, if hovered { accent_blue } else { state.text_col });
+    let mut range_w = to_wide(&range_text);
+    let mut r_sz: SIZE = std::mem::zeroed();
+    GetTextExtentPoint32W(
+        mem_dc,
+        range_w.as_ptr(),
+        (range_w.len() - 1) as i32,
+        &mut r_sz,
+    );
+    let mut range_rc = RECT {
+        left: text_x,
+        top: 0,
+        right: (text_x + r_sz.cx + scale(2, dpi)).min(text_r),
+        bottom: h,
+    };
+    DrawTextW(
+        mem_dc,
+        range_w.as_mut_ptr(),
+        -1,
+        &mut range_rc,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+    );
+
+    let sub_x = range_rc.right + scale(4, dpi);
+    if sub_x < text_r {
+        SelectObject(mem_dc, state.small_font);
+        SetTextColor(mem_dc, state.muted_col);
+        let mut h_w = to_wide(&height_text);
+        let mut h_rc = RECT {
+            left: sub_x,
+            top: 0,
+            right: text_r,
+            bottom: h,
+        };
+        DrawTextW(
+            mem_dc,
+            h_w.as_mut_ptr(),
+            -1,
+            &mut h_rc,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+        );
+    }
+
+    SelectObject(mem_dc, old_font);
+    BitBlt(hdc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY);
     SelectObject(mem_dc, old_bmp);
     DeleteObject(bmp);
     DeleteDC(mem_dc);
@@ -3661,8 +3958,10 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
         let inner_r = content_x + content_w - pad_x;
         let seg_h = scale(28, dpi);
         let lbl_w = scale(88, dpi);
-        let compact_w = scale(60, dpi);
-        let ms_w = scale(24, dpi);
+        let compact_w = scale(58, dpi);
+        let ms_w = scale(22, dpi);
+        let unit_sp = scale(6, dpi);
+        let hint_gap = scale(12, dpi);
 
         // 卡片 1：外观与布局（4 行：主题 / 面板尺寸 / 水平位置 / 顶栏高度）
         let c1_top = st.card.top + scale(82, dpi);
@@ -3681,7 +3980,7 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
 
         // Row 0: 主题
         let r0 = c1_top;
-        let theme_lbl = mk_static(
+        let theme_lbl = mk_static_vcenter(
             dlg,
             "主题",
             inner_l,
@@ -3724,7 +4023,7 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
 
         // Row 1: 面板尺寸（宽度下拉 + 高度输入）
         let r1 = c1_top + row;
-        let size_lbl = mk_static(
+        let size_lbl = mk_static_vcenter(
             dlg,
             "面板尺寸",
             inner_l,
@@ -3734,21 +4033,21 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
         );
         register_control(st, size_lbl, p1, false, false);
 
-        let pct_w = scale(20, dpi);
+        let pct_w = scale(16, dpi);
         let h_edit_w = scale(54, dpi);
-        let short_lbl_w = scale(18, dpi);
-        let pair_gap = scale(14, dpi);
-        let sub_gap = scale(5, dpi);
+        let short_lbl_w = scale(16, dpi);
+        let pair_gap = scale(16, dpi);
+        let sub_gap = scale(6, dpi);
 
         let pct_x = inner_r - pct_w;
-        let h_edit_x = pct_x - unit_gap - h_edit_w;
+        let h_edit_x = pct_x - unit_sp - h_edit_w;
         let h_tag_x = h_edit_x - sub_gap - short_lbl_w;
 
-        let width_combo_w = scale(144, dpi);
+        let width_combo_w = scale(124, dpi);
         let w_combo_x = h_tag_x - pair_gap - width_combo_w;
         let w_tag_x = w_combo_x - sub_gap - short_lbl_w;
 
-        let w_tag = mk_static(
+        let w_tag = mk_static_vcenter(
             dlg,
             "宽",
             w_tag_x,
@@ -3802,7 +4101,7 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
         st.width_combo = width_combo;
         st.width_items = width_items;
 
-        let h_tag = mk_static(
+        let h_tag = mk_static_vcenter(
             dlg,
             "高",
             h_tag_x,
@@ -3816,7 +4115,7 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
         register_edit(st, height_edit, height_pos, p1);
         register_control(st, height_edit, p1, false, false);
         st.height_edit = height_edit;
-        let pct_sign = mk_static(
+        let pct_sign = mk_static_vcenter(
             dlg,
             "%",
             pct_x,
@@ -3828,7 +4127,7 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
 
         // Row 2: 水平位置（预设走分段胶囊；自定义非预设值回退圆角下拉框不丢配置）
         let r2 = c1_top + row * 2;
-        let pos_lbl = mk_static(
+        let pos_lbl = mk_static_vcenter(
             dlg,
             "水平位置",
             inner_l,
@@ -3896,7 +4195,7 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
 
         // Row 3: 顶栏高度
         let r3 = c1_top + row * 3;
-        let tb_lbl = mk_static(
+        let tb_lbl = mk_static_vcenter(
             dlg,
             "顶栏高度",
             inner_l,
@@ -3905,9 +4204,9 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
             label_h,
         );
         register_control(st, tb_lbl, p1, false, false);
-        let hint_w = scale(88, dpi);
-        let unit_w = scale(30, dpi);
-        let tb_edit_x = inner_r - hint_w - unit_gap - unit_w - unit_gap - compact_w;
+        let hint_w = scale(86, dpi);
+        let unit_w = scale(26, dpi);
+        let tb_edit_x = inner_r - hint_w - hint_gap - unit_w - unit_sp - compact_w;
         let tabbar_pos = (tb_edit_x, r3 + (row - ctrl_h) / 2, compact_w, ctrl_h);
         let tabbar_edit = mk_edit(
             dlg,
@@ -3919,16 +4218,16 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
         register_edit(st, tabbar_edit, tabbar_pos, p1);
         register_control(st, tabbar_edit, p1, false, false);
         st.tabbar_edit = tabbar_edit;
-        let dip_lbl = mk_static(
+        let dip_lbl = mk_static_vcenter(
             dlg,
             "DIP",
-            tb_edit_x + compact_w + unit_gap,
+            tb_edit_x + compact_w + unit_sp,
             r3 + (row - label_h) / 2,
             unit_w,
             label_h,
         );
         register_control(st, dip_lbl, p1, true, true);
-        let tabbar_hint = mk_static(
+        let tabbar_hint = mk_static_vcenter(
             dlg,
             "0 = 隐藏顶栏",
             inner_r - hint_w,
@@ -3953,9 +4252,9 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
             dividers: vec![c2_top + row],
         });
 
-        // Row 0: 触发热区 + 摘要胶囊 + 可视化调节按钮
+        // Row 0: 触发热区 + 微缩可视化预览胶囊 + 调节热区按钮
         let t0 = c2_top;
-        let hz_lbl = mk_static(
+        let hz_lbl = mk_static_vcenter(
             dlg,
             "触发热区",
             inner_l,
@@ -3964,32 +4263,30 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
             label_h,
         );
         register_control(st, hz_lbl, p1, false, false);
-        let zone_btn_w = scale(122, dpi);
+        let zone_btn_w = scale(96, dpi);
         let zone_btn = mk_button(
             dlg,
-            "可视化调节...",
+            "调节热区",
             (inner_r - zone_btn_w, t0 + (row - btn_h) / 2, zone_btn_w, btn_h),
             ID_EDIT_HOTZONE,
         );
         register_control(st, zone_btn, p1, false, false);
         register_button_icon(st, zone_btn, ButtonKind::Secondary, Some(BtnIcon::Sliders));
 
-        let pill_r = inner_r - zone_btn_w - scale(10, dpi);
-        let pill_l = (inner_l + lbl_w).min(pill_r - scale(80, dpi));
-        let zone_summary = mk_static(
-            dlg,
-            &hot_zone_summary_text(hot_zone.0, hot_zone.1, hot_zone.2),
-            pill_l + scale(8, dpi),
-            t0 + (row - label_h) / 2,
-            (pill_r - pill_l - scale(16, dpi)).max(40),
-            label_h,
+        let pill_gap = scale(8, dpi);
+        let pill_w = scale(226, dpi).min(inner_r - zone_btn_w - pill_gap - (inner_l + lbl_w));
+        let pill_x = inner_r - zone_btn_w - pill_gap - pill_w;
+        let zone_preview = mk_hotzone_preview(
+            st,
+            (pill_x, t0 + (row - btn_h) / 2, pill_w, btn_h),
         );
-        register_control(st, zone_summary, p1, true, false);
-        st.hotzone_summary = zone_summary;
+        register_control(st, zone_preview, p1, false, false);
+        st.hotzone_summary = zone_preview;
+        let _ = hot_zone;
 
         // Row 1: 悬停延迟（弹出 + 收起并排）
         let t1 = c2_top + row;
-        let delay_lbl = mk_static(
+        let delay_lbl = mk_static_vcenter(
             dlg,
             "悬停延迟",
             inner_l,
@@ -3999,16 +4296,16 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
         );
         register_control(st, delay_lbl, p1, false, false);
 
-        let tag_w = scale(32, dpi);
+        let tag_w = scale(30, dpi);
         let hd_ms_x = inner_r - ms_w;
-        let hd_edit_x = hd_ms_x - unit_gap - compact_w;
+        let hd_edit_x = hd_ms_x - unit_sp - compact_w;
         let hd_tag_x = hd_edit_x - sub_gap - tag_w;
 
         let sd_ms_x = hd_tag_x - pair_gap - ms_w;
-        let sd_edit_x = sd_ms_x - unit_gap - compact_w;
+        let sd_edit_x = sd_ms_x - unit_sp - compact_w;
         let sd_tag_x = sd_edit_x - sub_gap - tag_w;
 
-        let sd_tag = mk_static(
+        let sd_tag = mk_static_vcenter(
             dlg,
             "触发",
             sd_tag_x,
@@ -4022,7 +4319,7 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
         register_edit(st, show_delay_edit, sd_pos, p1);
         register_control(st, show_delay_edit, p1, false, false);
         st.show_delay_edit = show_delay_edit;
-        let sd_ms = mk_static(
+        let sd_ms = mk_static_vcenter(
             dlg,
             "ms",
             sd_ms_x,
@@ -4032,7 +4329,7 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
         );
         register_control(st, sd_ms, p1, true, true);
 
-        let hd_tag = mk_static(
+        let hd_tag = mk_static_vcenter(
             dlg,
             "收起",
             hd_tag_x,
@@ -4046,7 +4343,7 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
         register_edit(st, hide_delay_edit, hd_pos, p1);
         register_control(st, hide_delay_edit, p1, false, false);
         st.hide_delay_edit = hide_delay_edit;
-        let hd_ms = mk_static(
+        let hd_ms = mk_static_vcenter(
             dlg,
             "ms",
             hd_ms_x,
@@ -4073,7 +4370,7 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
 
         // Row 0: 动画风格
         let a0 = c3_top;
-        let as_lbl = mk_static(
+        let as_lbl = mk_static_vcenter(
             dlg,
             "动画风格",
             inner_l,
@@ -4082,7 +4379,7 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
             label_h,
         );
         register_control(st, as_lbl, p1, false, false);
-        let anim_combo_w = scale(200, dpi);
+        let anim_combo_w = scale(204, dpi);
         let anim_combo = mk_combo(
             dlg,
             inner_r - anim_combo_w,
@@ -4106,7 +4403,7 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
 
         // Row 1: 动画时长
         let a1 = c3_top + row;
-        let ad_lbl = mk_static(
+        let ad_lbl = mk_static_vcenter(
             dlg,
             "动画时长",
             inner_l,
@@ -4115,24 +4412,24 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
             label_h,
         );
         register_control(st, ad_lbl, p1, false, false);
-        let anim_hint_w = scale(80, dpi);
-        let ad_edit_x = inner_r - anim_hint_w - unit_gap - ms_w - unit_gap - compact_w;
+        let anim_hint_w = scale(76, dpi);
+        let ad_edit_x = inner_r - anim_hint_w - hint_gap - ms_w - unit_sp - compact_w;
         let ad_pos = (ad_edit_x, a1 + (row - ctrl_h) / 2, compact_w, ctrl_h);
         let anim_duration_edit =
             mk_edit(dlg, &cfg.anim_duration_ms.to_string(), ad_pos, true, dpi);
         register_edit(st, anim_duration_edit, ad_pos, p1);
         register_control(st, anim_duration_edit, p1, false, false);
         st.anim_duration_edit = anim_duration_edit;
-        let ad_ms = mk_static(
+        let ad_ms = mk_static_vcenter(
             dlg,
             "ms",
-            ad_edit_x + compact_w + unit_gap,
+            ad_edit_x + compact_w + unit_sp,
             a1 + (row - label_h) / 2,
             ms_w,
             label_h,
         );
         register_control(st, ad_ms, p1, true, true);
-        let anim_hint = mk_static(
+        let anim_hint = mk_static_vcenter(
             dlg,
             "0 = 无动画",
             inner_r - anim_hint_w,
@@ -5008,6 +5305,15 @@ pub fn show_settings_dialog(
         swc.lpszClassName = seg_class.as_ptr();
         RegisterClassExW(&swc);
 
+        let hz_class = to_wide(HOTZONE_PREVIEW_CLASS);
+        let mut hwc: WNDCLASSEXW = std::mem::zeroed();
+        hwc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
+        hwc.lpfnWndProc = Some(hotzone_preview_proc);
+        hwc.hInstance = hinst;
+        hwc.hCursor = LoadCursorW(null_mut(), IDC_HAND);
+        hwc.lpszClassName = hz_class.as_ptr();
+        RegisterClassExW(&hwc);
+
         let font = create_dialog_font(dpi, 14, FW_NORMAL as i32);
         let bold_font = create_dialog_font(dpi, 14, FW_BOLD as i32);
         let small_font = create_dialog_font(dpi, 12, FW_NORMAL as i32);
@@ -5118,6 +5424,7 @@ pub fn show_settings_dialog(
             site_hover_btn: None,
             site_tracking_leave: false,
             hotzone_summary: null_mut(),
+            hotzone_preview_hover: false,
             show_delay_edit: null_mut(),
             hide_delay_edit: null_mut(),
             anim_style_combo: null_mut(),
@@ -6434,9 +6741,9 @@ unsafe fn handle_edit_hotzone(hwnd: HWND, state_ptr: *mut SettingsState) {
         let (s, e, px) = normalize_hot_zone(res.start_pct, res.end_pct, res.hot_zone_px);
         let state = &mut *state_ptr;
         state.hot_zone = (s, e, px);
-        let text = hot_zone_summary_text(s, e, px);
-        SetWindowTextW(state.hotzone_summary, to_wide(&text).as_ptr());
-        InvalidateRect(state.hotzone_summary, null_mut(), 1);
+        if !state.hotzone_summary.is_null() {
+            InvalidateRect(state.hotzone_summary, null_mut(), 0);
+        }
     }
     force_foreground_window(hwnd);
 }
@@ -10949,44 +11256,6 @@ unsafe extern "system" fn settings_dialog_proc(
             }
             DeleteObject(div_brush);
 
-            // 触发热区摘要浅灰圆角胶囊
-            if state.page == PAGE_APPEARANCE
-                && !state.hotzone_summary.is_null()
-                && IsWindowVisible(state.hotzone_summary) != 0
-                && has_g
-            {
-                let mut hrc: RECT = std::mem::zeroed();
-                GetWindowRect(state.hotzone_summary, &mut hrc);
-                let mut tl = windows_sys::Win32::Foundation::POINT {
-                    x: hrc.left,
-                    y: hrc.top,
-                };
-                let mut br = windows_sys::Win32::Foundation::POINT {
-                    x: hrc.right,
-                    y: hrc.bottom,
-                };
-                windows_sys::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut tl);
-                windows_sys::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut br);
-                let px = scale(8, state.dpi);
-                let py = scale(3, state.dpi);
-                let pill_l = (tl.x - px) as f32;
-                let pill_t = (tl.y - py) as f32;
-                let pill_w = ((br.x + px) - (tl.x - px)).max(1) as f32;
-                let pill_h = ((br.y + py) - (tl.y - py)).max(1) as f32;
-                let mut pp: *mut GpPath = null_mut();
-                if GdipCreatePath(FillModeAlternate, &mut pp) == 0 && !pp.is_null() {
-                    add_round_rect_path(pp, pill_l, pill_t, pill_w, pill_h, scale(6, state.dpi) as f32);
-                    let mut pfill: *mut GpSolidFill = null_mut();
-                    if GdipCreateSolidFill(colorref_to_argb(state.hover_col), &mut pfill) == 0
-                        && !pfill.is_null()
-                    {
-                        GdipFillPath(g, pfill as *mut GpBrush, pp);
-                        GdipDeleteBrush(pfill as *mut GpBrush);
-                    }
-                    GdipDeletePath(pp);
-                }
-            }
-
             // CalloutBox 提示栏
             for box_item in &state.callout_boxes {
                 if box_item.page != state.page {
@@ -11109,12 +11378,6 @@ unsafe extern "system" fn settings_dialog_proc(
         WM_CTLCOLORSTATIC => {
             let hdc = wparam as HDC;
             let ctrl = lparam as HWND;
-            let is_hotzone_pill = ctrl == state.hotzone_summary && state.page == PAGE_APPEARANCE;
-            if is_hotzone_pill {
-                SetBkMode(hdc, TRANSPARENT as i32);
-                SetTextColor(hdc, state.text_col);
-                return GetStockObject(NULL_BRUSH) as LRESULT;
-            }
             SetBkColor(hdc, state.card_col);
             SetTextColor(
                 hdc,
