@@ -6,9 +6,13 @@ use crate::tab_switcher::{
 };
 use crate::tabbar::to_wide;
 use std::ptr::null_mut;
-use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+use windows::core::VARIANT;
+use windows::Win32::Foundation::HWND as WinHwnd;
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER, SAFEARRAY};
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationTextPattern, UIA_TextPatternId,
+    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern,
+    IUIAutomationTextRange, TreeScope_Subtree, UIA_ControlTypePropertyId,
+    UIA_DocumentControlTypeId, UIA_TextPatternId,
 };
 use windows_sys::Win32::Foundation::{GlobalFree, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
@@ -44,9 +48,9 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     GetClassNameW, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetMessageW, GetParent,
-    GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsWindow,
-    LoadCursorW, PostQuitMessage, RegisterClassExW, SendMessageW, SetCursor,
-    SetForegroundWindow, SetWindowLongPtrW, ShowWindow, TranslateMessage, CREATESTRUCTW,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+    GetWindowThreadProcessId, IsWindow, LoadCursorW, PostQuitMessage, RegisterClassExW,
+    SendMessageW, SetCursor, SetForegroundWindow, SetWindowLongPtrW, ShowWindow, TranslateMessage, CREATESTRUCTW,
     CS_DROPSHADOW, DLGC_WANTALLKEYS, EC_LEFTMARGIN, EC_RIGHTMARGIN, ES_AUTOHSCROLL, GUITHREADINFO,
     GWLP_USERDATA, GWLP_WNDPROC, IDC_ARROW, IDC_HAND, MSG, SW_SHOW, WA_INACTIVE, WM_ACTIVATE,
     WM_CANCELMODE, WM_CHAR, WM_CLOSE, WM_CREATE, WM_CTLCOLOREDIT, WM_DESTROY, WM_ERASEBKGND,
@@ -76,8 +80,230 @@ pub enum SelectionCardOutcome {
 }
 
 // ---------------------------------------------------------------------------
-// 双层静默获取选中文字
+// 三层静默获取选中文字（聚焦 UIA → 前台可见失焦 Document UIA → 剪贴板兜底）
 // ---------------------------------------------------------------------------
+
+#[link(name = "oleaut32")]
+extern "system" {
+    fn SafeArrayGetLBound(psa: *const SAFEARRAY, ndim: u32, pllbound: *mut i32) -> i32;
+    fn SafeArrayGetUBound(psa: *const SAFEARRAY, ndim: u32, plubound: *mut i32) -> i32;
+    fn SafeArrayAccessData(psa: *const SAFEARRAY, ppvdata: *mut *mut std::ffi::c_void) -> i32;
+    fn SafeArrayUnaccessData(psa: *const SAFEARRAY) -> i32;
+    fn SafeArrayDestroy(psa: *mut SAFEARRAY) -> i32;
+}
+
+const MAX_UIA_DOCUMENTS_TO_SCAN: i32 = 32;
+
+fn clip_rect_to_window(
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    win: RECT,
+) -> Option<(f64, f64, f64, f64)> {
+    if !x.is_finite() || !y.is_finite() || !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0
+    {
+        return None;
+    }
+    let left = x.max(win.left as f64);
+    let top = y.max(win.top as f64);
+    let right = (x + w).min(win.right as f64);
+    let bottom = (y + h).min(win.bottom as f64);
+    if right > left && bottom > top {
+        Some((left, top, right, bottom))
+    } else {
+        None
+    }
+}
+
+fn point_to_box_dist_sq(px: f64, py: f64, left: f64, top: f64, right: f64, bottom: f64) -> f64 {
+    let cx = px.clamp(left, right);
+    let cy = py.clamp(top, bottom);
+    let dx = px - cx;
+    let dy = py - cy;
+    dx * dx + dy * dy
+}
+
+fn visible_selection_distance(
+    rects: &[(f64, f64, f64, f64)],
+    win: RECT,
+    cursor: Option<POINT>,
+) -> Option<f64> {
+    let mut best: Option<f64> = None;
+    for &(x, y, w, h) in rects {
+        if let Some((l, t, r, b)) = clip_rect_to_window(x, y, w, h, win) {
+            let d = match cursor {
+                Some(pt) => point_to_box_dist_sq(pt.x as f64, pt.y as f64, l, t, r, b),
+                None => 0.0,
+            };
+            best = Some(match best {
+                Some(cur) => cur.min(d),
+                None => d,
+            });
+        }
+    }
+    best
+}
+
+fn uia_rect_intersects_window(doc: windows::Win32::Foundation::RECT, win: RECT) -> bool {
+    doc.right > doc.left
+        && doc.bottom > doc.top
+        && doc.right > win.left
+        && doc.left < win.right
+        && doc.bottom > win.top
+        && doc.top < win.bottom
+}
+
+unsafe fn read_text_range_rects(range: &IUIAutomationTextRange) -> Vec<(f64, f64, f64, f64)> {
+    let Ok(psa) = range.GetBoundingRectangles() else {
+        return Vec::new();
+    };
+    if psa.is_null() {
+        return Vec::new();
+    }
+    let mut rects = Vec::new();
+    if (*psa).cDims == 1 && (*psa).cbElements == std::mem::size_of::<f64>() as u32 {
+        let mut lb = 0i32;
+        let mut ub = -1i32;
+        if SafeArrayGetLBound(psa, 1, &mut lb) >= 0
+            && SafeArrayGetUBound(psa, 1, &mut ub) >= 0
+            && ub >= lb
+        {
+            let count = (ub - lb + 1) as usize;
+            if count >= 4 {
+                let mut data: *mut std::ffi::c_void = null_mut();
+                if SafeArrayAccessData(psa, &mut data) >= 0 && !data.is_null() {
+                    let slice = std::slice::from_raw_parts(data as *const f64, count);
+                    for chunk in slice.chunks_exact(4) {
+                        let (x, y, w, h) = (chunk[0], chunk[1], chunk[2], chunk[3]);
+                        if x.is_finite()
+                            && y.is_finite()
+                            && w.is_finite()
+                            && h.is_finite()
+                            && w > 0.0
+                            && h > 0.0
+                        {
+                            rects.push((x, y, w, h));
+                        }
+                    }
+                    SafeArrayUnaccessData(psa);
+                }
+            }
+        }
+    }
+    SafeArrayDestroy(psa);
+    rects
+}
+
+unsafe fn extract_uia_selection(
+    el: &IUIAutomationElement,
+    visible_in: Option<RECT>,
+    cursor: Option<POINT>,
+) -> Option<(String, f64)> {
+    let pattern = el
+        .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+        .ok()?;
+    let selection = pattern.GetSelection().ok()?;
+    let count = selection.Length().ok()?;
+    if count <= 0 {
+        return None;
+    }
+    let mut out = String::new();
+    let mut best_dist = f64::INFINITY;
+    let mut any_visible = visible_in.is_none();
+    for i in 0..count {
+        let Ok(range) = selection.GetElement(i) else {
+            continue;
+        };
+        if let Some(win) = visible_in {
+            let rects = read_text_range_rects(&range);
+            let Some(dist) = visible_selection_distance(&rects, win, cursor) else {
+                continue;
+            };
+            any_visible = true;
+            best_dist = best_dist.min(dist);
+        }
+        if let Ok(text) = range.GetText(8192) {
+            out.push_str(&text.to_string());
+        }
+    }
+    if !any_visible {
+        return None;
+    }
+    let trimmed = out.trim();
+    if trimmed.chars().count() >= 2 {
+        Some((trimmed.to_string(), if best_dist.is_finite() { best_dist } else { 0.0 }))
+    } else {
+        None
+    }
+}
+
+unsafe fn is_shell_window(hwnd: HWND) -> bool {
+    let cls = class_name_of(hwnd);
+    ["Progman", "WorkerW", "CabinetWClass"]
+        .iter()
+        .any(|c| cls.eq_ignore_ascii_case(c))
+}
+
+/// 扫描前台窗口内可见的 `Document` 元素（例如 Readest 等应用的嵌套 iframe），
+/// 读取因浮动工具条抢焦点而变灰的失焦选区，并要求选区矩形落当前窗口视口内。
+unsafe fn capture_unfocused_document_via_uia(automation: &IUIAutomation) -> Option<String> {
+    let fg = GetForegroundWindow();
+    if fg.is_null() || is_shell_window(fg) {
+        return None;
+    }
+    let mut win_rect: RECT = std::mem::zeroed();
+    if GetWindowRect(fg, &mut win_rect) == 0
+        || win_rect.right <= win_rect.left
+        || win_rect.bottom <= win_rect.top
+    {
+        return None;
+    }
+    let mut pt = POINT { x: 0, y: 0 };
+    let cursor = if GetCursorPos(&mut pt) != 0 {
+        Some(pt)
+    } else {
+        None
+    };
+
+    let root = automation.ElementFromHandle(WinHwnd(fg)).ok()?;
+    let cond = automation
+        .CreatePropertyCondition(
+            UIA_ControlTypePropertyId,
+            &VARIANT::from(UIA_DocumentControlTypeId.0),
+        )
+        .ok()?;
+    let docs = root.FindAll(TreeScope_Subtree, &cond).ok()?;
+    let count = docs.Length().ok()?.min(MAX_UIA_DOCUMENTS_TO_SCAN);
+
+    let mut best: Option<(String, f64)> = None;
+    for i in 0..count {
+        let Ok(doc) = docs.GetElement(i) else {
+            continue;
+        };
+        if doc.CurrentIsOffscreen().map(|b| b.as_bool()).unwrap_or(false) {
+            continue;
+        }
+        if let Ok(doc_rc) = doc.CurrentBoundingRectangle() {
+            if !uia_rect_intersects_window(doc_rc, win_rect) {
+                continue;
+            }
+        }
+        if let Some((text, dist)) = extract_uia_selection(&doc, Some(win_rect), cursor) {
+            let replace = match &best {
+                None => true,
+                Some((_, best_dist)) => dist < *best_dist,
+            };
+            if replace {
+                best = Some((text, dist));
+                if dist == 0.0 {
+                    break;
+                }
+            }
+        }
+    }
+    best.map(|(text, _)| text)
+}
 
 fn capture_via_uia() -> Option<String> {
     unsafe {
@@ -87,26 +313,12 @@ fn capture_via_uia() -> Option<String> {
             CLSCTX_INPROC_SERVER,
         )
         .ok()?;
-        let focused = automation.GetFocusedElement().ok()?;
-        let pattern = focused
-            .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
-            .ok()?;
-        let selection = pattern.GetSelection().ok()?;
-        let count = selection.Length().ok()?;
-        let mut out = String::new();
-        for i in 0..count {
-            if let Ok(range) = selection.GetElement(i) {
-                if let Ok(text) = range.GetText(8192) {
-                    out.push_str(&text.to_string());
-                }
+        if let Ok(focused) = automation.GetFocusedElement() {
+            if let Some((text, _)) = extract_uia_selection(&focused, None, None) {
+                return Some(text);
             }
         }
-        let trimmed = out.trim();
-        if trimmed.chars().count() >= 2 {
-            Some(trimmed.to_string())
-        } else {
-            None
-        }
+        capture_unfocused_document_via_uia(&automation)
     }
 }
 
@@ -129,11 +341,7 @@ unsafe fn should_skip_clipboard_probe() -> bool {
     if fg.is_null() {
         return false;
     }
-    let cls = class_name_of(fg);
-    let is_shell = ["Progman", "WorkerW", "CabinetWClass"]
-        .iter()
-        .any(|c| cls.eq_ignore_ascii_case(c));
-    if !is_shell {
+    if !is_shell_window(fg) {
         return false;
     }
     let tid = GetWindowThreadProcessId(fg, null_mut());
@@ -1886,5 +2094,55 @@ pub fn show_selection_card(
         DeleteObject(bg_brush);
         DeleteObject(edit_brush);
         outcome
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn visible_selection_distance_filters_offscreen_and_ranks_by_cursor() {
+        let win = RECT {
+            left: 0,
+            top: 0,
+            right: 2560,
+            bottom: 1440,
+        };
+        // Completely offscreen rects (e.g. previous/next EPUB page) must be rejected.
+        let offscreen = vec![(-800.0, 200.0, 600.0, 40.0), (2600.0, 200.0, 400.0, 40.0)];
+        assert_eq!(
+            visible_selection_distance(&offscreen, win, Some(POINT { x: 1500, y: 500 })),
+            None
+        );
+
+        // Zero/invalid size rects must be rejected.
+        let degenerate = vec![(100.0, 100.0, 0.0, 20.0), (100.0, 100.0, 20.0, -5.0)];
+        assert_eq!(
+            visible_selection_distance(&degenerate, win, Some(POINT { x: 100, y: 100 })),
+            None
+        );
+
+        // Cursor inside visible rect has distance 0.
+        let onscreen = vec![(1440.0, 542.0, 950.0, 46.0)];
+        assert_eq!(
+            visible_selection_distance(&onscreen, win, Some(POINT { x: 1600, y: 560 })),
+            Some(0.0)
+        );
+
+        // Closer visible selection ranks ahead of farther visible selection.
+        let near = visible_selection_distance(
+            &[(1440.0, 542.0, 200.0, 40.0)],
+            win,
+            Some(POINT { x: 1500, y: 500 }),
+        )
+        .unwrap();
+        let far = visible_selection_distance(
+            &[(200.0, 100.0, 200.0, 40.0)],
+            win,
+            Some(POINT { x: 1500, y: 500 }),
+        )
+        .unwrap();
+        assert!(near < far);
     }
 }
