@@ -20,8 +20,10 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::Graphics::GdiPlus::{
     FillModeAlternate, GdipAddPathArc, GdipClosePathFigure, GdipCreateFromHDC, GdipCreatePath,
     GdipCreatePen1, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics, GdipDeletePath,
-    GdipDeletePen, GdipDrawPath, GdipFillPath, GdipSetSmoothingMode, GpBrush, GpGraphics, GpPath,
-    GpPen, GpSolidFill, SmoothingModeHighQuality, UnitPixel,
+    GdipDeletePen, GdipDrawLine, GdipDrawLines, GdipDrawPath, GdipFillPath, GdipSetPenEndCap,
+    GdipSetPenLineJoin, GdipSetPenStartCap, GdipSetSmoothingMode, GpBrush, GpGraphics, GpPath,
+    GpPen, GpSolidFill, LineCapRound, LineJoinRound, PointF as GpPointF, SmoothingModeHighQuality,
+    UnitPixel,
 };
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
@@ -606,7 +608,7 @@ unsafe fn build_layout(
 
     let input_top = preview_rect.bottom + gap;
     let input_h = scale(36, dpi);
-    let send_w = scale(58, dpi);
+    let send_w = input_h;
     let input_gap = scale(8, dpi);
     let send_rect = RECT {
         left: width - pad_x - send_w,
@@ -650,8 +652,8 @@ unsafe fn build_layout(
     };
 
     let chip_gap = scale(6, dpi);
-    let chip_pad_l = scale(6, dpi);
-    let chip_pad_r = scale(9, dpi);
+    let chip_pad_l = scale(5, dpi);
+    let chip_pad_r = scale(8, dpi);
     let kbd_sz = scale(15, dpi);
     let kbd_gap = scale(5, dpi);
     let mut chip_rects = Vec::new();
@@ -1002,7 +1004,52 @@ unsafe fn paint_card(hdc: HDC, state: &CardState) {
             send_fill,
             None,
         );
+        // 绘制发送按钮纸飞机矢量图标
+        {
+            let u = dpi as f32 / 96.0;
+            let cx = (state.send_rect.left + state.send_rect.right) as f32 * 0.5 + 0.4 * u;
+            let cy = (state.send_rect.top + state.send_rect.bottom) as f32 * 0.5;
+            let mut pen: *mut GpPen = null_mut();
+            if GdipCreatePen1(
+                colorref_to_argb(pal.primary_fg),
+                (1.7 * u).max(1.4),
+                UnitPixel,
+                &mut pen,
+            ) == 0
+                && !pen.is_null()
+            {
+                GdipSetPenStartCap(pen, LineCapRound);
+                GdipSetPenEndCap(pen, LineCapRound);
+                GdipSetPenLineJoin(pen, LineJoinRound);
+                let pts = [
+                    GpPointF {
+                        X: cx - 6.0 * u,
+                        Y: cy - 5.2 * u,
+                    },
+                    GpPointF {
+                        X: cx + 6.4 * u,
+                        Y: cy,
+                    },
+                    GpPointF {
+                        X: cx - 6.0 * u,
+                        Y: cy + 5.2 * u,
+                    },
+                    GpPointF {
+                        X: cx - 3.6 * u,
+                        Y: cy,
+                    },
+                    GpPointF {
+                        X: cx - 6.0 * u,
+                        Y: cy - 5.2 * u,
+                    },
+                ];
+                GdipDrawLines(g, pen, pts.as_ptr(), pts.len() as i32);
+                GdipDrawLine(g, pen, cx - 3.6 * u, cy, cx + 1.4 * u, cy);
+                GdipDeletePen(pen);
+            }
+        }
 
+        let chip_radius = scale(6, dpi) as f32;
         for (i, rc) in state.chip_rects.iter().enumerate() {
             let hovered = state.hover == Some(CardHover::Chip(i));
             let chip_h = (rc.bottom - rc.top - 1) as f32;
@@ -1012,7 +1059,7 @@ unsafe fn paint_card(hdc: HDC, state: &CardState) {
                 rc.top as f32 + 0.5,
                 (rc.right - rc.left - 1) as f32,
                 chip_h,
-                chip_h * 0.5,
+                chip_radius,
                 if hovered { pal.hover } else { pal.preview_bg },
                 Some(pal.border),
             );
@@ -1040,7 +1087,7 @@ unsafe fn paint_card(hdc: HDC, state: &CardState) {
                 state.target_rect.top as f32 + 0.5,
                 (state.target_rect.right - state.target_rect.left - 1) as f32,
                 th,
-                th * 0.5,
+                chip_radius,
                 if hovered { pal.hover } else { pal.preview_bg },
                 Some(pal.border),
             );
@@ -1086,13 +1133,6 @@ unsafe fn paint_card(hdc: HDC, state: &CardState) {
             style: TextStyle::Preview,
         });
     }
-    text_tasks.push(TextTask {
-        rc: state.send_rect,
-        text: to_wide("发送"),
-        color: pal.primary_fg,
-        small: false,
-        style: TextStyle::SingleCenter,
-    });
     for (i, rc) in state.chip_rects.iter().enumerate() {
         if let (Some(krc), Some(kstr)) = (state.chip_kbd_rects.get(i), state.chip_keys.get(i)) {
             text_tasks.push(TextTask {
