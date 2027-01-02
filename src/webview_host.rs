@@ -60,7 +60,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindow, GetWindowLongPtrW,
-    GetWindowRect, IsWindow, LoadCursorW, PostMessageW, RegisterClassExW, SetForegroundWindow,
+    GetWindowRect, IsWindow, IsWindowVisible, LoadCursorW, PostMessageW, RegisterClassExW, SetForegroundWindow,
     SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow, CREATESTRUCTW,
     GWLP_USERDATA, GW_OWNER, HWND_TOPMOST, IDC_ARROW, LWA_ALPHA, SWP_NOACTIVATE, SWP_NOZORDER,
     SW_HIDE, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, WM_APP, WM_CLOSE, WM_CREATE, WM_DESTROY,
@@ -1303,6 +1303,9 @@ pub fn is_panel_foreground(fg: HWND, panel_hwnd: HWND) -> bool {
     if fg.is_null() || panel_hwnd.is_null() {
         return false;
     }
+    if unsafe { IsWindow(fg) == 0 || IsWindowVisible(fg) == 0 } {
+        return false;
+    }
     if fg == panel_hwnd {
         return true;
     }
@@ -1316,6 +1319,17 @@ pub fn is_panel_foreground(fg: HWND, panel_hwnd: HWND) -> bool {
         }
     }
     false
+}
+
+/// 仅当前台窗口是面板拥有且可见的顶层弹窗（GW_OWNER == 面板）时返回 true；
+/// 不把 WebView2 内部子窗口（GetAncestor 回到面板）当成弹窗。
+pub fn is_owned_popup_foreground(fg: HWND, panel_hwnd: HWND) -> bool {
+    if fg.is_null() || panel_hwnd.is_null() || fg == panel_hwnd {
+        return false;
+    }
+    unsafe {
+        IsWindow(fg) != 0 && IsWindowVisible(fg) != 0 && GetWindow(fg, GW_OWNER) == panel_hwnd
+    }
 }
 
 fn prepare_scripts(mut scripts: Vec<UserScript>, cache: &Path) -> Vec<UserScript> {
@@ -1575,7 +1589,54 @@ impl PanelHost {
 
     /// 是否有 OAuth 等由页面触发的新窗口在打开（期间暂停自动收起）。
     pub fn popup_active(&self) -> bool {
-        !self.core.borrow().popups.is_empty()
+        let mut dead_controllers = Vec::new();
+        let active = match self.core.try_borrow_mut() {
+            Ok(mut core) => {
+                let mut alive = Vec::with_capacity(core.popups.len());
+                for p in core.popups.drain(..) {
+                    if unsafe { IsWindow(p.hwnd) } == 0 {
+                        if let Some(controller) = p.controller {
+                            dead_controllers.push(controller);
+                        }
+                    } else {
+                        alive.push(p);
+                    }
+                }
+                core.popups = alive;
+                core.popups
+                    .iter()
+                    .any(|p| unsafe { IsWindow(p.hwnd) != 0 && IsWindowVisible(p.hwnd) != 0 })
+            }
+            Err(_) => match self.core.try_borrow() {
+                Ok(core) => core
+                    .popups
+                    .iter()
+                    .any(|p| unsafe { IsWindow(p.hwnd) != 0 && IsWindowVisible(p.hwnd) != 0 }),
+                Err(_) => false,
+            },
+        };
+        for controller in dead_controllers {
+            let _ = unsafe { controller.Close() };
+        }
+        active
+    }
+
+    /// 关闭并移除所有弹窗（会话切换/注销/休眠时调用）。
+    pub fn close_all_popups(&self) {
+        let entries = match self.core.try_borrow_mut() {
+            Ok(mut core) => std::mem::take(&mut core.popups),
+            Err(_) => return,
+        };
+        for entry in entries {
+            if let Some(controller) = entry.controller {
+                let _ = unsafe { controller.Close() };
+            }
+            if unsafe { IsWindow(entry.hwnd) } != 0 {
+                unsafe {
+                    DestroyWindow(entry.hwnd);
+                }
+            }
+        }
     }
 
     /// 按 URL 差量同步站点，不销毁未改动的会话；新站点按预加载上限启动。

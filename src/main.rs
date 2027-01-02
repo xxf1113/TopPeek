@@ -65,14 +65,14 @@ use tray::{
 use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, GlobalFree, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT,
-    WPARAM,
+    CloseHandle, FreeLibrary, GetLastError, GlobalFree, ERROR_ALREADY_EXISTS, HWND, LPARAM,
+    LRESULT, POINT, WPARAM,
 };
 use windows_sys::Win32::Graphics::GdiPlus::{GdiplusShutdown, GdiplusStartup, GdiplusStartupInput};
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
 };
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::System::Memory::{
     GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE,
 };
@@ -119,6 +119,21 @@ const WM_APP_TAB_HOLD_DOWN: u32 = WM_APP + 31;
 const WM_APP_TAB_HOLD_UP: u32 = WM_APP + 32;
 const WM_APP_SWITCHER_NAV: u32 = WM_APP + 33;
 const WM_APP_SWITCHER_CANCEL: u32 = WM_APP + 34;
+const WM_ENDSESSION: u32 = 0x0016;
+const WM_POWERBROADCAST: u32 = 0x0218;
+const WM_WTSSESSION_CHANGE: u32 = 0x02B1;
+const NOTIFY_FOR_THIS_SESSION: u32 = 0;
+const WTS_CONSOLE_CONNECT: usize = 0x1;
+const WTS_CONSOLE_DISCONNECT: usize = 0x2;
+const WTS_REMOTE_CONNECT: usize = 0x3;
+const WTS_REMOTE_DISCONNECT: usize = 0x4;
+const WTS_SESSION_LOGON: usize = 0x5;
+const WTS_SESSION_LOGOFF: usize = 0x6;
+const WTS_SESSION_LOCK: usize = 0x7;
+const WTS_SESSION_UNLOCK: usize = 0x8;
+const PBT_APMSUSPEND: usize = 0x4;
+const PBT_APMRESUMESUSPEND: usize = 0x7;
+const PBT_APMRESUMEAUTOMATIC: usize = 0x12;
 
 static CONTROLLER_HWND: AtomicIsize = AtomicIsize::new(0);
 static ACTIVE_EDGE_HWND: AtomicIsize = AtomicIsize::new(0);
@@ -169,6 +184,38 @@ fn is_left_mouse_down() -> bool {
 
 fn focus_loss_timeout_reached(since: Option<Instant>, now: Instant, delay_ms: u32) -> bool {
     since.is_some_and(|started| now.duration_since(started).as_millis() >= delay_ms as u128)
+}
+
+fn register_session_notification(hwnd: HWND) -> bool {
+    type WtsRegisterSessionNotificationFn = unsafe extern "system" fn(HWND, u32) -> i32;
+    unsafe {
+        let lib = LoadLibraryW(to_wide("wtsapi32.dll").as_ptr());
+        if lib.is_null() {
+            return false;
+        }
+        let mut ok = false;
+        if let Some(proc) = GetProcAddress(lib, c"WTSRegisterSessionNotification".as_ptr() as *const u8) {
+            let register = std::mem::transmute::<unsafe extern "system" fn() -> isize, WtsRegisterSessionNotificationFn>(proc);
+            ok = register(hwnd, NOTIFY_FOR_THIS_SESSION) != 0;
+        }
+        FreeLibrary(lib);
+        ok
+    }
+}
+
+fn unregister_session_notification(hwnd: HWND) {
+    type WtsUnRegisterSessionNotificationFn = unsafe extern "system" fn(HWND) -> i32;
+    unsafe {
+        let lib = LoadLibraryW(to_wide("wtsapi32.dll").as_ptr());
+        if lib.is_null() {
+            return;
+        }
+        if let Some(proc) = GetProcAddress(lib, c"WTSUnRegisterSessionNotification".as_ptr() as *const u8) {
+            let unregister = std::mem::transmute::<unsafe extern "system" fn() -> isize, WtsUnRegisterSessionNotificationFn>(proc);
+            let _ = unregister(hwnd);
+        }
+        FreeLibrary(lib);
+    }
 }
 
 unsafe extern "system" fn win_event_proc(
@@ -439,6 +486,7 @@ struct AppState {
     external_resize_dirty: bool,
     hotkey_registered: bool,
     screenshot_hotkey_registered: bool,
+    session_notif_registered: bool,
     site_hotkey_ids: Vec<i32>,
     screenshot_active: bool,
     spawning: bool,
@@ -494,6 +542,7 @@ impl AppState {
             external_resize_dirty: false,
             hotkey_registered: false,
             screenshot_hotkey_registered: false,
+            session_notif_registered: false,
             site_hotkey_ids: Vec::new(),
             screenshot_active: false,
             spawning: false,
@@ -4429,8 +4478,17 @@ impl AppState {
                 }
 
                 if self.hold_until_cursor_enter && !self.cursor_entered_panel {
-                    self.away_since = None;
-                    return;
+                    if !edge_focused
+                        && self.should_auto_focus_active_site()
+                        && self
+                            .shown_at
+                            .is_some_and(|t| t.elapsed().as_millis() >= 1200)
+                    {
+                        self.hold_until_cursor_enter = false;
+                    } else {
+                        self.away_since = None;
+                        return;
+                    }
                 }
 
                 // When centered & narrower than screen, give grace if cursor stays in the
@@ -4455,7 +4513,11 @@ impl AppState {
                 }
 
                 if !fg.is_null() {
-                    let is_owned_popup = fg != hwnd && self.is_panel_fg(fg, hwnd);
+                    let is_owned_popup = if self.webview_mode() {
+                        webview_host::is_owned_popup_foreground(fg, hwnd)
+                    } else {
+                        fg != hwnd && self.is_panel_fg(fg, hwnd)
+                    };
                     let keep_focused =
                         self.cfg.keep_open_when_focused && self.is_panel_fg(fg, hwnd);
                     if is_owned_popup || keep_focused {
@@ -4537,6 +4599,40 @@ impl AppState {
         }
     }
 
+    fn reset_for_session_change(&mut self, refresh_monitor: bool) {
+        if self.modal_open || self.screenshot_active {
+            if refresh_monitor {
+                self.refresh_monitor_geometry();
+            }
+            return;
+        }
+        self.close_tab_switcher();
+        self.reset_tab_hold();
+        self.cancel_width_anim();
+        if let Some(host) = &self.host {
+            host.close_all_popups();
+        }
+        TAB_SWITCHER_OPEN.store(false, Ordering::Relaxed);
+        TAB_IS_HELD.store(false, Ordering::Relaxed);
+        SWALLOWED_TAB_DOWN.store(false, Ordering::Relaxed);
+        self.active_drag = None;
+        self.tab_reorder = None;
+        self.hold_until_cursor_enter = false;
+        self.cursor_entered_panel = false;
+        self.focus_acquired_since_show = false;
+        self.edge_focused_since = None;
+        self.focus_lost_since = None;
+        self.away_since = None;
+        self.hot_since = None;
+        self.hot_rearm_required = false;
+        if !self.pinned && !matches!(self.panel_state, PanelState::Hidden) {
+            self.hide_panel_immediately();
+        }
+        if refresh_monitor {
+            self.refresh_monitor_geometry();
+        }
+    }
+
     fn shutdown_cleanup(&mut self) {
         CONTROLLER_HWND.store(0, Ordering::Relaxed);
         TABBAR_HWND.store(0, Ordering::Relaxed);
@@ -4545,6 +4641,10 @@ impl AppState {
             if !self.fg_hook.is_null() {
                 UnhookWinEvent(self.fg_hook);
                 self.fg_hook = null_mut();
+            }
+            if self.session_notif_registered && !self.controller_hwnd.is_null() {
+                unregister_session_notification(self.controller_hwnd);
+                self.session_notif_registered = false;
             }
             KillTimer(self.controller_hwnd, TIMER_POLL);
             KillTimer(self.controller_hwnd, TIMER_PRELOAD);
@@ -4910,6 +5010,13 @@ unsafe extern "system" fn controller_wnd_proc(
                         }
                     } else {
                         state.edge_focused_since = None;
+                        if !fg_hwnd.is_null()
+                            && state
+                                .shown_at
+                                .is_some_and(|t| t.elapsed().as_millis() >= 400)
+                        {
+                            state.hold_until_cursor_enter = false;
+                        }
                         if state.cfg.pause_on_fullscreen
                             && is_fullscreen_active(&state.mon, &state.managed_hwnds())
                         {
@@ -4947,6 +5054,32 @@ unsafe extern "system" fn controller_wnd_proc(
                 state.refresh_monitor_geometry();
             } else {
                 state.apply_layout_live();
+            }
+            0
+        }
+        WM_WTSSESSION_CHANGE => {
+            match wparam {
+                WTS_SESSION_LOCK | WTS_SESSION_LOGOFF | WTS_CONSOLE_DISCONNECT
+                | WTS_REMOTE_DISCONNECT => state.reset_for_session_change(false),
+                WTS_SESSION_UNLOCK | WTS_SESSION_LOGON | WTS_CONSOLE_CONNECT
+                | WTS_REMOTE_CONNECT => state.reset_for_session_change(true),
+                _ => {}
+            }
+            0
+        }
+        WM_POWERBROADCAST => {
+            match wparam {
+                PBT_APMSUSPEND => state.reset_for_session_change(false),
+                PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND => {
+                    state.reset_for_session_change(true)
+                }
+                _ => {}
+            }
+            1
+        }
+        WM_ENDSESSION => {
+            if wparam != 0 {
+                state.shutdown_cleanup();
             }
             0
         }
@@ -5163,6 +5296,7 @@ unsafe fn run_app() {
             );
         }
         state_ref.register_configured_hotkey();
+        state_ref.session_notif_registered = register_session_notification(hwnd);
         let _ = state_ref.register_screenshot_hotkey();
         let _ = state_ref.register_site_hotkeys();
         state_ref.fg_hook = SetWinEventHook(
