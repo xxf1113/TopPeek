@@ -2306,6 +2306,59 @@ unsafe extern "system" fn overlay_wnd_proc(
     if state_ptr.is_null() {
         return DefWindowProcW(hwnd, msg, wparam, lparam);
     }
+    if msg == WM_LBUTTONUP {
+        // 先取出拖动状态并清零，再在无 &mut 借用存活时调用 ReleaseCapture()，
+        // 避免 ReleaseCapture() 同步触发 WM_CAPTURECHANGED 提前抹掉 drag_start。
+        let (mode, drag_start) = {
+            let st = &mut *state_ptr;
+            let m = st.drag_mode;
+            st.drag_mode = DragMode::None;
+            (m, st.drag_start.take())
+        };
+        if !matches!(mode, DragMode::None) && GetCapture() == hwnd {
+            ReleaseCapture();
+        }
+        let state = &mut *state_ptr;
+        let pt = point_from_lparam(lparam);
+        match mode {
+            DragMode::SelectNew => {
+                let end = clamp_point(state.vw, state.vh, pt);
+                let click_monitor =
+                    monitor_rect_for_point(state.vx, state.vy, state.vw, state.vh, end);
+                let resolved = drag_start.and_then(|start| {
+                    resolve_select_new_release(state.vw, state.vh, start, end, click_monitor)
+                });
+                if let Some(rect) = resolved {
+                    state.sel_rect = rect;
+                    state.phase = Phase::Editing;
+                    state.tool = Tool::None;
+                    state.annotations.clear();
+                    state.hover_action = None;
+                    relayout_toolbar(state);
+                } else {
+                    state.sel_rect = std::mem::zeroed();
+                }
+                InvalidateRect(hwnd, null_mut(), 0);
+            }
+            DragMode::MoveSelection { .. } | DragMode::ResizeCorner { .. } => {
+                state.hover_action = None;
+                relayout_toolbar(state);
+                InvalidateRect(hwnd, null_mut(), 0);
+            }
+            DragMode::DrawAnnotation => {
+                if let Some(start) = drag_start {
+                    let end = clamp_point_to_rect(pt, state.sel_rect);
+                    if let Some(ann) = make_annotation(state.tool, start, end, state.sel_rect) {
+                        state.annotations.push(ann);
+                    }
+                }
+                state.hover_action = None;
+                InvalidateRect(hwnd, null_mut(), 0);
+            }
+            DragMode::None => {}
+        }
+        return 0;
+    }
     let state = &mut *state_ptr;
     match msg {
         WM_ERASEBKGND => 1,
@@ -2485,62 +2538,6 @@ unsafe extern "system" fn overlay_wnd_proc(
             }
             0
         }
-        WM_LBUTTONUP => {
-            let pt = point_from_lparam(lparam);
-            match state.drag_mode {
-                DragMode::SelectNew => {
-                    ReleaseCapture();
-                    state.drag_mode = DragMode::None;
-                    let end = clamp_point(state.vw, state.vh, pt);
-                    let click_monitor =
-                        monitor_rect_for_point(state.vx, state.vy, state.vw, state.vh, end);
-                    let resolved = state.drag_start.and_then(|start| {
-                        resolve_select_new_release(
-                            state.vw,
-                            state.vh,
-                            start,
-                            end,
-                            click_monitor,
-                        )
-                    });
-                    if let Some(rect) = resolved {
-                        state.sel_rect = rect;
-                        state.phase = Phase::Editing;
-                        state.tool = Tool::None;
-                        state.annotations.clear();
-                        state.drag_start = None;
-                        state.hover_action = None;
-                        relayout_toolbar(state);
-                    } else {
-                        state.drag_start = None;
-                        state.sel_rect = std::mem::zeroed();
-                    }
-                    InvalidateRect(hwnd, null_mut(), 0);
-                }
-                DragMode::MoveSelection { .. } | DragMode::ResizeCorner { .. } => {
-                    ReleaseCapture();
-                    state.drag_mode = DragMode::None;
-                    state.hover_action = None;
-                    relayout_toolbar(state);
-                    InvalidateRect(hwnd, null_mut(), 0);
-                }
-                DragMode::DrawAnnotation => {
-                    ReleaseCapture();
-                    if let Some(start) = state.drag_start {
-                        let end = clamp_point_to_rect(pt, state.sel_rect);
-                        if let Some(ann) = make_annotation(state.tool, start, end, state.sel_rect) {
-                            state.annotations.push(ann);
-                        }
-                    }
-                    state.drag_start = None;
-                    state.drag_mode = DragMode::None;
-                    state.hover_action = None;
-                    InvalidateRect(hwnd, null_mut(), 0);
-                }
-                DragMode::None => {}
-            }
-            0
-        }
         WM_LBUTTONDBLCLK => {
             let pt = point_from_lparam(lparam);
             if state.phase == Phase::Editing
@@ -2644,7 +2641,7 @@ unsafe extern "system" fn overlay_wnd_proc(
             0
         }
         WM_CAPTURECHANGED => {
-            if (lparam as HWND) != hwnd {
+            if (lparam as HWND) != hwnd && !matches!(state.drag_mode, DragMode::None) {
                 state.drag_mode = DragMode::None;
                 state.drag_start = None;
                 InvalidateRect(hwnd, null_mut(), 0);
