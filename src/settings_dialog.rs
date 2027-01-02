@@ -32,11 +32,11 @@ use windows_sys::Win32::Graphics::Gdi::{
     CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC,
     GetMonitorInfoW, GetStockObject, GetTextExtentPoint32W, InvalidateRect, MonitorFromRect,
     RedrawWindow, ReleaseDC, RoundRect, SelectObject, SetBkColor, SetBkMode, SetTextColor,
-    UpdateWindow, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_END_ELLIPSIS,
-    DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, FF_SWISS, FW_BOLD, FW_NORMAL,
-    HBRUSH, HDC, HFONT, MONITORINFO, MONITOR_DEFAULTTONEAREST, NULL_BRUSH, NULL_PEN,
-    OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE,
-    RDW_UPDATENOW, SRCCOPY, TRANSPARENT,
+    UpdateWindow, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CALCRECT, DT_CENTER,
+    DT_EDITCONTROL, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK,
+    FF_SWISS, FW_BOLD, FW_NORMAL, HBRUSH, HDC, HFONT, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    NULL_BRUSH, NULL_PEN, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, RDW_ALLCHILDREN, RDW_ERASE,
+    RDW_INVALIDATE, RDW_UPDATENOW, SRCCOPY, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::UI::Controls::Dialogs::{
@@ -65,12 +65,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CB_RESETCONTENT, CB_SETCURSEL, CREATESTRUCTW, CS_DROPSHADOW, DLGC_WANTALLKEYS, EC_LEFTMARGIN,
     EC_RIGHTMARGIN, EN_CHANGE, EN_KILLFOCUS, EN_SETFOCUS, ES_AUTOHSCROLL, ES_AUTOVSCROLL,
     ES_MULTILINE, ES_NUMBER, ES_WANTRETURN, GWL_STYLE, GWLP_USERDATA, GWLP_WNDPROC, IDCANCEL,
-    IDC_ARROW, IDC_HAND, IDC_SIZENS, IDOK, IDYES, LB_ADDSTRING, LB_DELETESTRING, LB_GETCOUNT,
+    IDC_ARROW, IDC_HAND, IDC_SIZENS, IDOK, LB_ADDSTRING, LB_DELETESTRING, LB_GETCOUNT,
     LB_GETCURSEL, LB_GETITEMHEIGHT, LB_GETITEMRECT, LB_GETTOPINDEX, LB_INSERTSTRING,
     LB_RESETCONTENT, LB_SETCURSEL, LB_SETITEMHEIGHT, LB_SETTOPINDEX, LBN_DBLCLK, LBN_SELCHANGE,
-    LBS_HASSTRINGS, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, LBS_OWNERDRAWFIXED, LWA_ALPHA, MB_DEFBUTTON2,
-    MB_ICONERROR, MB_ICONINFORMATION, MB_ICONWARNING, MB_YESNO, MSG, MessageBoxW, SWP_NOACTIVATE,
-    SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNORMAL, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CANCELMODE,
+    LBS_HASSTRINGS, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, LBS_OWNERDRAWFIXED, LWA_ALPHA, MSG,
+    SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNORMAL, WA_INACTIVE, WM_ACTIVATE,
+    WM_APP, WM_CANCELMODE,
     WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_CTLCOLORBTN, WM_CTLCOLORDLG,
     WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DRAWITEM, WM_ERASEBKGND,
     WM_GETDLGCODE, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
@@ -127,15 +127,13 @@ const fn rgb(r: u8, g: u8, b: u8) -> u32 {
 
 const PAGE_APPEARANCE: usize = 0;
 const PAGE_SITES: usize = 1;
-const PAGE_TRIGGER: usize = 2;
-const PAGE_HOTKEYS: usize = 3;
-const PAGE_ADVANCED: usize = 4;
-const DAV_PAGE: usize = 5;
+const PAGE_HOTKEYS: usize = 2;
+const PAGE_ADVANCED: usize = 3;
+const DAV_PAGE: usize = 4;
 
-const NAV_TITLES: [&str; 6] = [
-    "外观与布局",
+const NAV_TITLES: [&str; 5] = [
+    "外观与触发",
     "站点管理",
-    "触发与动画",
     "快捷键与行为",
     "高级",
     "脚本同步",
@@ -3654,35 +3652,40 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
     let initial_autostart = (*state_ptr).initial_autostart;
     let st = &mut *state_ptr;
     if page == PAGE_APPEARANCE {
-        // ---------- 分页：外观与布局 ----------
+        // ---------- 分页：外观与触发（合并原外观布局 + 触发动画） ----------
         let p1 = PAGE_APPEARANCE;
         let pad_x = scale(14, dpi);
-        let row = scale(44, dpi);
+        let row = scale(40, dpi);
+        let card_gap = scale(28, dpi);
         let inner_l = content_x + pad_x;
         let inner_r = content_x + content_w - pad_x;
-        let seg_h = scale(30, dpi);
-        let lbl_w = scale(120, dpi);
-        let compact_w = scale(72, dpi);
+        let seg_h = scale(28, dpi);
+        let lbl_w = scale(88, dpi);
+        let compact_w = scale(60, dpi);
+        let ms_w = scale(24, dpi);
 
-        // 卡片 1：主题与风格
-        let c1_top = st.card.top + scale(88, dpi);
-        let c1_bot = c1_top + row;
+        // 卡片 1：外观与布局（4 行：主题 / 面板尺寸 / 水平位置 / 顶栏高度）
+        let c1_top = st.card.top + scale(82, dpi);
+        let c1_bot = c1_top + row * 4;
         st.section_cards.push(SectionCard {
             page: p1,
-            title: "主题与风格".to_string(),
+            title: "外观与布局".to_string(),
             rect: RECT {
                 left: content_x,
                 top: c1_top,
                 right: content_x + content_w,
                 bottom: c1_bot,
             },
-            dividers: Vec::new(),
+            dividers: vec![c1_top + row, c1_top + row * 2, c1_top + row * 3],
         });
+
+        // Row 0: 主题
+        let r0 = c1_top;
         let theme_lbl = mk_static(
             dlg,
             "主题",
             inner_l,
-            c1_top + (row - label_h) / 2,
+            r0 + (row - label_h) / 2,
             lbl_w,
             label_h,
         );
@@ -3692,7 +3695,7 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
             st,
             (
                 inner_r - theme_seg_w,
-                c1_top + (row - seg_h) / 2,
+                r0 + (row - seg_h) / 2,
                 theme_seg_w,
                 seg_h,
             ),
@@ -3719,32 +3722,42 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
         register_control(st, theme_seg, p1, false, false);
         st.theme_seg = theme_seg;
 
-        // 卡片 2：面板尺寸与位置
-        let c2_top = c1_bot + scale(34, dpi);
-        let c2_bot = c2_top + row * 4;
-        st.section_cards.push(SectionCard {
-            page: p1,
-            title: "面板尺寸与位置".to_string(),
-            rect: RECT {
-                left: content_x,
-                top: c2_top,
-                right: content_x + content_w,
-                bottom: c2_bot,
-            },
-            dividers: vec![c2_top + row, c2_top + row * 2, c2_top + row * 3],
-        });
-
-        // Row 0: 面板宽度
-        let r0 = c2_top;
-        let width_lbl = mk_static(
+        // Row 1: 面板尺寸（宽度下拉 + 高度输入）
+        let r1 = c1_top + row;
+        let size_lbl = mk_static(
             dlg,
-            "面板宽度",
+            "面板尺寸",
             inner_l,
-            r0 + (row - label_h) / 2,
+            r1 + (row - label_h) / 2,
             lbl_w,
             label_h,
         );
-        register_control(st, width_lbl, p1, false, false);
+        register_control(st, size_lbl, p1, false, false);
+
+        let pct_w = scale(20, dpi);
+        let h_edit_w = scale(54, dpi);
+        let short_lbl_w = scale(18, dpi);
+        let pair_gap = scale(14, dpi);
+        let sub_gap = scale(5, dpi);
+
+        let pct_x = inner_r - pct_w;
+        let h_edit_x = pct_x - unit_gap - h_edit_w;
+        let h_tag_x = h_edit_x - sub_gap - short_lbl_w;
+
+        let width_combo_w = scale(144, dpi);
+        let w_combo_x = h_tag_x - pair_gap - width_combo_w;
+        let w_tag_x = w_combo_x - sub_gap - short_lbl_w;
+
+        let w_tag = mk_static(
+            dlg,
+            "宽",
+            w_tag_x,
+            r1 + (row - label_h) / 2,
+            short_lbl_w,
+            label_h,
+        );
+        register_control(st, w_tag, p1, true, true);
+
         let mut width_items: Vec<Dimension> = Vec::new();
         let mut width_labels: Vec<String> = Vec::new();
         for (pct, label) in [
@@ -3774,11 +3787,10 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
             width_sel = Some(width_items.len() - 1);
         }
         let width_label_refs: Vec<&str> = width_labels.iter().map(|s| s.as_str()).collect();
-        let width_combo_w = scale(180, dpi);
         let width_combo = mk_combo(
             dlg,
-            inner_r - width_combo_w,
-            r0 + (row - ctrl_h) / 2,
+            w_combo_x,
+            r1 + (row - ctrl_h) / 2,
             width_combo_w,
             &width_label_refs,
             dpi,
@@ -3790,24 +3802,16 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
         st.width_combo = width_combo;
         st.width_items = width_items;
 
-        // Row 1: 面板高度
-        let r1 = c2_top + row;
-        let h_lbl = mk_static(
+        let h_tag = mk_static(
             dlg,
-            "面板高度",
-            inner_l,
+            "高",
+            h_tag_x,
             r1 + (row - label_h) / 2,
-            lbl_w,
+            short_lbl_w,
             label_h,
         );
-        register_control(st, h_lbl, p1, false, false);
-        let pct_w = scale(22, dpi);
-        let height_pos = (
-            inner_r - pct_w - unit_gap - compact_w,
-            r1 + (row - ctrl_h) / 2,
-            compact_w,
-            ctrl_h,
-        );
+        register_control(st, h_tag, p1, true, true);
+        let height_pos = (h_edit_x, r1 + (row - ctrl_h) / 2, h_edit_w, ctrl_h);
         let height_edit = mk_edit(dlg, &orig_height_pct.to_string(), height_pos, true, dpi);
         register_edit(st, height_edit, height_pos, p1);
         register_control(st, height_edit, p1, false, false);
@@ -3815,7 +3819,7 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
         let pct_sign = mk_static(
             dlg,
             "%",
-            inner_r - pct_w,
+            pct_x,
             r1 + (row - label_h) / 2,
             pct_w,
             label_h,
@@ -3823,7 +3827,7 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
         register_control(st, pct_sign, p1, true, true);
 
         // Row 2: 水平位置（预设走分段胶囊；自定义非预设值回退圆角下拉框不丢配置）
-        let r2 = c2_top + row * 2;
+        let r2 = c1_top + row * 2;
         let pos_lbl = mk_static(
             dlg,
             "水平位置",
@@ -3891,7 +3895,7 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
         }
 
         // Row 3: 顶栏高度
-        let r3 = c2_top + row * 3;
+        let r3 = c1_top + row * 3;
         let tb_lbl = mk_static(
             dlg,
             "顶栏高度",
@@ -3933,6 +3937,210 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
             label_h,
         );
         register_control(st, tabbar_hint, p1, true, true);
+
+        // 卡片 2：顶部悬停触发（2 行：触发热区 / 触发与收起延迟）
+        let c2_top = c1_bot + card_gap;
+        let c2_bot = c2_top + row * 2;
+        st.section_cards.push(SectionCard {
+            page: p1,
+            title: "顶部悬停触发".to_string(),
+            rect: RECT {
+                left: content_x,
+                top: c2_top,
+                right: content_x + content_w,
+                bottom: c2_bot,
+            },
+            dividers: vec![c2_top + row],
+        });
+
+        // Row 0: 触发热区 + 摘要胶囊 + 可视化调节按钮
+        let t0 = c2_top;
+        let hz_lbl = mk_static(
+            dlg,
+            "触发热区",
+            inner_l,
+            t0 + (row - label_h) / 2,
+            lbl_w,
+            label_h,
+        );
+        register_control(st, hz_lbl, p1, false, false);
+        let zone_btn_w = scale(122, dpi);
+        let zone_btn = mk_button(
+            dlg,
+            "可视化调节...",
+            (inner_r - zone_btn_w, t0 + (row - btn_h) / 2, zone_btn_w, btn_h),
+            ID_EDIT_HOTZONE,
+        );
+        register_control(st, zone_btn, p1, false, false);
+        register_button_icon(st, zone_btn, ButtonKind::Secondary, Some(BtnIcon::Sliders));
+
+        let pill_r = inner_r - zone_btn_w - scale(10, dpi);
+        let pill_l = (inner_l + lbl_w).min(pill_r - scale(80, dpi));
+        let zone_summary = mk_static(
+            dlg,
+            &hot_zone_summary_text(hot_zone.0, hot_zone.1, hot_zone.2),
+            pill_l + scale(8, dpi),
+            t0 + (row - label_h) / 2,
+            (pill_r - pill_l - scale(16, dpi)).max(40),
+            label_h,
+        );
+        register_control(st, zone_summary, p1, true, false);
+        st.hotzone_summary = zone_summary;
+
+        // Row 1: 悬停延迟（弹出 + 收起并排）
+        let t1 = c2_top + row;
+        let delay_lbl = mk_static(
+            dlg,
+            "悬停延迟",
+            inner_l,
+            t1 + (row - label_h) / 2,
+            lbl_w,
+            label_h,
+        );
+        register_control(st, delay_lbl, p1, false, false);
+
+        let tag_w = scale(32, dpi);
+        let hd_ms_x = inner_r - ms_w;
+        let hd_edit_x = hd_ms_x - unit_gap - compact_w;
+        let hd_tag_x = hd_edit_x - sub_gap - tag_w;
+
+        let sd_ms_x = hd_tag_x - pair_gap - ms_w;
+        let sd_edit_x = sd_ms_x - unit_gap - compact_w;
+        let sd_tag_x = sd_edit_x - sub_gap - tag_w;
+
+        let sd_tag = mk_static(
+            dlg,
+            "触发",
+            sd_tag_x,
+            t1 + (row - label_h) / 2,
+            tag_w,
+            label_h,
+        );
+        register_control(st, sd_tag, p1, true, true);
+        let sd_pos = (sd_edit_x, t1 + (row - ctrl_h) / 2, compact_w, ctrl_h);
+        let show_delay_edit = mk_edit(dlg, &cfg.show_delay_ms.to_string(), sd_pos, true, dpi);
+        register_edit(st, show_delay_edit, sd_pos, p1);
+        register_control(st, show_delay_edit, p1, false, false);
+        st.show_delay_edit = show_delay_edit;
+        let sd_ms = mk_static(
+            dlg,
+            "ms",
+            sd_ms_x,
+            t1 + (row - label_h) / 2,
+            ms_w,
+            label_h,
+        );
+        register_control(st, sd_ms, p1, true, true);
+
+        let hd_tag = mk_static(
+            dlg,
+            "收起",
+            hd_tag_x,
+            t1 + (row - label_h) / 2,
+            tag_w,
+            label_h,
+        );
+        register_control(st, hd_tag, p1, true, true);
+        let hd_pos = (hd_edit_x, t1 + (row - ctrl_h) / 2, compact_w, ctrl_h);
+        let hide_delay_edit = mk_edit(dlg, &cfg.hide_delay_ms.to_string(), hd_pos, true, dpi);
+        register_edit(st, hide_delay_edit, hd_pos, p1);
+        register_control(st, hide_delay_edit, p1, false, false);
+        st.hide_delay_edit = hide_delay_edit;
+        let hd_ms = mk_static(
+            dlg,
+            "ms",
+            hd_ms_x,
+            t1 + (row - label_h) / 2,
+            ms_w,
+            label_h,
+        );
+        register_control(st, hd_ms, p1, true, true);
+
+        // 卡片 3：展开与收起动画（2 行：动画风格 / 动画时长）
+        let c3_top = c2_bot + card_gap;
+        let c3_bot = c3_top + row * 2;
+        st.section_cards.push(SectionCard {
+            page: p1,
+            title: "展开与收起动画".to_string(),
+            rect: RECT {
+                left: content_x,
+                top: c3_top,
+                right: content_x + content_w,
+                bottom: c3_bot,
+            },
+            dividers: vec![c3_top + row],
+        });
+
+        // Row 0: 动画风格
+        let a0 = c3_top;
+        let as_lbl = mk_static(
+            dlg,
+            "动画风格",
+            inner_l,
+            a0 + (row - label_h) / 2,
+            lbl_w,
+            label_h,
+        );
+        register_control(st, as_lbl, p1, false, false);
+        let anim_combo_w = scale(200, dpi);
+        let anim_combo = mk_combo(
+            dlg,
+            inner_r - anim_combo_w,
+            a0 + (row - ctrl_h) / 2,
+            anim_combo_w,
+            &["Pop (轻滑淡入)", "Slide (滑动淡入)", "Reveal (卷帘展开)"],
+            dpi,
+        );
+        combo_select(
+            anim_combo,
+            match cfg.anim_style {
+                AnimStyle::Pop => 0,
+                AnimStyle::Slide => 1,
+                AnimStyle::Reveal => 2,
+            },
+        );
+        register_control(st, anim_combo, p1, false, false);
+        register_combo(st, anim_combo);
+        theme_control(st, anim_combo, "DarkMode_CFD");
+        st.anim_style_combo = anim_combo;
+
+        // Row 1: 动画时长
+        let a1 = c3_top + row;
+        let ad_lbl = mk_static(
+            dlg,
+            "动画时长",
+            inner_l,
+            a1 + (row - label_h) / 2,
+            lbl_w,
+            label_h,
+        );
+        register_control(st, ad_lbl, p1, false, false);
+        let anim_hint_w = scale(80, dpi);
+        let ad_edit_x = inner_r - anim_hint_w - unit_gap - ms_w - unit_gap - compact_w;
+        let ad_pos = (ad_edit_x, a1 + (row - ctrl_h) / 2, compact_w, ctrl_h);
+        let anim_duration_edit =
+            mk_edit(dlg, &cfg.anim_duration_ms.to_string(), ad_pos, true, dpi);
+        register_edit(st, anim_duration_edit, ad_pos, p1);
+        register_control(st, anim_duration_edit, p1, false, false);
+        st.anim_duration_edit = anim_duration_edit;
+        let ad_ms = mk_static(
+            dlg,
+            "ms",
+            ad_edit_x + compact_w + unit_gap,
+            a1 + (row - label_h) / 2,
+            ms_w,
+            label_h,
+        );
+        register_control(st, ad_ms, p1, true, true);
+        let anim_hint = mk_static(
+            dlg,
+            "0 = 无动画",
+            inner_r - anim_hint_w,
+            a1 + (row - label_h) / 2,
+            anim_hint_w,
+            label_h,
+        );
+        register_control(st, anim_hint, p1, true, true);
     }
     if page == PAGE_SITES {
         // ---------- 分页：站点管理 ----------
@@ -4002,216 +4210,6 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
         st.site_list = site_list;
 
         refresh_sites_list(state_ptr, Some(0));
-    }
-    if page == PAGE_TRIGGER {
-        // ---------- 分页：触发与动画 ----------
-        let p2 = PAGE_TRIGGER;
-        let pad_x = scale(14, dpi);
-        let row = scale(44, dpi);
-        let inner_l = content_x + pad_x;
-        let inner_r = content_x + content_w - pad_x;
-        let lbl_w = scale(116, dpi);
-        let compact_w = scale(72, dpi);
-        let ms_w = scale(26, dpi);
-
-        // 卡片 1：顶部悬停触发
-        let c1_top = st.card.top + scale(88, dpi);
-        let c1_bot = c1_top + row * 3;
-        st.section_cards.push(SectionCard {
-            page: p2,
-            title: "顶部悬停触发".to_string(),
-            rect: RECT {
-                left: content_x,
-                top: c1_top,
-                right: content_x + content_w,
-                bottom: c1_bot,
-            },
-            dividers: vec![c1_top + row, c1_top + row * 2],
-        });
-
-        // Row 0: 顶部触发热区 + 摘要胶囊 + 可视化调节按钮
-        let r0 = c1_top;
-        let hz_lbl = mk_static(
-            dlg,
-            "顶部触发热区",
-            inner_l,
-            r0 + (row - label_h) / 2,
-            lbl_w,
-            label_h,
-        );
-        register_control(st, hz_lbl, p2, false, false);
-        let zone_btn_w = scale(122, dpi);
-        let zone_btn = mk_button(
-            dlg,
-            "可视化调节...",
-            (inner_r - zone_btn_w, r0 + (row - btn_h) / 2, zone_btn_w, btn_h),
-            ID_EDIT_HOTZONE,
-        );
-        register_control(st, zone_btn, p2, false, false);
-        register_button_icon(st, zone_btn, ButtonKind::Secondary, Some(BtnIcon::Sliders));
-
-        let pill_r = inner_r - zone_btn_w - scale(10, dpi);
-        let pill_l = (inner_l + lbl_w).min(pill_r - scale(80, dpi));
-        let pill_h = scale(24, dpi);
-        let zone_summary = mk_static(
-            dlg,
-            &hot_zone_summary_text(hot_zone.0, hot_zone.1, hot_zone.2),
-            pill_l + scale(8, dpi),
-            r0 + (row - label_h) / 2,
-            (pill_r - pill_l - scale(16, dpi)).max(40),
-            label_h,
-        );
-        register_control(st, zone_summary, p2, true, false);
-        st.hotzone_summary = zone_summary;
-        let _ = pill_h;
-
-        // Row 1: 触发延迟
-        let r1 = c1_top + row;
-        let sd_lbl = mk_static(
-            dlg,
-            "触发延迟",
-            inner_l,
-            r1 + (row - label_h) / 2,
-            lbl_w,
-            label_h,
-        );
-        register_control(st, sd_lbl, p2, false, false);
-        let sd_pos = (
-            inner_r - ms_w - unit_gap - compact_w,
-            r1 + (row - ctrl_h) / 2,
-            compact_w,
-            ctrl_h,
-        );
-        let show_delay_edit = mk_edit(dlg, &cfg.show_delay_ms.to_string(), sd_pos, true, dpi);
-        register_edit(st, show_delay_edit, sd_pos, p2);
-        register_control(st, show_delay_edit, p2, false, false);
-        st.show_delay_edit = show_delay_edit;
-        let sd_ms = mk_static(
-            dlg,
-            "ms",
-            inner_r - ms_w,
-            r1 + (row - label_h) / 2,
-            ms_w,
-            label_h,
-        );
-        register_control(st, sd_ms, p2, true, true);
-
-        // Row 2: 收起延迟
-        let r2 = c1_top + row * 2;
-        let hd_lbl = mk_static(
-            dlg,
-            "收起延迟",
-            inner_l,
-            r2 + (row - label_h) / 2,
-            lbl_w,
-            label_h,
-        );
-        register_control(st, hd_lbl, p2, false, false);
-        let hd_pos = (
-            inner_r - ms_w - unit_gap - compact_w,
-            r2 + (row - ctrl_h) / 2,
-            compact_w,
-            ctrl_h,
-        );
-        let hide_delay_edit = mk_edit(dlg, &cfg.hide_delay_ms.to_string(), hd_pos, true, dpi);
-        register_edit(st, hide_delay_edit, hd_pos, p2);
-        register_control(st, hide_delay_edit, p2, false, false);
-        st.hide_delay_edit = hide_delay_edit;
-        let hd_ms = mk_static(
-            dlg,
-            "ms",
-            inner_r - ms_w,
-            r2 + (row - label_h) / 2,
-            ms_w,
-            label_h,
-        );
-        register_control(st, hd_ms, p2, true, true);
-
-        // 卡片 2：展开与收起动画
-        let c2_top = c1_bot + scale(34, dpi);
-        let c2_bot = c2_top + row * 2;
-        st.section_cards.push(SectionCard {
-            page: p2,
-            title: "展开与收起动画".to_string(),
-            rect: RECT {
-                left: content_x,
-                top: c2_top,
-                right: content_x + content_w,
-                bottom: c2_bot,
-            },
-            dividers: vec![c2_top + row],
-        });
-
-        // Row 0: 动画风格
-        let a0 = c2_top;
-        let as_lbl = mk_static(
-            dlg,
-            "动画风格",
-            inner_l,
-            a0 + (row - label_h) / 2,
-            lbl_w,
-            label_h,
-        );
-        register_control(st, as_lbl, p2, false, false);
-        let anim_combo_w = scale(200, dpi);
-        let anim_combo = mk_combo(
-            dlg,
-            inner_r - anim_combo_w,
-            a0 + (row - ctrl_h) / 2,
-            anim_combo_w,
-            &["Pop (轻滑淡入)", "Slide (滑动淡入)", "Reveal (卷帘展开)"],
-            dpi,
-        );
-        combo_select(
-            anim_combo,
-            match cfg.anim_style {
-                AnimStyle::Pop => 0,
-                AnimStyle::Slide => 1,
-                AnimStyle::Reveal => 2,
-            },
-        );
-        register_control(st, anim_combo, p2, false, false);
-        register_combo(st, anim_combo);
-        theme_control(st, anim_combo, "DarkMode_CFD");
-        st.anim_style_combo = anim_combo;
-
-        // Row 1: 动画时长
-        let a1 = c2_top + row;
-        let ad_lbl = mk_static(
-            dlg,
-            "动画时长",
-            inner_l,
-            a1 + (row - label_h) / 2,
-            lbl_w,
-            label_h,
-        );
-        register_control(st, ad_lbl, p2, false, false);
-        let hint_w = scale(80, dpi);
-        let ad_edit_x = inner_r - hint_w - unit_gap - ms_w - unit_gap - compact_w;
-        let ad_pos = (ad_edit_x, a1 + (row - ctrl_h) / 2, compact_w, ctrl_h);
-        let anim_duration_edit =
-            mk_edit(dlg, &cfg.anim_duration_ms.to_string(), ad_pos, true, dpi);
-        register_edit(st, anim_duration_edit, ad_pos, p2);
-        register_control(st, anim_duration_edit, p2, false, false);
-        st.anim_duration_edit = anim_duration_edit;
-        let ad_ms = mk_static(
-            dlg,
-            "ms",
-            ad_edit_x + compact_w + unit_gap,
-            a1 + (row - label_h) / 2,
-            ms_w,
-            label_h,
-        );
-        register_control(st, ad_ms, p2, true, true);
-        let anim_hint = mk_static(
-            dlg,
-            "0 = 无动画",
-            inner_r - hint_w,
-            a1 + (row - label_h) / 2,
-            hint_w,
-            label_h,
-        );
-        register_control(st, anim_hint, p2, true, true);
     }
     if page == PAGE_HOTKEYS {
         // ---------- 分页：快捷键与行为 ----------
@@ -5517,18 +5515,6 @@ unsafe fn draw_nav_icon_g(
                 GdipDrawLine(g, pen, px(1.7), py(7.0), px(12.3), py(7.0));
                 GdipDrawEllipse(g, pen, px(4.6), py(1.5), 4.8 * u, 11.0 * u);
             }
-            PAGE_TRIGGER => {
-                let pts = [
-                    PointF { X: px(8.0), Y: py(1.4) },
-                    PointF { X: px(3.0), Y: py(7.8) },
-                    PointF { X: px(6.8), Y: py(7.8) },
-                    PointF { X: px(6.0), Y: py(12.6) },
-                    PointF { X: px(11.0), Y: py(6.2) },
-                    PointF { X: px(7.2), Y: py(6.2) },
-                    PointF { X: px(8.0), Y: py(1.4) },
-                ];
-                GdipDrawLines(g, pen, pts.as_ptr(), pts.len() as i32);
-            }
             PAGE_HOTKEYS => {
                 let mut path: *mut GpPath = null_mut();
                 if GdipCreatePath(FillModeAlternate, &mut path) == 0 && !path.is_null() {
@@ -5965,7 +5951,6 @@ unsafe fn collect_result(state: &SettingsState, cfg: &Config) -> SettingsDialogR
     // 分页是懒创建的：未创建过的分页没有可靠控件值，直接沿用原配置，
     // 避免把“未打开的页”误读成默认值并覆盖用户设置。
     let page0_built = state.page_built[PAGE_APPEARANCE];
-    let page1_built = state.page_built[PAGE_TRIGGER];
     let page2_built = state.page_built[PAGE_HOTKEYS];
     let page3_built = state.page_built[PAGE_ADVANCED];
 
@@ -6009,17 +5994,17 @@ unsafe fn collect_result(state: &SettingsState, cfg: &Config) -> SettingsDialogR
         cfg.tab_bar_height_dip
     };
 
-    let show_delay_ms = if page1_built {
+    let show_delay_ms = if page0_built {
         read_int(state.show_delay_edit, 0, 2000, cfg.show_delay_ms as i32) as u32
     } else {
         cfg.show_delay_ms
     };
-    let hide_delay_ms = if page1_built {
+    let hide_delay_ms = if page0_built {
         read_int(state.hide_delay_edit, 0, 2000, cfg.hide_delay_ms as i32) as u32
     } else {
         cfg.hide_delay_ms
     };
-    let anim_style = if page1_built {
+    let anim_style = if page0_built {
         match combo_index(state.anim_style_combo) {
             1 => AnimStyle::Slide,
             2 => AnimStyle::Reveal,
@@ -6028,7 +6013,7 @@ unsafe fn collect_result(state: &SettingsState, cfg: &Config) -> SettingsDialogR
     } else {
         cfg.anim_style
     };
-    let anim_duration_ms = if page1_built {
+    let anim_duration_ms = if page0_built {
         read_int(
             state.anim_duration_edit,
             0,
@@ -6480,32 +6465,968 @@ pub(crate) fn local_timestamp_compact() -> String {
     )
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NoticeTone {
+    Success,
+    Warning,
+    Error,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ModernBtn {
+    CloseX,
+    Copy,
+    Cancel,
+    Confirm,
+}
+
+const MODERN_DIALOG_CLASS: &str = "TopPeekModernDialog";
+const TIMER_MODERN_DIALOG_FADE: usize = 1;
+const MODERN_DIALOG_FADE_MS: f32 = 110.0;
+
+struct ModernDialogSpec<'a> {
+    tone: NoticeTone,
+    title: &'a str,
+    body: &'a str,
+    detail: Option<&'a str>,
+    copy_label: Option<&'a str>,
+    confirm_label: &'a str,
+    cancel_label: Option<&'a str>,
+    is_dark: bool,
+    dpi: u32,
+}
+
+struct ModernDialogState {
+    tone: NoticeTone,
+    title: String,
+    body: String,
+    detail: Option<String>,
+    copy_label: Option<String>,
+    copied: bool,
+    confirm_label: String,
+    cancel_label: Option<String>,
+    is_dark: bool,
+    dpi: u32,
+    card_col: u32,
+    detail_col: u32,
+    text_col: u32,
+    muted_col: u32,
+    border_col: u32,
+    accent_col: u32,
+    hover_col: u32,
+    card_brush: HBRUSH,
+    footer_brush: HBRUSH,
+    font: HFONT,
+    bold_font: HFONT,
+    small_font: HFONT,
+    header_rect: RECT,
+    body_rect: RECT,
+    detail_rect: Option<RECT>,
+    footer_y: i32,
+    close_x_rect: RECT,
+    copy_rect: Option<RECT>,
+    cancel_rect: Option<RECT>,
+    confirm_rect: RECT,
+    hover: Option<ModernBtn>,
+    tracking_leave: bool,
+    fade_start: Option<std::time::Instant>,
+    confirmed: bool,
+    done: bool,
+}
+
+unsafe fn ensure_modern_dialog_class() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let hinst = GetModuleHandleW(null_mut());
+        let cls = to_wide(MODERN_DIALOG_CLASS);
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_DROPSHADOW,
+            lpfnWndProc: Some(modern_dialog_wnd_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: hinst,
+            hIcon: null_mut(),
+            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+            hbrBackground: null_mut(),
+            lpszMenuName: null_mut(),
+            lpszClassName: cls.as_ptr(),
+            hIconSm: null_mut(),
+        };
+        RegisterClassExW(&wc);
+    });
+}
+
+fn pt_in_rect_md(r: &RECT, x: i32, y: i32) -> bool {
+    x >= r.left && x < r.right && y >= r.top && y < r.bottom
+}
+
+fn modern_dialog_hit(st: &ModernDialogState, x: i32, y: i32) -> Option<ModernBtn> {
+    if pt_in_rect_md(&st.confirm_rect, x, y) {
+        return Some(ModernBtn::Confirm);
+    }
+    if let Some(rc) = &st.cancel_rect {
+        if pt_in_rect_md(rc, x, y) {
+            return Some(ModernBtn::Cancel);
+        }
+    }
+    if let Some(rc) = &st.copy_rect {
+        if pt_in_rect_md(rc, x, y) {
+            return Some(ModernBtn::Copy);
+        }
+    }
+    if pt_in_rect_md(&st.close_x_rect, x, y) {
+        return Some(ModernBtn::CloseX);
+    }
+    None
+}
+
+unsafe fn paint_modern_dialog(hdc: HDC, hwnd: HWND, st: &ModernDialogState) {
+    let mut rc: RECT = std::mem::zeroed();
+    GetClientRect(hwnd, &mut rc);
+    let w = (rc.right - rc.left).max(1);
+    let h = (rc.bottom - rc.top).max(1);
+    let mem_dc = CreateCompatibleDC(hdc);
+    let bmp = CreateCompatibleBitmap(hdc, w, h);
+    if mem_dc.is_null() || bmp.is_null() {
+        if !bmp.is_null() {
+            DeleteObject(bmp);
+        }
+        if !mem_dc.is_null() {
+            DeleteDC(mem_dc);
+        }
+        return;
+    }
+    let old_bmp = SelectObject(mem_dc, bmp);
+    let top_rc = RECT {
+        left: 0,
+        top: 0,
+        right: w,
+        bottom: st.footer_y,
+    };
+    let bot_rc = RECT {
+        left: 0,
+        top: st.footer_y,
+        right: w,
+        bottom: h,
+    };
+    FillRect(mem_dc, &top_rc, st.card_brush);
+    FillRect(mem_dc, &bot_rc, st.footer_brush);
+    let sep_brush = CreateSolidBrush(st.border_col);
+    let sep_rc = RECT {
+        left: 0,
+        top: st.footer_y,
+        right: w,
+        bottom: st.footer_y + 1,
+    };
+    FillRect(mem_dc, &sep_rc, sep_brush);
+    DeleteObject(sep_brush);
+
+    let dpi = st.dpi;
+    let u = dpi as f32 / 96.0;
+    let (badge_bg, badge_fg) = match (st.tone, st.is_dark) {
+        (NoticeTone::Success, false) => (rgb(230, 247, 236), rgb(22, 163, 74)),
+        (NoticeTone::Success, true) => (rgb(22, 54, 38), rgb(74, 222, 128)),
+        (NoticeTone::Warning, false) => (rgb(254, 243, 224), rgb(217, 119, 6)),
+        (NoticeTone::Warning, true) => (rgb(62, 44, 18), rgb(251, 191, 36)),
+        (NoticeTone::Error, false) => (rgb(254, 236, 236), rgb(212, 76, 71)),
+        (NoticeTone::Error, true) => (rgb(64, 28, 30), rgb(248, 113, 113)),
+    };
+
+    // 阶段 1：纯 GDI+（状态圆章、URL/路径圆角卡片、关闭按钮、底部圆角按钮）
+    let mut g: *mut GpGraphics = null_mut();
+    if GdipCreateFromHDC(mem_dc, &mut g) == 0 && !g.is_null() {
+        GdipSetSmoothingMode(g, SmoothingModeHighQuality);
+
+        // 左侧 36 DIP 圆形状态图标徽章
+        let badge_d = scale(36, dpi) as f32;
+        let bx = scale(22, dpi) as f32;
+        let by = scale(20, dpi) as f32;
+        let mut bfill: *mut GpSolidFill = null_mut();
+        if GdipCreateSolidFill(colorref_to_argb(badge_bg), &mut bfill) == 0 && !bfill.is_null() {
+            GdipFillEllipse(g, bfill as *mut GpBrush, bx, by, badge_d, badge_d);
+            GdipDeleteBrush(bfill as *mut GpBrush);
+        }
+        let mut ipen: *mut GpPen = null_mut();
+        if GdipCreatePen1(
+            colorref_to_argb(badge_fg),
+            (2.0 * u).max(1.6),
+            UnitPixel,
+            &mut ipen,
+        ) == 0
+            && !ipen.is_null()
+        {
+            GdipSetPenStartCap(ipen, LineCapRound);
+            GdipSetPenEndCap(ipen, LineCapRound);
+            GdipSetPenLineJoin(ipen, LineJoinRound);
+            let cx = bx + badge_d * 0.5;
+            let cy = by + badge_d * 0.5;
+            match st.tone {
+                NoticeTone::Success => {
+                    let pts = [
+                        PointF {
+                            X: cx - 5.5 * u,
+                            Y: cy + 0.5 * u,
+                        },
+                        PointF {
+                            X: cx - 1.5 * u,
+                            Y: cy + 4.5 * u,
+                        },
+                        PointF {
+                            X: cx + 6.0 * u,
+                            Y: cy - 4.2 * u,
+                        },
+                    ];
+                    GdipDrawLines(g, ipen, pts.as_ptr(), pts.len() as i32);
+                }
+                NoticeTone::Warning => {
+                    GdipDrawLine(g, ipen, cx, cy - 5.5 * u, cx, cy + 1.2 * u);
+                    GdipDrawLine(g, ipen, cx, cy + 4.6 * u, cx, cy + 5.0 * u);
+                }
+                NoticeTone::Error => {
+                    let half = 4.6 * u;
+                    GdipDrawLine(g, ipen, cx - half, cy - half, cx + half, cy + half);
+                    GdipDrawLine(g, ipen, cx + half, cy - half, cx - half, cy + half);
+                }
+            }
+            GdipDeletePen(ipen);
+        }
+
+        // 右上角柔和 × 关闭按钮
+        let cr = &st.close_x_rect;
+        if st.hover == Some(ModernBtn::CloseX) {
+            let mut path: *mut GpPath = null_mut();
+            if GdipCreatePath(FillModeAlternate, &mut path) == 0 && !path.is_null() {
+                add_round_rect_path(
+                    path,
+                    cr.left as f32,
+                    cr.top as f32,
+                    (cr.right - cr.left) as f32,
+                    (cr.bottom - cr.top) as f32,
+                    scale(6, dpi) as f32,
+                );
+                let mut f: *mut GpSolidFill = null_mut();
+                if GdipCreateSolidFill(colorref_to_argb(st.hover_col), &mut f) == 0 && !f.is_null() {
+                    GdipFillPath(g, f as *mut GpBrush, path);
+                    GdipDeleteBrush(f as *mut GpBrush);
+                }
+                GdipDeletePath(path);
+            }
+        }
+        let mut xpen: *mut GpPen = null_mut();
+        let xcol = if st.hover == Some(ModernBtn::CloseX) {
+            st.text_col
+        } else {
+            st.muted_col
+        };
+        if GdipCreatePen1(colorref_to_argb(xcol), (1.35 * u).max(1.2), UnitPixel, &mut xpen) == 0
+            && !xpen.is_null()
+        {
+            GdipSetPenStartCap(xpen, LineCapRound);
+            GdipSetPenEndCap(xpen, LineCapRound);
+            let cx = (cr.left + cr.right) as f32 * 0.5;
+            let cy = (cr.top + cr.bottom) as f32 * 0.5;
+            let half = 4.2 * u;
+            GdipDrawLine(g, xpen, cx - half, cy - half, cx + half, cy + half);
+            GdipDrawLine(g, xpen, cx + half, cy - half, cx - half, cy + half);
+            GdipDeletePen(xpen);
+        }
+
+        // URL / 文件路径圆角卡片
+        if let Some(dr) = &st.detail_rect {
+            let mut path: *mut GpPath = null_mut();
+            if GdipCreatePath(FillModeAlternate, &mut path) == 0 && !path.is_null() {
+                add_round_rect_path(
+                    path,
+                    dr.left as f32 + 0.5,
+                    dr.top as f32 + 0.5,
+                    (dr.right - dr.left - 1).max(1) as f32,
+                    (dr.bottom - dr.top - 1).max(1) as f32,
+                    scale(8, dpi) as f32,
+                );
+                let mut f: *mut GpSolidFill = null_mut();
+                if GdipCreateSolidFill(colorref_to_argb(st.detail_col), &mut f) == 0 && !f.is_null()
+                {
+                    GdipFillPath(g, f as *mut GpBrush, path);
+                    GdipDeleteBrush(f as *mut GpBrush);
+                }
+                let mut pen: *mut GpPen = null_mut();
+                if GdipCreatePen1(colorref_to_argb(st.border_col), 1.0, UnitPixel, &mut pen) == 0
+                    && !pen.is_null()
+                {
+                    GdipDrawPath(g, pen, path);
+                    GdipDeletePen(pen);
+                }
+                GdipDeletePath(path);
+            }
+        }
+
+        // 辅助绘制圆角按钮背景
+        let draw_btn_box = |g: *mut GpGraphics,
+                            rc: &RECT,
+                            fill: u32,
+                            border: Option<u32>| {
+            let mut path: *mut GpPath = null_mut();
+            if GdipCreatePath(FillModeAlternate, &mut path) == 0 && !path.is_null() {
+                add_round_rect_path(
+                    path,
+                    rc.left as f32 + 0.5,
+                    rc.top as f32 + 0.5,
+                    (rc.right - rc.left - 1).max(1) as f32,
+                    (rc.bottom - rc.top - 1).max(1) as f32,
+                    scale(7, dpi) as f32,
+                );
+                let mut f: *mut GpSolidFill = null_mut();
+                if GdipCreateSolidFill(colorref_to_argb(fill), &mut f) == 0 && !f.is_null() {
+                    GdipFillPath(g, f as *mut GpBrush, path);
+                    GdipDeleteBrush(f as *mut GpBrush);
+                }
+                if let Some(bcol) = border {
+                    let mut pen: *mut GpPen = null_mut();
+                    if GdipCreatePen1(colorref_to_argb(bcol), 1.0, UnitPixel, &mut pen) == 0
+                        && !pen.is_null()
+                    {
+                        GdipDrawPath(g, pen, path);
+                        GdipDeletePen(pen);
+                    }
+                }
+                GdipDeletePath(path);
+            }
+        };
+
+        if let Some(rc) = &st.copy_rect {
+            let (bg, bd) = if st.copied {
+                if st.is_dark {
+                    (rgb(22, 54, 38), rgb(52, 130, 82))
+                } else {
+                    (rgb(232, 248, 238), rgb(134, 212, 162))
+                }
+            } else if st.hover == Some(ModernBtn::Copy) {
+                (st.hover_col, blend_color(st.border_col, st.text_col, 0.2))
+            } else {
+                (st.card_col, st.border_col)
+            };
+            draw_btn_box(g, rc, bg, Some(bd));
+        }
+
+        if let Some(rc) = &st.cancel_rect {
+            let bg = if st.hover == Some(ModernBtn::Cancel) {
+                st.hover_col
+            } else {
+                st.card_col
+            };
+            draw_btn_box(g, rc, bg, Some(st.border_col));
+        }
+
+        let confirm_bg = if st.hover == Some(ModernBtn::Confirm) {
+            if st.is_dark {
+                rgb(255, 255, 255)
+            } else {
+                rgb(52, 52, 52)
+            }
+        } else {
+            st.accent_col
+        };
+        draw_btn_box(g, &st.confirm_rect, confirm_bg, None);
+
+        GdipDeleteGraphics(g);
+    }
+
+    // 阶段 2：纯 GDI 绘制全部文字
+    SetBkMode(mem_dc, TRANSPARENT as i32);
+
+    let old_f = SelectObject(mem_dc, st.bold_font);
+    SetTextColor(mem_dc, st.text_col);
+    let mut title_w = to_wide(&st.title);
+    let mut trc = st.header_rect;
+    DrawTextW(
+        mem_dc,
+        title_w.as_mut_ptr(),
+        -1,
+        &mut trc,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+    );
+
+    SelectObject(mem_dc, st.font);
+    SetTextColor(mem_dc, st.muted_col);
+    let mut body_w = to_wide(&st.body);
+    let mut brc = st.body_rect;
+    DrawTextW(
+        mem_dc,
+        body_w.as_mut_ptr(),
+        -1,
+        &mut brc,
+        DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX,
+    );
+
+    if let (Some(detail), Some(dr)) = (&st.detail, &st.detail_rect) {
+        SelectObject(mem_dc, st.small_font);
+        SetTextColor(mem_dc, st.text_col);
+        let pad_h = scale(12, dpi);
+        let pad_v = scale(9, dpi);
+        let mut drc = RECT {
+            left: dr.left + pad_h,
+            top: dr.top + pad_v,
+            right: dr.right - pad_h,
+            bottom: dr.bottom - pad_v,
+        };
+        let mut detail_w = to_wide(detail);
+        DrawTextW(
+            mem_dc,
+            detail_w.as_mut_ptr(),
+            -1,
+            &mut drc,
+            DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX,
+        );
+    }
+
+    SelectObject(mem_dc, st.font);
+    if let (Some(rc), Some(label)) = (&st.copy_rect, &st.copy_label) {
+        let txt = if st.copied { "已复制 ✓" } else { label.as_str() };
+        SetTextColor(
+            mem_dc,
+            if st.copied {
+                if st.is_dark {
+                    rgb(74, 222, 128)
+                } else {
+                    rgb(22, 163, 74)
+                }
+            } else {
+                st.text_col
+            },
+        );
+        let mut wtxt = to_wide(txt);
+        let mut r = *rc;
+        DrawTextW(
+            mem_dc,
+            wtxt.as_mut_ptr(),
+            -1,
+            &mut r,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+        );
+    }
+
+    if let (Some(rc), Some(label)) = (&st.cancel_rect, &st.cancel_label) {
+        SetTextColor(mem_dc, st.text_col);
+        let mut wtxt = to_wide(label);
+        let mut r = *rc;
+        DrawTextW(
+            mem_dc,
+            wtxt.as_mut_ptr(),
+            -1,
+            &mut r,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+        );
+    }
+
+    let confirm_fg = if st.is_dark {
+        rgb(20, 21, 24)
+    } else {
+        rgb(255, 255, 255)
+    };
+    SetTextColor(mem_dc, confirm_fg);
+    let mut ctxt = to_wide(&st.confirm_label);
+    let mut crc = st.confirm_rect;
+    DrawTextW(
+        mem_dc,
+        ctxt.as_mut_ptr(),
+        -1,
+        &mut crc,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+    );
+
+    SelectObject(mem_dc, old_f);
+    BitBlt(hdc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY);
+    SelectObject(mem_dc, old_bmp);
+    DeleteObject(bmp);
+    DeleteDC(mem_dc);
+}
+
+unsafe extern "system" fn modern_dialog_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_CREATE {
+        let cs = &*(lparam as *const CREATESTRUCTW);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
+        return 0;
+    }
+    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut ModernDialogState;
+    if ptr.is_null() {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+    let st = &mut *ptr;
+    match msg {
+        WM_ERASEBKGND => 1,
+        WM_SETCURSOR => {
+            let cur = if st.hover.is_some() { IDC_HAND } else { IDC_ARROW };
+            SetCursor(LoadCursorW(null_mut(), cur));
+            1
+        }
+        WM_TIMER if wparam == TIMER_MODERN_DIALOG_FADE => {
+            let Some(start) = st.fade_start else {
+                KillTimer(hwnd, TIMER_MODERN_DIALOG_FADE);
+                return 0;
+            };
+            let t = (start.elapsed().as_secs_f32() * 1000.0 / MODERN_DIALOG_FADE_MS).clamp(0.0, 1.0);
+            let eased = 1.0 - (1.0 - t).powi(3);
+            let alpha = (36.0 + 219.0 * eased).round().clamp(36.0, 255.0) as u8;
+            SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
+            if t >= 1.0 {
+                st.fade_start = None;
+                KillTimer(hwnd, TIMER_MODERN_DIALOG_FADE);
+                SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+            }
+            0
+        }
+        WM_MOUSEMOVE => {
+            if !st.tracking_leave {
+                let mut tme: TRACKMOUSEEVENT = std::mem::zeroed();
+                tme.cbSize = std::mem::size_of::<TRACKMOUSEEVENT>() as u32;
+                tme.dwFlags = TME_LEAVE;
+                tme.hwndTrack = hwnd;
+                TrackMouseEvent(&mut tme);
+                st.tracking_leave = true;
+            }
+            let x = (lparam as i16) as i32;
+            let y = ((lparam >> 16) as i16) as i32;
+            let hit = modern_dialog_hit(st, x, y);
+            if hit != st.hover {
+                st.hover = hit;
+                InvalidateRect(hwnd, null_mut(), 0);
+            }
+            0
+        }
+        WM_MOUSELEAVE => {
+            st.tracking_leave = false;
+            if st.hover.is_some() {
+                st.hover = None;
+                InvalidateRect(hwnd, null_mut(), 0);
+            }
+            0
+        }
+        WM_LBUTTONUP => {
+            let x = (lparam as i16) as i32;
+            let y = ((lparam >> 16) as i16) as i32;
+            match modern_dialog_hit(st, x, y) {
+                Some(ModernBtn::Confirm) => {
+                    st.confirmed = true;
+                    st.done = true;
+                }
+                Some(ModernBtn::Cancel) | Some(ModernBtn::CloseX) => {
+                    st.confirmed = false;
+                    st.done = true;
+                }
+                Some(ModernBtn::Copy) => {
+                    if let Some(detail) = &st.detail {
+                        if crate::selection::write_text_to_clipboard(detail) {
+                            st.copied = true;
+                            InvalidateRect(hwnd, null_mut(), 0);
+                        }
+                    }
+                }
+                None => {}
+            }
+            0
+        }
+        WM_KEYDOWN => {
+            match wparam as u16 {
+                VK_ESCAPE => {
+                    st.confirmed = false;
+                    st.done = true;
+                }
+                VK_RETURN => {
+                    st.confirmed = true;
+                    st.done = true;
+                }
+                _ => {}
+            }
+            0
+        }
+        WM_CLOSE => {
+            st.confirmed = false;
+            st.done = true;
+            0
+        }
+        WM_PAINT => {
+            let mut ps: PAINTSTRUCT = std::mem::zeroed();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            paint_modern_dialog(hdc, hwnd, st);
+            EndPaint(hwnd, &ps);
+            0
+        }
+        WM_DESTROY => {
+            KillTimer(hwnd, TIMER_MODERN_DIALOG_FADE);
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+unsafe fn show_modern_dialog(owner: HWND, spec: ModernDialogSpec<'_>) -> bool {
+    ensure_modern_dialog_class();
+    let dpi = spec.dpi.max(96);
+    let is_dark = spec.is_dark;
+    let p = crate::ui_theme::ui_palette(if is_dark { Theme::Dark } else { Theme::Light });
+    let card_col = p.surface;
+    let footer_col = p.bg;
+    let hover_col = p.hover;
+    let detail_col = if is_dark {
+        blend_color(p.surface, p.bg, 0.55)
+    } else {
+        p.bg
+    };
+    let text_col = p.text;
+    let muted_col = p.muted;
+    let border_col = p.border;
+    let accent_col = p.accent;
+
+    let font = create_dialog_font(dpi, 13, FW_NORMAL as i32);
+    let bold_font = create_dialog_font(dpi, 15, FW_BOLD as i32);
+    let small_font = create_dialog_font(dpi, 12, FW_NORMAL as i32);
+    let card_brush = CreateSolidBrush(card_col);
+    let footer_brush = CreateSolidBrush(footer_col);
+
+    let dlg_w = scale(452, dpi);
+    let pad_x = scale(22, dpi);
+    let text_x = pad_x + scale(48, dpi);
+    let close_sz = scale(26, dpi);
+    let close_x_rect = RECT {
+        left: dlg_w - scale(14, dpi) - close_sz,
+        top: scale(14, dpi),
+        right: dlg_w - scale(14, dpi),
+        bottom: scale(14, dpi) + close_sz,
+    };
+    let header_rect = RECT {
+        left: text_x,
+        top: scale(20, dpi),
+        right: close_x_rect.left - scale(8, dpi),
+        bottom: scale(44, dpi),
+    };
+
+    let body_w = (dlg_w - text_x - pad_x).max(scale(200, dpi));
+    let mut body_h = scale(22, dpi);
+    let mut detail_box_h = 0i32;
+    let hdc = GetDC(null_mut());
+    if !hdc.is_null() {
+        let old_f = SelectObject(hdc, font);
+        let mut mr = RECT {
+            left: 0,
+            top: 0,
+            right: body_w,
+            bottom: 0,
+        };
+        let mut bw = to_wide(spec.body);
+        DrawTextW(
+            hdc,
+            bw.as_mut_ptr(),
+            -1,
+            &mut mr,
+            DT_CALCRECT | DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX,
+        );
+        body_h = (mr.bottom - mr.top).max(scale(20, dpi)).min(scale(260, dpi));
+
+        if let Some(detail) = spec.detail {
+            SelectObject(hdc, small_font);
+            let inner_w = (dlg_w - pad_x * 2 - scale(24, dpi)).max(scale(200, dpi));
+            let mut dr = RECT {
+                left: 0,
+                top: 0,
+                right: inner_w,
+                bottom: 0,
+            };
+            let mut dw = to_wide(detail);
+            DrawTextW(
+                hdc,
+                dw.as_mut_ptr(),
+                -1,
+                &mut dr,
+                DT_CALCRECT | DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX,
+            );
+            detail_box_h = ((dr.bottom - dr.top) + scale(18, dpi))
+                .max(scale(36, dpi))
+                .min(scale(140, dpi));
+        }
+        SelectObject(hdc, old_f);
+        ReleaseDC(null_mut(), hdc);
+    }
+
+    let body_top = header_rect.bottom + scale(4, dpi);
+    let body_rect = RECT {
+        left: text_x,
+        top: body_top,
+        right: dlg_w - pad_x,
+        bottom: body_top + body_h,
+    };
+
+    let mut cur_y = body_rect.bottom.max(scale(56, dpi));
+    let detail_rect = if detail_box_h > 0 {
+        let top = cur_y + scale(14, dpi);
+        let rc = RECT {
+            left: pad_x,
+            top,
+            right: dlg_w - pad_x,
+            bottom: top + detail_box_h,
+        };
+        cur_y = rc.bottom;
+        Some(rc)
+    } else {
+        None
+    };
+
+    let footer_y = cur_y + scale(20, dpi);
+    let footer_h = scale(54, dpi);
+    let dlg_h = footer_y + footer_h;
+
+    let btn_h = scale(32, dpi);
+    let btn_y = footer_y + (footer_h - btn_h) / 2;
+    let confirm_w = if spec.confirm_label.chars().count() >= 4 {
+        scale(96, dpi)
+    } else {
+        scale(80, dpi)
+    };
+    let confirm_rect = RECT {
+        left: dlg_w - pad_x - confirm_w,
+        top: btn_y,
+        right: dlg_w - pad_x,
+        bottom: btn_y + btn_h,
+    };
+    let cancel_rect = spec.cancel_label.map(|_| {
+        let cw = scale(76, dpi);
+        RECT {
+            left: confirm_rect.left - scale(8, dpi) - cw,
+            top: btn_y,
+            right: confirm_rect.left - scale(8, dpi),
+            bottom: btn_y + btn_h,
+        }
+    });
+    let copy_rect = if spec.detail.is_some() && spec.copy_label.is_some() {
+        let cpw = scale(92, dpi);
+        Some(RECT {
+            left: pad_x,
+            top: btn_y,
+            right: pad_x + cpw,
+            bottom: btn_y + btn_h,
+        })
+    } else {
+        None
+    };
+
+    let mut owner_rc = RECT {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+    };
+    if !owner.is_null() {
+        let _ = GetWindowRect(owner, &mut owner_rc);
+    }
+    let mut work = RECT {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+    };
+    let hmon = MonitorFromRect(&owner_rc, MONITOR_DEFAULTTONEAREST);
+    if !hmon.is_null() {
+        let mut mi: MONITORINFO = std::mem::zeroed();
+        mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(hmon, &mut mi) != 0 {
+            work = mi.rcWork;
+        }
+    }
+    let cx = (owner_rc.left + owner_rc.right) / 2;
+    let cy = (owner_rc.top + owner_rc.bottom) / 2;
+    let x = (cx - dlg_w / 2).clamp(work.left + 8, (work.right - dlg_w - 8).max(work.left + 8));
+    let y = (cy - dlg_h / 2).clamp(work.top + 8, (work.bottom - dlg_h - 8).max(work.top + 8));
+
+    let mut state = Box::new(ModernDialogState {
+        tone: spec.tone,
+        title: spec.title.to_string(),
+        body: spec.body.to_string(),
+        detail: spec.detail.map(str::to_owned),
+        copy_label: spec.copy_label.map(str::to_owned),
+        copied: false,
+        confirm_label: spec.confirm_label.to_string(),
+        cancel_label: spec.cancel_label.map(str::to_owned),
+        is_dark,
+        dpi,
+        card_col,
+        detail_col,
+        text_col,
+        muted_col,
+        border_col,
+        accent_col,
+        hover_col,
+        card_brush,
+        footer_brush,
+        font,
+        bold_font,
+        small_font,
+        header_rect,
+        body_rect,
+        detail_rect,
+        footer_y,
+        close_x_rect,
+        copy_rect,
+        cancel_rect,
+        confirm_rect,
+        hover: None,
+        tracking_leave: false,
+        fade_start: Some(std::time::Instant::now()),
+        confirmed: false,
+        done: false,
+    });
+    let state_ptr: *mut ModernDialogState = &mut *state;
+    let hinst = GetModuleHandleW(null_mut());
+    let hwnd = CreateWindowExW(
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
+        to_wide(MODERN_DIALOG_CLASS).as_ptr(),
+        to_wide(spec.title).as_ptr(),
+        WS_POPUP,
+        x,
+        y,
+        dlg_w,
+        dlg_h,
+        owner,
+        null_mut(),
+        hinst,
+        state_ptr as *const _,
+    );
+    if hwnd.is_null() {
+        DeleteObject(card_brush);
+        DeleteObject(footer_brush);
+        DeleteObject(font);
+        DeleteObject(bold_font);
+        DeleteObject(small_font);
+        return false;
+    }
+
+    let dark: i32 = if is_dark { 1 } else { 0 };
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+        &dark as *const _ as *const _,
+        std::mem::size_of::<i32>() as u32,
+    );
+    let corner: u32 = DWMWCP_ROUND as u32;
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+        &corner as *const _ as *const _,
+        std::mem::size_of::<u32>() as u32,
+    );
+    let border = border_col;
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_BORDER_COLOR as u32,
+        &border as *const _ as *const _,
+        std::mem::size_of::<u32>() as u32,
+    );
+
+    if !owner.is_null() {
+        EnableWindow(owner, 0);
+    }
+    SetLayeredWindowAttributes(hwnd, 0, 36, LWA_ALPHA);
+    ShowWindow(hwnd, SW_SHOW);
+    UpdateWindow(hwnd);
+    force_foreground_window(hwnd);
+    SetTimer(hwnd, TIMER_MODERN_DIALOG_FADE, 10, None);
+
+    let mut msg: MSG = std::mem::zeroed();
+    while !state.done {
+        let ret = GetMessageW(&mut msg, null_mut(), 0, 0);
+        if ret <= 0 {
+            if ret == 0 {
+                PostQuitMessage(msg.wParam as i32);
+            }
+            break;
+        }
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+
+    let confirmed = state.confirmed;
+    DestroyWindow(hwnd);
+    if !owner.is_null() {
+        EnableWindow(owner, 1);
+        force_foreground_window(owner);
+    }
+    DeleteObject(card_brush);
+    DeleteObject(footer_brush);
+    DeleteObject(font);
+    DeleteObject(bold_font);
+    DeleteObject(small_font);
+    confirmed
+}
+
+fn format_byte_size_label(bytes: usize) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.2} MB（{} 字节）", bytes as f64 / (1024.0 * 1024.0), bytes)
+    } else if bytes >= 1024 {
+        format!("{:.1} KB（{} 字节）", bytes as f64 / 1024.0, bytes)
+    } else {
+        format!("{} 字节", bytes)
+    }
+}
+
+fn parse_dav_backup_success(msg: &str) -> Option<(String, Option<String>)> {
+    let mut lines = msg.lines().map(str::trim).filter(|l| !l.is_empty());
+    let _first = lines.next()?;
+    let url = lines.next()?;
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return None;
+    }
+    let size_label = lines.next().and_then(|s| {
+        let digits: String = s.chars().filter(|c| c.is_ascii_digit()).collect();
+        digits.parse::<usize>().ok().map(format_byte_size_label)
+    });
+    Some((url.to_string(), size_label))
+}
+
 unsafe fn apply_config_import(
     hwnd: HWND,
     state_ptr: *mut SettingsState,
     text: &str,
     confirm_msg: &str,
+    detail: Option<&str>,
     title: &str,
 ) {
-    let title_w = to_wide(title);
+    let (is_dark, dpi) = ((*state_ptr).is_dark, (*state_ptr).dpi);
     if let Err(err) = crate::config::validate_config_ini(text) {
-        MessageBoxW(
+        show_modern_dialog(
             hwnd,
-            to_wide(&format!("备份文件校验失败：{err}")).as_ptr(),
-            title_w.as_ptr(),
-            MB_ICONERROR,
+            ModernDialogSpec {
+                tone: NoticeTone::Error,
+                title,
+                body: &format!("备份文件校验失败：{err}"),
+                detail: None,
+                copy_label: None,
+                confirm_label: "知道了",
+                cancel_label: None,
+                is_dark,
+                dpi,
+            },
         );
-        force_foreground_window(hwnd);
         return;
     }
-    let confirm = MessageBoxW(
+    let confirmed = show_modern_dialog(
         hwnd,
-        to_wide(confirm_msg).as_ptr(),
-        title_w.as_ptr(),
-        MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+        ModernDialogSpec {
+            tone: NoticeTone::Warning,
+            title,
+            body: confirm_msg,
+            detail,
+            copy_label: None,
+            confirm_label: "确认覆盖",
+            cancel_label: Some("取消"),
+            is_dark,
+            dpi,
+        },
     );
-    if confirm != IDYES {
-        force_foreground_window(hwnd);
+    if !confirmed {
         return;
     }
     let cfg_path = (*state_ptr).cfg_path.clone();
@@ -6516,13 +7437,20 @@ unsafe fn apply_config_import(
         let _ = std::fs::create_dir_all(parent);
     }
     if let Err(e) = std::fs::write(&cfg_path, text.as_bytes()) {
-        MessageBoxW(
+        show_modern_dialog(
             hwnd,
-            to_wide(&format!("写入配置文件失败：{e}")).as_ptr(),
-            title_w.as_ptr(),
-            MB_ICONERROR,
+            ModernDialogSpec {
+                tone: NoticeTone::Error,
+                title,
+                body: &format!("写入配置文件失败：{e}"),
+                detail: None,
+                copy_label: None,
+                confirm_label: "知道了",
+                cancel_label: None,
+                is_dark,
+                dpi,
+            },
         );
-        force_foreground_window(hwnd);
         return;
     }
     let state = &mut *state_ptr;
@@ -6530,7 +7458,7 @@ unsafe fn apply_config_import(
     state.done = true;
 }
 
-unsafe fn handle_export_config(hwnd: HWND, cfg_path: &Path) {
+unsafe fn handle_export_config(hwnd: HWND, cfg_path: &Path, is_dark: bool, dpi: u32) {
     let mut path = vec![0u16; 32768];
     let default_name = to_wide(&format!(
         "TopPeek-config-backup-{}.ini",
@@ -6557,40 +7485,70 @@ unsafe fn handle_export_config(hwnd: HWND, cfg_path: &Path) {
     if !picked {
         let code = CommDlgExtendedError();
         if code != 0 {
-            MessageBoxW(
+            show_modern_dialog(
                 hwnd,
-                to_wide(&format!("无法打开保存窗口（错误码 {code:#x}）。")).as_ptr(),
-                title.as_ptr(),
-                MB_ICONERROR,
+                ModernDialogSpec {
+                    tone: NoticeTone::Error,
+                    title: "导出配置备份",
+                    body: &format!("无法打开保存窗口（错误码 {code:#x}）。"),
+                    detail: None,
+                    copy_label: None,
+                    confirm_label: "知道了",
+                    cancel_label: None,
+                    is_dark,
+                    dpi,
+                },
             );
+        } else {
+            force_foreground_window(hwnd);
         }
-        force_foreground_window(hwnd);
         return;
     }
     let len = path.iter().position(|&ch| ch == 0).unwrap_or(path.len());
     let dest = PathBuf::from(OsString::from_wide(&path[..len]));
     match std::fs::copy(cfg_path, &dest) {
-        Ok(_) => {
-            MessageBoxW(
+        Ok(bytes) => {
+            let dest_str = dest.display().to_string();
+            let body = format!(
+                "本地配置备份已保存（{}）。",
+                format_byte_size_label(bytes as usize)
+            );
+            show_modern_dialog(
                 hwnd,
-                to_wide(&format!("已导出配置备份到：\n{}", dest.display())).as_ptr(),
-                title.as_ptr(),
-                MB_ICONINFORMATION,
+                ModernDialogSpec {
+                    tone: NoticeTone::Success,
+                    title: "导出配置成功",
+                    body: &body,
+                    detail: Some(&dest_str),
+                    copy_label: Some("复制路径"),
+                    confirm_label: "完成",
+                    cancel_label: None,
+                    is_dark,
+                    dpi,
+                },
             );
         }
         Err(e) => {
-            MessageBoxW(
+            show_modern_dialog(
                 hwnd,
-                to_wide(&format!("导出配置失败：{e}")).as_ptr(),
-                title.as_ptr(),
-                MB_ICONERROR,
+                ModernDialogSpec {
+                    tone: NoticeTone::Error,
+                    title: "导出配置失败",
+                    body: &format!("无法写入备份文件：{e}"),
+                    detail: None,
+                    copy_label: None,
+                    confirm_label: "知道了",
+                    cancel_label: None,
+                    is_dark,
+                    dpi,
+                },
             );
         }
     }
-    force_foreground_window(hwnd);
 }
 
 unsafe fn handle_import_config(hwnd: HWND, state_ptr: *mut SettingsState) {
+    let (is_dark, dpi) = ((*state_ptr).is_dark, (*state_ptr).dpi);
     let mut path = vec![0u16; 32768];
     let filter = to_wide("配置文件 (*.ini)\0*.ini\0所有文件 (*.*)\0*.*\0");
     let title = to_wide("导入配置备份");
@@ -6610,14 +7568,23 @@ unsafe fn handle_import_config(hwnd: HWND, state_ptr: *mut SettingsState) {
     if !picked {
         let code = CommDlgExtendedError();
         if code != 0 {
-            MessageBoxW(
+            show_modern_dialog(
                 hwnd,
-                to_wide(&format!("无法打开文件选择窗口（错误码 {code:#x}）。")).as_ptr(),
-                title.as_ptr(),
-                MB_ICONERROR,
+                ModernDialogSpec {
+                    tone: NoticeTone::Error,
+                    title: "导入配置备份",
+                    body: &format!("无法打开文件选择窗口（错误码 {code:#x}）。"),
+                    detail: None,
+                    copy_label: None,
+                    confirm_label: "知道了",
+                    cancel_label: None,
+                    is_dark,
+                    dpi,
+                },
             );
+        } else {
+            force_foreground_window(hwnd);
         }
-        force_foreground_window(hwnd);
         return;
     }
     let len = path.iter().position(|&ch| ch == 0).unwrap_or(path.len());
@@ -6625,36 +7592,154 @@ unsafe fn handle_import_config(hwnd: HWND, state_ptr: *mut SettingsState) {
     let meta = match std::fs::metadata(&src) {
         Ok(m) => m,
         Err(e) => {
-            MessageBoxW(
+            show_modern_dialog(
                 hwnd,
-                to_wide(&format!("无法读取备份文件信息：{e}")).as_ptr(),
-                title.as_ptr(),
-                MB_ICONERROR,
+                ModernDialogSpec {
+                    tone: NoticeTone::Error,
+                    title: "导入配置备份",
+                    body: &format!("无法读取备份文件信息：{e}"),
+                    detail: None,
+                    copy_label: None,
+                    confirm_label: "知道了",
+                    cancel_label: None,
+                    is_dark,
+                    dpi,
+                },
             );
-            force_foreground_window(hwnd);
             return;
         }
     };
     if meta.len() > 2 * 1024 * 1024 {
-        MessageBoxW(
+        show_modern_dialog(
             hwnd,
-            to_wide("配置文件超过 2 MB 大小限制，已取消导入。").as_ptr(),
-            title.as_ptr(),
-            MB_ICONERROR,
+            ModernDialogSpec {
+                tone: NoticeTone::Error,
+                title: "导入配置备份",
+                body: "配置文件超过 2 MB 大小限制，已取消导入。",
+                detail: None,
+                copy_label: None,
+                confirm_label: "知道了",
+                cancel_label: None,
+                is_dark,
+                dpi,
+            },
         );
-        force_foreground_window(hwnd);
         return;
     }
     let text = match std::fs::read_to_string(&src) {
         Ok(t) => t,
         Err(e) => {
-            MessageBoxW(
+            show_modern_dialog(
                 hwnd,
-                to_wide(&format!("配置文件必须为 UTF-8 编码：{e}")).as_ptr(),
-                title.as_ptr(),
-                MB_ICONERROR,
+                ModernDialogSpec {
+                    tone: NoticeTone::Error,
+                    title: "导入配置备份",
+                    body: &format!("配置文件必须为 UTF-8 编码：{e}"),
+                    detail: None,
+                    copy_label: None,
+                    confirm_label: "知道了",
+                    cancel_label: None,
+                    is_dark,
+                    dpi,
+                },
             );
-            force_foreground_window(hwnd);
+            return;
+        }
+    };
+    let src_display = src.display().to_string();
+    apply_config_import(
+        hwnd,
+        state_ptr,
+        &text,
+        "确定用所选备份覆盖当前配置吗？原配置将自动备份为 config.ini.bak，导入后将关闭设置窗口并立即重载生效。",
+        Some(&src_display),
+        "导入配置备份",
+    );
+}
+
+unsafe fn handle_dav_backup_config(hwnd: HWND, cfg_path: &Path, is_dark: bool, dpi: u32) {
+    EnableWindow(hwnd, 0);
+    let res = dav_sync::backup_config(cfg_path);
+    EnableWindow(hwnd, 1);
+    match res {
+        Ok(ok) => {
+            if let Some((url, size_opt)) = parse_dav_backup_success(&ok) {
+                let body = match size_opt {
+                    Some(sz) => format!("配置已上传至云端（{sz}），可随时在「高级」页一键恢复。"),
+                    None => "配置已安全上传至云端，可随时在「高级」页一键恢复。".to_string(),
+                };
+                show_modern_dialog(
+                    hwnd,
+                    ModernDialogSpec {
+                        tone: NoticeTone::Success,
+                        title: "WebDAV 备份成功",
+                        body: &body,
+                        detail: Some(&url),
+                        copy_label: Some("复制链接"),
+                        confirm_label: "完成",
+                        cancel_label: None,
+                        is_dark,
+                        dpi,
+                    },
+                );
+            } else {
+                show_modern_dialog(
+                    hwnd,
+                    ModernDialogSpec {
+                        tone: NoticeTone::Success,
+                        title: "WebDAV 备份成功",
+                        body: &ok,
+                        detail: None,
+                        copy_label: None,
+                        confirm_label: "完成",
+                        cancel_label: None,
+                        is_dark,
+                        dpi,
+                    },
+                );
+            }
+        }
+        Err(err) => {
+            show_modern_dialog(
+                hwnd,
+                ModernDialogSpec {
+                    tone: NoticeTone::Error,
+                    title: "WebDAV 备份失败",
+                    body: &err,
+                    detail: None,
+                    copy_label: None,
+                    confirm_label: "知道了",
+                    cancel_label: None,
+                    is_dark,
+                    dpi,
+                },
+            );
+        }
+    }
+}
+
+unsafe fn handle_dav_restore_config(hwnd: HWND, state_ptr: *mut SettingsState) {
+    let (is_dark, dpi) = ((*state_ptr).is_dark, (*state_ptr).dpi);
+    EnableWindow(hwnd, 0);
+    let res = dav_sync::download_config_backup();
+    EnableWindow(hwnd, 1);
+    let (text, remote_url) = match res {
+        Ok(pair) => pair,
+        Err(err) => {
+            show_modern_dialog(
+                hwnd,
+                ModernDialogSpec {
+                    tone: NoticeTone::Error,
+                    title: "WebDAV 恢复失败",
+                    body: &err,
+                    detail: None,
+                    copy_label: None,
+                    confirm_label: "知道了",
+                    cancel_label: None,
+                    is_dark,
+                    dpi,
+                },
+            );
             return;
         }
     };
@@ -6662,50 +7747,10 @@ unsafe fn handle_import_config(hwnd: HWND, state_ptr: *mut SettingsState) {
         hwnd,
         state_ptr,
         &text,
-        "确定用所选备份覆盖当前配置吗？\n\n原配置将自动备份为 config.ini.bak，导入后将关闭设置窗口并立即重载生效。",
-        "导入配置备份",
+        "已从 WebDAV 获取最新备份，确定覆盖当前配置吗？原配置将自动备份为 config.ini.bak，恢复后将关闭设置窗口并立即重载生效。",
+        Some(&remote_url),
+        "WebDAV 恢复配置",
     );
-}
-
-unsafe fn handle_dav_backup_config(hwnd: HWND, cfg_path: &Path) {
-    EnableWindow(hwnd, 0);
-    let res = dav_sync::backup_config(cfg_path);
-    EnableWindow(hwnd, 1);
-    let (msg, icon) = match res {
-        Ok(ok) => (ok, MB_ICONINFORMATION),
-        Err(err) => (err, MB_ICONERROR),
-    };
-    MessageBoxW(
-        hwnd,
-        to_wide(&msg).as_ptr(),
-        to_wide("WebDAV 备份").as_ptr(),
-        icon,
-    );
-    force_foreground_window(hwnd);
-}
-
-unsafe fn handle_dav_restore_config(hwnd: HWND, state_ptr: *mut SettingsState) {
-    EnableWindow(hwnd, 0);
-    let res = dav_sync::download_config_backup();
-    EnableWindow(hwnd, 1);
-    let (text, remote_url) = match res {
-        Ok(pair) => pair,
-        Err(err) => {
-            MessageBoxW(
-                hwnd,
-                to_wide(&err).as_ptr(),
-                to_wide("WebDAV 恢复").as_ptr(),
-                MB_ICONERROR,
-            );
-            force_foreground_window(hwnd);
-            return;
-        }
-    };
-    let confirm = format!(
-        "已从 WebDAV 获取配置：\n{}\n\n确定覆盖当前配置吗？原配置将自动备份为 config.ini.bak，恢复后将关闭设置窗口并立即重载生效。",
-        remote_url
-    );
-    apply_config_import(hwnd, state_ptr, &text, &confirm, "WebDAV 恢复");
 }
 
 unsafe fn open_script_directory(hwnd: HWND, dir: &Path) -> Result<(), String> {
@@ -6725,7 +7770,12 @@ unsafe fn open_script_directory(hwnd: HWND, dir: &Path) -> Result<(), String> {
 }
 
 /// 文件选择和确认窗口会运行嵌套消息循环，不持有 SettingsState 的引用。
-unsafe fn install_script_dialog(hwnd: HWND, dir: &Path) -> Result<(), String> {
+unsafe fn install_script_dialog(
+    hwnd: HWND,
+    dir: &Path,
+    is_dark: bool,
+    dpi: u32,
+) -> Result<(), String> {
     let mut path = vec![0u16; 32768];
     let filter = to_wide("油猴脚本 (*.user.js)\0*.user.js\0");
     let title = to_wide("安装油猴脚本");
@@ -6753,27 +7803,46 @@ unsafe fn install_script_dialog(hwnd: HWND, dir: &Path) -> Result<(), String> {
         } else {
             "安装此脚本"
         };
-        let message = format!(
-            "是否{action}？\n\n名称：{}\n版本：{}\n文件：{}\n匹配网址：\n{}\n\n脚本可以读取和修改匹配页面的内容，请只安装可信脚本。\n仅支持 WebView2，不提供完整的油猴扩展 API。",
-            script.name, script.version, script.file_name, script.matches.join("\n")
+        let body = format!(
+            "是否{action}？脚本可读取和修改匹配页面的内容，请仅安装可信来源（仅支持 WebView2）。"
         );
-        MessageBoxW(
+        let detail = format!(
+            "名称：{} ({})\n文件：{}\n匹配：{}",
+            script.name,
+            script.version,
+            script.file_name,
+            script.matches.join("，")
+        );
+        show_modern_dialog(
             hwnd,
-            to_wide(&message).as_ptr(),
-            title.as_ptr(),
-            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
-        ) == IDYES
+            ModernDialogSpec {
+                tone: NoticeTone::Warning,
+                title: "安装油猴脚本",
+                body: &body,
+                detail: Some(&detail),
+                copy_label: None,
+                confirm_label: "确认安装",
+                cancel_label: Some("取消"),
+                is_dark,
+                dpi,
+            },
+        )
     })?;
     if let Some(dest) = installed {
-        let message = format!(
-            "已安装到：{}\n\n请从系统托盘退出并重新启动 TopPeek，再打开匹配的网站。\n如使用 Edge 模式，请先在「高级」里选择 WebView2 并保存。",
-            dest.display()
-        );
-        MessageBoxW(
+        let dest_str = dest.display().to_string();
+        show_modern_dialog(
             hwnd,
-            to_wide(&message).as_ptr(),
-            title.as_ptr(),
-            MB_ICONINFORMATION,
+            ModernDialogSpec {
+                tone: NoticeTone::Success,
+                title: "油猴脚本已安装",
+                body: "请从系统托盘重启 TopPeek 后打开匹配网站生效。如当前使用 Edge 模式，请先在「高级」页切换为 WebView2。",
+                detail: Some(&dest_str),
+                copy_label: Some("复制路径"),
+                confirm_label: "完成",
+                cancel_label: None,
+                is_dark,
+                dpi,
+            },
         );
     }
     Ok(())
@@ -7964,11 +9033,19 @@ unsafe extern "system" fn prompt_manager_proc(
                                 bad.label.trim()
                             )
                         };
-                        MessageBoxW(
+                        show_modern_dialog(
                             hwnd,
-                            to_wide(&msg).as_ptr(),
-                            to_wide("快捷提示词").as_ptr(),
-                            MB_ICONWARNING,
+                            ModernDialogSpec {
+                                tone: NoticeTone::Warning,
+                                title: "快捷提示词",
+                                body: &msg,
+                                detail: None,
+                                copy_label: None,
+                                confirm_label: "知道了",
+                                cancel_label: None,
+                                is_dark: state.pal.is_dark,
+                                dpi: state.dpi,
+                            },
                         );
                         return 0;
                     }
@@ -9583,6 +10660,7 @@ unsafe extern "system" fn settings_dialog_proc(
             let current = get_text(edit);
             let initial =
                 crate::webview_host::resolve_download_dir((*state_ptr).cfg_path.parent(), &current);
+            let (is_dark, dpi) = ((*state_ptr).is_dark, (*state_ptr).dpi);
             match pick_download_dir(hwnd, initial.as_deref()) {
                 Ok(Some(path)) => {
                     SetWindowTextW(edit, to_wide(&path).as_ptr());
@@ -9590,12 +10668,19 @@ unsafe extern "system" fn settings_dialog_proc(
                 }
                 Ok(None) => {}
                 Err(err) => {
-                    let message = to_wide(&format!("无法打开文件夹选择窗口：{err}"));
-                    MessageBoxW(
+                    show_modern_dialog(
                         hwnd,
-                        message.as_ptr(),
-                        to_wide("选择下载目录").as_ptr(),
-                        MB_ICONERROR,
+                        ModernDialogSpec {
+                            tone: NoticeTone::Error,
+                            title: "选择下载目录",
+                            body: &format!("无法打开文件夹选择窗口：{err}"),
+                            detail: None,
+                            copy_label: None,
+                            confirm_label: "知道了",
+                            cancel_label: None,
+                            is_dark,
+                            dpi,
+                        },
                     );
                 }
             }
@@ -9612,7 +10697,8 @@ unsafe extern "system" fn settings_dialog_proc(
         }
         if id == ID_EXPORT_CONFIG {
             let cfg_path = (*state_ptr).cfg_path.clone();
-            handle_export_config(hwnd, &cfg_path);
+            let (is_dark, dpi) = ((*state_ptr).is_dark, (*state_ptr).dpi);
+            handle_export_config(hwnd, &cfg_path, is_dark, dpi);
             return 0;
         }
         if id == ID_IMPORT_CONFIG {
@@ -9621,7 +10707,8 @@ unsafe extern "system" fn settings_dialog_proc(
         }
         if id == ID_DAV_BACKUP_CONFIG {
             let cfg_path = (*state_ptr).cfg_path.clone();
-            handle_dav_backup_config(hwnd, &cfg_path);
+            let (is_dark, dpi) = ((*state_ptr).is_dark, (*state_ptr).dpi);
+            handle_dav_backup_config(hwnd, &cfg_path, is_dark, dpi);
             return 0;
         }
         if id == ID_DAV_RESTORE_CONFIG {
@@ -9630,17 +10717,26 @@ unsafe extern "system" fn settings_dialog_proc(
         }
         if matches!(id, ID_INSTALL_SCRIPT | ID_OPEN_SCRIPTS) {
             let dir = (*state_ptr).cfg_path.with_file_name("scripts");
+            let (is_dark, dpi) = ((*state_ptr).is_dark, (*state_ptr).dpi);
             let result = if id == ID_INSTALL_SCRIPT {
-                install_script_dialog(hwnd, &dir)
+                install_script_dialog(hwnd, &dir, is_dark, dpi)
             } else {
                 open_script_directory(hwnd, &dir)
             };
             if let Err(message) = result {
-                MessageBoxW(
+                show_modern_dialog(
                     hwnd,
-                    to_wide(&message).as_ptr(),
-                    to_wide("油猴脚本").as_ptr(),
-                    MB_ICONERROR,
+                    ModernDialogSpec {
+                        tone: NoticeTone::Error,
+                        title: "油猴脚本",
+                        body: &message,
+                        detail: None,
+                        copy_label: None,
+                        confirm_label: "知道了",
+                        cancel_label: None,
+                        is_dark,
+                        dpi,
+                    },
                 );
             }
             return 0;
@@ -9854,7 +10950,7 @@ unsafe extern "system" fn settings_dialog_proc(
             DeleteObject(div_brush);
 
             // 触发热区摘要浅灰圆角胶囊
-            if state.page == PAGE_TRIGGER
+            if state.page == PAGE_APPEARANCE
                 && !state.hotzone_summary.is_null()
                 && IsWindowVisible(state.hotzone_summary) != 0
                 && has_g
@@ -10013,7 +11109,7 @@ unsafe extern "system" fn settings_dialog_proc(
         WM_CTLCOLORSTATIC => {
             let hdc = wparam as HDC;
             let ctrl = lparam as HWND;
-            let is_hotzone_pill = ctrl == state.hotzone_summary && state.page == PAGE_TRIGGER;
+            let is_hotzone_pill = ctrl == state.hotzone_summary && state.page == PAGE_APPEARANCE;
             if is_hotzone_pill {
                 SetBkMode(hdc, TRANSPARENT as i32);
                 SetTextColor(hdc, state.text_col);
