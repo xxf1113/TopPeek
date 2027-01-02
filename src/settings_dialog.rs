@@ -61,9 +61,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     KillTimer, LoadCursorW, PostQuitMessage, RegisterClassExW, SendMessageW, SetCursor,
     SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
     ShowWindow, SystemParametersInfoW, TranslateMessage, BM_CLICK, BN_CLICKED, BS_OWNERDRAW,
-    CBN_SELCHANGE, CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCOUNT, CB_GETCURSEL, CB_GETLBTEXT,
-    CB_GETLBTEXTLEN, CB_RESETCONTENT, CB_SETCURSEL, CREATESTRUCTW, CS_DROPSHADOW, DLGC_WANTALLKEYS,
-    EC_LEFTMARGIN, EC_RIGHTMARGIN, EN_CHANGE, EN_KILLFOCUS, EN_SETFOCUS, ES_AUTOHSCROLL,
+    CBN_SELCHANGE, CB_ADDSTRING, CB_GETCOUNT, CB_GETCURSEL, CB_GETLBTEXT, CB_GETLBTEXTLEN,
+    CB_RESETCONTENT, CB_SETCURSEL, CREATESTRUCTW, CS_DROPSHADOW, DLGC_WANTALLKEYS, EC_LEFTMARGIN, EC_RIGHTMARGIN, EN_CHANGE, EN_KILLFOCUS, EN_SETFOCUS, ES_AUTOHSCROLL,
     ES_AUTOVSCROLL, ES_MULTILINE, ES_NUMBER, ES_WANTRETURN, GWL_EXSTYLE, GWL_STYLE, GWLP_USERDATA,
     GWLP_WNDPROC, IDCANCEL, IDC_ARROW, IDC_HAND, IDC_SIZENS, IDOK, LB_ADDSTRING, LB_DELETESTRING,
     LB_GETCOUNT, LB_GETCURSEL, LB_GETITEMHEIGHT, LB_GETITEMRECT, LB_GETTOPINDEX, LB_INSERTSTRING,
@@ -74,11 +73,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_CTLCOLORBTN, WM_CTLCOLORDLG,
     WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DRAWITEM, WM_ERASEBKGND,
     WM_GETDLGCODE, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MEASUREITEM, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_PAINT, WM_RBUTTONDOWN,
-    WM_SETCURSOR, WM_SETFOCUS, WM_SETREDRAW, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP,
-    WM_TIMER, WNDCLASSEXW, WNDPROC, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_DLGMODALFRAME,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
-    WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    WM_LBUTTONUP, WM_MEASUREITEM, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCDESTROY, WM_PAINT,
+    WM_RBUTTONDOWN, WM_SETCURSOR, WM_SETFOCUS, WM_SETREDRAW, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN,
+    WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW, WNDPROC, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN,
+    WS_EX_DLGMODALFRAME, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
 /// 设置窗口返回的完整配置草稿（保存时由 main.rs 写回 config.ini 并热生效）。
@@ -147,8 +146,9 @@ const SEG_ANIM_MS: f32 = 150.0;
 const TOGGLE_ANIM_MS: f32 = 150.0;
 const BTN_HOVER_MS: f32 = 90.0;
 const PAGE_FADE_MS: f32 = 105.0;
-const DLG_OPEN_MS: f32 = 160.0;
+const DLG_OPEN_MS: f32 = 180.0;
 const DWMWA_TRANSITIONS_FORCEDISABLED: u32 = 3;
+const DROPDOWN_CLASS: &str = "TopPeekDropdown";
 const HOTZONE_ANIM_MS: f32 = 200.0;
 const SITE_FLASH_MS: f32 = 360.0;
 const HOTKEY_PULSE_MS: f32 = 1200.0;
@@ -198,7 +198,6 @@ const BOX_CLASS: &str = "TopHoverPanelHotkeyBox";
 const NAV_CLASS: &str = "TopHoverPanelNavItem";
 const SEG_CLASS: &str = "TopPeekSegmentedControl";
 const HOTZONE_PREVIEW_CLASS: &str = "TopPeekHotzonePreview";
-const SS_CENTERIMAGE_STYLE: u32 = 0x0000_0200;
 const WM_APP_SETTINGS_PAGE: u32 = WM_APP + 60;
 const EM_SETCUEBANNER: u32 = 0x1501;
 
@@ -235,6 +234,21 @@ struct CalloutBox {
     text: String,
 }
 
+#[link(name = "winmm")]
+extern "system" {
+    fn timeBeginPeriod(uperiod: u32) -> u32;
+    fn timeEndPeriod(uperiod: u32) -> u32;
+}
+
+struct StaticLabel {
+    page: usize,
+    rect: RECT,
+    text: String,
+    muted: bool,
+    small: bool,
+    vcenter: bool,
+}
+
 /// 检查 Windows 系统是否开启客户区动画（尊重“减少动画”无障碍偏好）。
 fn system_animations_enabled() -> bool {
     let mut enabled: i32 = 1;
@@ -255,9 +269,29 @@ struct WindowFadeIn {
     target_x: i32,
     target_y: i32,
     offset_y: i32,
+    high_res_timer: bool,
 }
 
-unsafe fn begin_window_fade_in(
+impl WindowFadeIn {
+    fn release_high_res(&mut self) {
+        if self.high_res_timer {
+            self.high_res_timer = false;
+            unsafe {
+                timeEndPeriod(1);
+            }
+        }
+    }
+}
+
+impl Drop for WindowFadeIn {
+    fn drop(&mut self) {
+        self.release_high_res();
+    }
+}
+
+/// 准备窗口开场淡入：要求窗口在 `CreateWindowExW` 创建时已带 `WS_EX_LAYERED`（避免运行期切样式触发布局重算），
+/// 并已禁用 `DWMWA_TRANSITIONS_FORCEDISABLED`；本函数负责设初始透明度 1、记录目标位置与临时开启 1ms 系统时钟。
+unsafe fn prepare_window_fade_in(
     hwnd: HWND,
     target_x: i32,
     target_y: i32,
@@ -270,48 +304,34 @@ unsafe fn begin_window_fade_in(
             target_x,
             target_y,
             offset_y: 0,
+            high_res_timer: false,
         };
     }
-    // 禁用 DWM 自带开窗过渡，避免 DWM 冻结低透明度初始帧导致“延迟 120ms 后突然硬弹”。
-    let disable_dwm: i32 = 1;
-    let _ = DwmSetWindowAttribute(
-        hwnd,
-        DWMWA_TRANSITIONS_FORCEDISABLED,
-        &disable_dwm as *const i32 as *const _,
-        std::mem::size_of::<i32>() as u32,
-    );
-    let offset_y = scale(10, dpi);
-    let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | (WS_EX_LAYERED as isize));
-    SetLayeredWindowAttributes(hwnd, 0, 40, LWA_ALPHA);
-    SetWindowPos(
-        hwnd,
-        null_mut(),
-        target_x,
-        target_y + offset_y,
-        0,
-        0,
-        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-    );
+    let offset_y = scale(14, dpi);
+    SetLayeredWindowAttributes(hwnd, 0, 1, LWA_ALPHA);
+    timeBeginPeriod(1);
     WindowFadeIn {
         start: Some(std::time::Instant::now()),
         target_x,
         target_y,
         offset_y,
+        high_res_timer: true,
     }
 }
 
-/// 推进窗口开场淡入 + 上浮；返回 `true` 表示仍在播放动画。
+/// 推进窗口开场淡入 + 上浮（180ms `ease_out_quart`）；返回 `true` 表示仍在播放动画。
 unsafe fn step_window_fade_in(hwnd: HWND, fade: &mut WindowFadeIn) -> bool {
     let Some(start) = fade.start else {
+        fade.release_high_res();
         return false;
     };
     let elapsed = start.elapsed().as_secs_f32() * 1000.0;
     let t = (elapsed / DLG_OPEN_MS).clamp(0.0, 1.0);
-    let eased = 1.0 - (1.0 - t).powi(3);
+    let eased = 1.0 - (1.0 - t).powi(4);
     let cur_y = fade.target_y + ((fade.offset_y as f32) * (1.0 - eased)).round() as i32;
     if t >= 1.0 {
         fade.start = None;
+        fade.release_high_res();
         SetWindowPos(
             hwnd,
             null_mut(),
@@ -337,7 +357,7 @@ unsafe fn step_window_fade_in(hwnd: HWND, fade: &mut WindowFadeIn) -> bool {
         }
         false
     } else {
-        let alpha = (40.0 + 215.0 * eased).round().clamp(40.0, 255.0) as u8;
+        let alpha = (1.0 + 254.0 * eased).round().clamp(1.0, 255.0) as u8;
         SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
         SetWindowPos(
             hwnd,
@@ -480,14 +500,11 @@ struct SettingsState {
     title_label: HWND,
     section_cards: Vec<SectionCard>,
     callout_boxes: Vec<CalloutBox>,
+    static_labels: Vec<StaticLabel>,
     edits: Vec<(HWND, RECT, usize)>,
     buttons: Vec<OwnerButton>,
     button_hover: Option<HWND>,
     button_procs: Vec<(HWND, isize)>,
-    combo_procs: Vec<(HWND, isize)>,
-    combo_hover: Option<HWND>,
-    combo_open: Option<HWND>,
-    combo_closed_at: Option<(HWND, std::time::Instant)>,
     toggles: Vec<ToggleEntry>,
     toggle_procs: Vec<(HWND, isize)>,
     segs: Vec<SegControl>,
@@ -617,7 +634,7 @@ unsafe fn ensure_ui_anim_timer(state: &mut SettingsState) {
     if !state.ui_anim_running && !state.dlg.is_null() {
         state.ui_anim_running = true;
         state.ui_anim_last_tick = Some(std::time::Instant::now());
-        SetTimer(state.dlg, TIMER_UI_ANIM, 10, None);
+        SetTimer(state.dlg, TIMER_UI_ANIM, 8, None);
     }
 }
 
@@ -926,24 +943,6 @@ unsafe fn mk_static(parent: HWND, text: &str, x: i32, y: i32, w: i32, h: i32) ->
     )
 }
 
-unsafe fn mk_static_vcenter(parent: HWND, text: &str, x: i32, y: i32, w: i32, h: i32) -> HWND {
-    let hinst = GetModuleHandleW(null_mut());
-    CreateWindowExW(
-        0,
-        to_wide("STATIC").as_ptr(),
-        to_wide(text).as_ptr(),
-        WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE_STYLE,
-        x,
-        y,
-        w,
-        h,
-        parent,
-        null_mut(),
-        hinst,
-        null_mut(),
-    )
-}
-
 unsafe fn mk_edit(
     parent: HWND,
     text: &str,
@@ -982,28 +981,614 @@ unsafe fn mk_edit(
     hwnd
 }
 
-unsafe fn mk_combo(parent: HWND, x: i32, y: i32, w: i32, items: &[&str], dpi: u32) -> HWND {
+fn add_static_label(
+    state: &mut SettingsState,
+    page: usize,
+    text: &str,
+    pos: (i32, i32, i32, i32),
+    muted: bool,
+    small: bool,
+    vcenter: bool,
+) {
+    let (x, y, w, h) = pos;
+    state.static_labels.push(StaticLabel {
+        page,
+        rect: RECT {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        },
+        text: text.to_string(),
+        muted,
+        small,
+        vcenter,
+    });
+}
+
+struct DropdownData {
+    owner: HWND,
+    items: Vec<String>,
+    selected: usize,
+    hovered: bool,
+    tracking: bool,
+    open: bool,
+    closed_at: Option<std::time::Instant>,
+    dpi: u32,
+    is_dark: bool,
+    font: HFONT,
+    small_font: HFONT,
+    card_brush: HBRUSH,
+    input_col: u32,
+    text_col: u32,
+    muted_col: u32,
+    border_col: u32,
+    accent_col: u32,
+    hover_col: u32,
+    sel_col: u32,
+    state_ptr: *mut SettingsState,
+    use_live_sites: bool,
+    static_sites: Option<Vec<SiteEntry>>,
+    sites_offset: usize,
+    animations_enabled: bool,
+}
+
+unsafe fn ensure_dropdown_class() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let hinst = GetModuleHandleW(null_mut());
+        let cls = to_wide(DROPDOWN_CLASS);
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: 0,
+            lpfnWndProc: Some(dropdown_wnd_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: hinst,
+            hIcon: null_mut(),
+            hCursor: LoadCursorW(null_mut(), IDC_HAND),
+            hbrBackground: null_mut(),
+            lpszMenuName: null_mut(),
+            lpszClassName: cls.as_ptr(),
+            hIconSm: null_mut(),
+        };
+        RegisterClassExW(&wc);
+    });
+}
+
+unsafe fn mk_dropdown(
+    state: &mut SettingsState,
+    pos: (i32, i32, i32, i32),
+    items: &[&str],
+    use_live_sites: bool,
+) -> HWND {
+    ensure_dropdown_class();
+    let (x, y, w, h) = pos;
     let hinst = GetModuleHandleW(null_mut());
-    let cy = scale(26, dpi) * (items.len() as i32 + 2);
-    let combo = CreateWindowExW(
+    let data = Box::into_raw(Box::new(DropdownData {
+        owner: state.dlg,
+        items: items.iter().map(|s| (*s).to_string()).collect(),
+        selected: 0,
+        hovered: false,
+        tracking: false,
+        open: false,
+        closed_at: None,
+        dpi: state.dpi,
+        is_dark: state.is_dark,
+        font: state.font,
+        small_font: state.small_font,
+        card_brush: state.card_brush,
+        input_col: state.card_col,
+        text_col: state.text_col,
+        muted_col: state.muted_col,
+        border_col: state.border_col,
+        accent_col: state.accent_col,
+        hover_col: state.hover_col,
+        sel_col: state.sel_col,
+        state_ptr: state as *mut SettingsState,
+        use_live_sites,
+        static_sites: None,
+        sites_offset: 0,
+        animations_enabled: state.animations_enabled,
+    }));
+    let hwnd = CreateWindowExW(
         0,
-        to_wide("COMBOBOX").as_ptr(),
+        to_wide(DROPDOWN_CLASS).as_ptr(),
         null_mut(),
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | (CBS_DROPDOWNLIST as u32),
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP,
         x,
         y,
         w,
-        cy,
-        parent,
+        h,
+        state.dlg,
         null_mut(),
         hinst,
-        null_mut(),
+        data as *const _,
     );
-    for item in items {
-        let wide = to_wide(item);
-        SendMessageW(combo, CB_ADDSTRING, 0, wide.as_ptr() as LPARAM);
+    if hwnd.is_null() {
+        drop(Box::from_raw(data));
     }
-    combo
+    hwnd
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn mk_subdlg_dropdown(
+    owner: HWND,
+    pos: (i32, i32, i32, i32),
+    id: i32,
+    items: &[&str],
+    dpi: u32,
+    font: HFONT,
+    small_font: HFONT,
+    card_brush: HBRUSH,
+    pal: SubDlgPalette,
+    sites: Option<Vec<SiteEntry>>,
+    sites_offset: usize,
+    animations_enabled: bool,
+) -> HWND {
+    ensure_dropdown_class();
+    let (x, y, w, h) = pos;
+    let hinst = GetModuleHandleW(null_mut());
+    let p = crate::ui_theme::ui_palette(if pal.is_dark { Theme::Dark } else { Theme::Light });
+    let data = Box::into_raw(Box::new(DropdownData {
+        owner,
+        items: items.iter().map(|s| (*s).to_string()).collect(),
+        selected: 0,
+        hovered: false,
+        tracking: false,
+        open: false,
+        closed_at: None,
+        dpi,
+        is_dark: pal.is_dark,
+        font,
+        small_font,
+        card_brush,
+        input_col: pal.input_bg,
+        text_col: pal.text,
+        muted_col: pal.muted,
+        border_col: pal.border,
+        accent_col: pal.accent,
+        hover_col: pal.hover,
+        sel_col: p.selected,
+        state_ptr: null_mut(),
+        use_live_sites: false,
+        static_sites: sites,
+        sites_offset,
+        animations_enabled,
+    }));
+    let hwnd = CreateWindowExW(
+        0,
+        to_wide(DROPDOWN_CLASS).as_ptr(),
+        null_mut(),
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+        x,
+        y,
+        w,
+        h,
+        owner,
+        id as isize as HWND,
+        hinst,
+        data as *const _,
+    );
+    if hwnd.is_null() {
+        drop(Box::from_raw(data));
+    }
+    hwnd
+}
+
+unsafe fn dropdown_notify_change(hwnd: HWND, owner: HWND) {
+    let ctrl_id = GetDlgCtrlID(hwnd) as usize;
+    let wp = ((CBN_SELCHANGE as usize) << 16) | (ctrl_id & 0xFFFF);
+    SendMessageW(owner, WM_COMMAND, wp, hwnd as LPARAM);
+}
+
+unsafe fn dropdown_open_popup(hwnd: HWND, data: &mut DropdownData) {
+    if data.open || data.items.is_empty() {
+        return;
+    }
+    let sites = if data.use_live_sites && !data.state_ptr.is_null() {
+        Some((*data.state_ptr).sites_draft.clone())
+    } else {
+        data.static_sites.clone()
+    };
+    let theme = ComboPopupTheme {
+        is_dark: data.is_dark,
+        dpi: data.dpi,
+        font: data.font,
+        small_font: data.small_font,
+        card_brush: data.card_brush,
+        text_col: data.text_col,
+        muted_col: data.muted_col,
+        border_col: data.border_col,
+        accent_col: data.accent_col,
+        hover_col: data.hover_col,
+        sel_col: data.sel_col,
+    };
+    let owner = data.owner;
+    let offset = data.sites_offset;
+    let animations = data.animations_enabled;
+
+    data.open = true;
+    InvalidateRect(hwnd, null_mut(), 0);
+    UpdateWindow(hwnd);
+
+    let (chosen, clicked_anchor) =
+        show_combo_popup_standalone(owner, hwnd, sites, offset, theme, animations);
+    data.open = false;
+    data.closed_at = if clicked_anchor {
+        Some(std::time::Instant::now())
+    } else {
+        None
+    };
+
+    if let Some(new_idx) = chosen {
+        if new_idx < data.items.len() && data.selected != new_idx {
+            data.selected = new_idx;
+            dropdown_notify_change(hwnd, owner);
+        }
+    }
+    InvalidateRect(hwnd, null_mut(), 0);
+    UpdateWindow(hwnd);
+}
+
+unsafe fn paint_dropdown(hdc: HDC, hwnd: HWND, data: &DropdownData) {
+    let mut rc: RECT = std::mem::zeroed();
+    GetClientRect(hwnd, &mut rc);
+    let w = (rc.right - rc.left).max(1);
+    let h = (rc.bottom - rc.top).max(1);
+    let mem_dc = CreateCompatibleDC(hdc);
+    let bmp = CreateCompatibleBitmap(hdc, w, h);
+    if mem_dc.is_null() || bmp.is_null() {
+        if !bmp.is_null() {
+            DeleteObject(bmp);
+        }
+        if !mem_dc.is_null() {
+            DeleteDC(mem_dc);
+        }
+        return;
+    }
+    let old_bmp = SelectObject(mem_dc, bmp);
+    let local = RECT {
+        left: 0,
+        top: 0,
+        right: w,
+        bottom: h,
+    };
+    FillRect(mem_dc, &local, data.card_brush);
+
+    let opened = data.open;
+    let focused = GetFocus() == hwnd || opened;
+    let hovered = data.hovered;
+    let dpi = data.dpi;
+    let fill_col = if hovered || opened {
+        blend_color(data.input_col, data.hover_col, 0.5)
+    } else {
+        data.input_col
+    };
+    let border_col = if focused {
+        data.accent_col
+    } else if hovered {
+        blend_color(data.border_col, data.text_col, 0.22)
+    } else {
+        data.border_col
+    };
+
+    let sel = data.selected;
+    let site_opt: Option<&SiteEntry> = if sel >= data.sites_offset {
+        let sidx = sel - data.sites_offset;
+        if data.use_live_sites && !data.state_ptr.is_null() {
+            (&(*data.state_ptr).sites_draft).get(sidx)
+        } else {
+            data.static_sites.as_ref().and_then(|v| v.get(sidx))
+        }
+    } else {
+        None
+    };
+
+    let mut g: *mut GpGraphics = null_mut();
+    if GdipCreateFromHDC(mem_dc, &mut g) == 0 && !g.is_null() {
+        GdipSetSmoothingMode(g, SmoothingModeHighQuality);
+        let mut path: *mut GpPath = null_mut();
+        if GdipCreatePath(FillModeAlternate, &mut path) == 0 && !path.is_null() {
+            add_round_rect_path(
+                path,
+                0.5,
+                0.5,
+                (w - 1).max(1) as f32,
+                (h - 1).max(1) as f32,
+                scale(6, dpi) as f32,
+            );
+            let mut fill: *mut GpSolidFill = null_mut();
+            if GdipCreateSolidFill(colorref_to_argb(fill_col), &mut fill) == 0 && !fill.is_null() {
+                GdipFillPath(g, fill as *mut GpBrush, path);
+                GdipDeleteBrush(fill as *mut GpBrush);
+            }
+            let mut pen: *mut GpPen = null_mut();
+            if GdipCreatePen1(colorref_to_argb(border_col), 1.0, UnitPixel, &mut pen) == 0
+                && !pen.is_null()
+            {
+                GdipDrawPath(g, pen, path);
+                GdipDeletePen(pen);
+            }
+            GdipDeletePath(path);
+        }
+        if let Some(site) = site_opt {
+            let icon_sz = scale(16, dpi);
+            let ix = scale(9, dpi);
+            let iy = (h - icon_sz) / 2;
+            let irc = RECT {
+                left: ix,
+                top: iy,
+                right: ix + icon_sz,
+                bottom: iy + icon_sz,
+            };
+            crate::tab_switcher::draw_site_icon_badge(mem_dc, g, site, &irc, data.small_font);
+        }
+        let pen_w = 1.3 * (dpi as f32 / 96.0);
+        let mut apen: *mut GpPen = null_mut();
+        if GdipCreatePen1(
+            colorref_to_argb(if opened {
+                data.accent_col
+            } else {
+                data.muted_col
+            }),
+            pen_w,
+            UnitPixel,
+            &mut apen,
+        ) == 0
+            && !apen.is_null()
+        {
+            GdipSetPenStartCap(apen, LineCapRound);
+            GdipSetPenEndCap(apen, LineCapRound);
+            GdipSetPenLineJoin(apen, LineJoinRound);
+            let cx = (w - scale(12, dpi)) as f32;
+            let cy = (h as f32) * 0.5;
+            let aw = 3.6 * (dpi as f32 / 96.0);
+            let ah = 2.0 * (dpi as f32 / 96.0);
+            let pts = if opened {
+                [
+                    PointF {
+                        X: cx - aw,
+                        Y: cy + ah,
+                    },
+                    PointF {
+                        X: cx,
+                        Y: cy - ah,
+                    },
+                    PointF {
+                        X: cx + aw,
+                        Y: cy + ah,
+                    },
+                ]
+            } else {
+                [
+                    PointF {
+                        X: cx - aw,
+                        Y: cy - ah,
+                    },
+                    PointF {
+                        X: cx,
+                        Y: cy + ah,
+                    },
+                    PointF {
+                        X: cx + aw,
+                        Y: cy - ah,
+                    },
+                ]
+            };
+            GdipDrawLines(g, apen, pts.as_ptr(), pts.len() as i32);
+            GdipDeletePen(apen);
+        }
+        GdipDeleteGraphics(g);
+    }
+
+    let label = data.items.get(sel).map(String::as_str).unwrap_or("");
+    SetBkMode(mem_dc, TRANSPARENT as i32);
+    let old_f = SelectObject(mem_dc, data.font);
+    SetTextColor(mem_dc, data.text_col);
+    let mut wide = to_wide(label);
+    let text_left = if site_opt.is_some() {
+        scale(31, dpi)
+    } else {
+        scale(10, dpi)
+    };
+    let mut trc = RECT {
+        left: text_left,
+        top: 0,
+        right: (w - scale(24, dpi)).max(text_left),
+        bottom: h,
+    };
+    DrawTextW(
+        mem_dc,
+        wide.as_mut_ptr(),
+        -1,
+        &mut trc,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+    );
+    SelectObject(mem_dc, old_f);
+
+    BitBlt(hdc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY);
+    SelectObject(mem_dc, old_bmp);
+    DeleteObject(bmp);
+    DeleteDC(mem_dc);
+}
+
+unsafe extern "system" fn dropdown_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_CREATE {
+        let cs = &*(lparam as *const CREATESTRUCTW);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
+        return 0;
+    }
+    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut DropdownData;
+    if ptr.is_null() {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+    if msg == WM_NCDESTROY {
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        drop(Box::from_raw(ptr));
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+    let data = &mut *ptr;
+    match msg {
+        WM_ERASEBKGND => 1,
+        WM_SETCURSOR => {
+            SetCursor(LoadCursorW(null_mut(), IDC_HAND));
+            1
+        }
+        WM_MOUSEMOVE => {
+            if !data.tracking {
+                let mut tme = TRACKMOUSEEVENT {
+                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                TrackMouseEvent(&mut tme);
+                data.tracking = true;
+            }
+            if !data.hovered {
+                data.hovered = true;
+                InvalidateRect(hwnd, null_mut(), 0);
+            }
+            0
+        }
+        WM_MOUSELEAVE => {
+            data.tracking = false;
+            if data.hovered {
+                data.hovered = false;
+                InvalidateRect(hwnd, null_mut(), 0);
+            }
+            0
+        }
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+            if let Some(at) = data.closed_at.take() {
+                if at.elapsed().as_millis() < 220 {
+                    SetFocus(hwnd);
+                    InvalidateRect(hwnd, null_mut(), 0);
+                    return 0;
+                }
+            }
+            SetFocus(hwnd);
+            dropdown_open_popup(hwnd, data);
+            0
+        }
+        WM_KEYDOWN => {
+            let vk = wparam as u16;
+            let alt_down = (GetKeyState(VK_MENU as i32) as u16 & 0x8000) != 0;
+            if vk == VK_SPACE || vk == VK_F4 || (alt_down && (vk == VK_DOWN || vk == VK_UP)) {
+                dropdown_open_popup(hwnd, data);
+                return 0;
+            }
+            if !data.items.is_empty() {
+                let prev = data.selected;
+                if vk == VK_DOWN && data.selected + 1 < data.items.len() {
+                    data.selected += 1;
+                } else if vk == VK_UP && data.selected > 0 {
+                    data.selected -= 1;
+                } else if vk == VK_HOME {
+                    data.selected = 0;
+                } else if vk == VK_END {
+                    data.selected = data.items.len() - 1;
+                }
+                if data.selected != prev {
+                    InvalidateRect(hwnd, null_mut(), 0);
+                    dropdown_notify_change(hwnd, data.owner);
+                }
+            }
+            0
+        }
+        WM_MOUSEWHEEL => {
+            if !data.items.is_empty() {
+                let delta = ((wparam >> 16) as i16) as i32;
+                let prev = data.selected;
+                if delta < 0 && data.selected + 1 < data.items.len() {
+                    data.selected += 1;
+                } else if delta > 0 && data.selected > 0 {
+                    data.selected -= 1;
+                }
+                if data.selected != prev {
+                    InvalidateRect(hwnd, null_mut(), 0);
+                    dropdown_notify_change(hwnd, data.owner);
+                }
+            }
+            0
+        }
+        WM_SETFOCUS | WM_KILLFOCUS => {
+            InvalidateRect(hwnd, null_mut(), 0);
+            0
+        }
+        WM_PAINT => {
+            let mut ps: PAINTSTRUCT = std::mem::zeroed();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            paint_dropdown(hdc, hwnd, data);
+            EndPaint(hwnd, &mut ps);
+            0
+        }
+        CB_GETCOUNT => data.items.len() as LRESULT,
+        CB_GETCURSEL => {
+            if data.items.is_empty() {
+                -1
+            } else {
+                data.selected.min(data.items.len() - 1) as LRESULT
+            }
+        }
+        CB_SETCURSEL => {
+            if data.items.is_empty() {
+                return -1;
+            }
+            let idx = wparam.min(data.items.len() - 1);
+            data.selected = idx;
+            InvalidateRect(hwnd, null_mut(), 0);
+            idx as LRESULT
+        }
+        CB_RESETCONTENT => {
+            data.items.clear();
+            data.selected = 0;
+            InvalidateRect(hwnd, null_mut(), 0);
+            0
+        }
+        CB_ADDSTRING => {
+            let src = lparam as *const u16;
+            if src.is_null() {
+                return -1;
+            }
+            let mut len = 0usize;
+            while *src.add(len) != 0 {
+                len += 1;
+            }
+            let s = String::from_utf16_lossy(std::slice::from_raw_parts(src, len));
+            data.items.push(s);
+            (data.items.len() - 1) as LRESULT
+        }
+        CB_GETLBTEXTLEN => match data.items.get(wparam) {
+            Some(s) => s.encode_utf16().count() as LRESULT,
+            None => -1,
+        },
+        CB_GETLBTEXT => {
+            let dst = lparam as *mut u16;
+            if dst.is_null() {
+                return -1;
+            }
+            match data.items.get(wparam) {
+                Some(s) => {
+                    let mut n = 0usize;
+                    for u in s.encode_utf16() {
+                        *dst.add(n) = u;
+                        n += 1;
+                    }
+                    *dst.add(n) = 0;
+                    n as LRESULT
+                }
+                None => -1,
+            }
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
 }
 
 unsafe fn mk_check(
@@ -1966,112 +2551,6 @@ unsafe fn paint_seg_control(hdc: HDC, hwnd: HWND, state: &SettingsState, seg: &S
     DeleteDC(mem_dc);
 }
 
-unsafe fn register_combo(state: &mut SettingsState, combo: HWND) {
-    if combo.is_null() {
-        return;
-    }
-    SetWindowLongPtrW(combo, GWLP_USERDATA, state as *mut SettingsState as isize);
-    let old = SetWindowLongPtrW(
-        combo,
-        GWLP_WNDPROC,
-        combo_subclass_proc as *const () as isize,
-    );
-    state.combo_procs.push((combo, old));
-}
-
-unsafe extern "system" fn combo_subclass_proc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    let state_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SettingsState;
-    if state_ptr.is_null() {
-        return DefWindowProcW(hwnd, msg, wparam, lparam);
-    }
-    let state = &mut *state_ptr;
-    let old = state
-        .combo_procs
-        .iter()
-        .find(|(h, _)| *h == hwnd)
-        .map(|(_, p)| *p);
-    let call_old = |m: u32, wp: WPARAM, lp: LPARAM| -> LRESULT {
-        match old {
-            Some(p) => {
-                let proc = std::mem::transmute::<isize, WNDPROC>(p);
-                CallWindowProcW(proc, hwnd, m, wp, lp)
-            }
-            None => DefWindowProcW(hwnd, m, wp, lp),
-        }
-    };
-    match msg {
-        WM_ERASEBKGND => 1,
-        WM_SETCURSOR => {
-            SetCursor(LoadCursorW(null_mut(), IDC_HAND));
-            1
-        }
-        WM_MOUSEMOVE => {
-            if state.combo_hover != Some(hwnd) {
-                state.combo_hover = Some(hwnd);
-                let mut tme: TRACKMOUSEEVENT = std::mem::zeroed();
-                tme.cbSize = std::mem::size_of::<TRACKMOUSEEVENT>() as u32;
-                tme.dwFlags = TME_LEAVE;
-                tme.hwndTrack = hwnd;
-                TrackMouseEvent(&mut tme);
-                InvalidateRect(hwnd, null_mut(), 0);
-            }
-            call_old(msg, wparam, lparam)
-        }
-        WM_MOUSELEAVE if state.combo_hover == Some(hwnd) => {
-            state.combo_hover = None;
-            InvalidateRect(hwnd, null_mut(), 0);
-            0
-        }
-        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
-            if let Some((closed_hwnd, at)) = state.combo_closed_at {
-                if closed_hwnd == hwnd && at.elapsed().as_millis() < 220 {
-                    state.combo_closed_at = None;
-                    SetFocus(hwnd);
-                    InvalidateRect(hwnd, null_mut(), 0);
-                    return 0;
-                }
-            }
-            SetFocus(hwnd);
-            open_combo_popup(state_ptr, hwnd);
-            0
-        }
-        WM_KEYDOWN => {
-            let vk = wparam as u16;
-            let alt_down = (GetKeyState(VK_MENU as i32) as u16 & 0x8000) != 0;
-            if vk == VK_SPACE || vk == VK_F4 || (alt_down && (vk == VK_DOWN || vk == VK_UP)) {
-                open_combo_popup(state_ptr, hwnd);
-                return 0;
-            }
-            let r = call_old(msg, wparam, lparam);
-            InvalidateRect(hwnd, null_mut(), 0);
-            r
-        }
-        WM_MOUSEWHEEL => {
-            let r = call_old(msg, wparam, lparam);
-            InvalidateRect(hwnd, null_mut(), 0);
-            r
-        }
-        WM_SETFOCUS | WM_KILLFOCUS => {
-            let r = call_old(msg, wparam, lparam);
-            InvalidateRect(hwnd, null_mut(), 0);
-            r
-        }
-        WM_PAINT => {
-            let mut ps: PAINTSTRUCT = std::mem::zeroed();
-            let hdc = BeginPaint(hwnd, &mut ps);
-            paint_rounded_combo(hdc, hwnd, state);
-            EndPaint(hwnd, &ps);
-            0
-        }
-        _ => call_old(msg, wparam, lparam),
-    }
-}
-
 const COMBO_POPUP_CLASS: &str = "TopPeekComboPopup";
 const TIMER_COMBO_POPUP_ANIM: usize = 1;
 const COMBO_POPUP_ANIM_MS: f32 = 140.0;
@@ -2772,239 +3251,6 @@ unsafe fn show_combo_popup_standalone(
         false
     };
     (chosen, clicked_anchor)
-}
-
-unsafe fn open_combo_popup(state_ptr: *mut SettingsState, combo: HWND) {
-    let state = &mut *state_ptr;
-    if state.combo_open.is_some() {
-        return;
-    }
-    let sites = if combo == state.screenshot_target_combo {
-        Some(state.sites_draft.clone())
-    } else {
-        None
-    };
-    let theme = ComboPopupTheme {
-        is_dark: state.is_dark,
-        dpi: state.dpi,
-        font: state.font,
-        small_font: state.small_font,
-        card_brush: state.card_brush,
-        text_col: state.text_col,
-        muted_col: state.muted_col,
-        border_col: state.border_col,
-        accent_col: state.accent_col,
-        hover_col: state.hover_col,
-        sel_col: state.sel_col,
-    };
-    let owner = state.dlg;
-    let animations = state.animations_enabled;
-
-    state.combo_open = Some(combo);
-    InvalidateRect(combo, null_mut(), 0);
-    UpdateWindow(combo);
-
-    let (chosen, clicked_anchor) =
-        show_combo_popup_standalone(owner, combo, sites, 0, theme, animations);
-    state.combo_open = None;
-
-    if clicked_anchor {
-        state.combo_closed_at = Some((combo, std::time::Instant::now()));
-    } else {
-        state.combo_closed_at = None;
-    }
-
-    if let Some(new_idx) = chosen {
-        let cur = SendMessageW(combo, CB_GETCURSEL, 0, 0);
-        if cur != new_idx as isize {
-            SendMessageW(combo, CB_SETCURSEL, new_idx, 0);
-            let ctrl_id = GetDlgCtrlID(combo) as usize;
-            let wp = ((CBN_SELCHANGE as usize) << 16) | (ctrl_id & 0xFFFF);
-            SendMessageW(state.dlg, WM_COMMAND, wp, combo as LPARAM);
-        }
-    }
-    InvalidateRect(combo, null_mut(), 0);
-    UpdateWindow(combo);
-}
-
-unsafe fn paint_rounded_combo(hdc: HDC, hwnd: HWND, state: &SettingsState) {
-    let mut rc: RECT = std::mem::zeroed();
-    GetClientRect(hwnd, &mut rc);
-    let w = (rc.right - rc.left).max(1);
-    let h = (rc.bottom - rc.top).max(1);
-    let mem_dc = CreateCompatibleDC(hdc);
-    let bmp = CreateCompatibleBitmap(hdc, w, h);
-    if mem_dc.is_null() || bmp.is_null() {
-        if !bmp.is_null() {
-            DeleteObject(bmp);
-        }
-        if !mem_dc.is_null() {
-            DeleteDC(mem_dc);
-        }
-        return;
-    }
-    let old_bmp = SelectObject(mem_dc, bmp);
-    let local = RECT {
-        left: 0,
-        top: 0,
-        right: w,
-        bottom: h,
-    };
-    FillRect(mem_dc, &local, state.card_brush);
-
-    let opened = state.combo_open == Some(hwnd);
-    let focused = GetFocus() == hwnd || opened;
-    let hovered = state.combo_hover == Some(hwnd);
-    let dpi = state.dpi;
-    let fill_col = if hovered || opened {
-        blend_color(state.card_col, state.hover_col, 0.5)
-    } else {
-        state.card_col
-    };
-    let border_col = if focused {
-        state.accent_col
-    } else if hovered {
-        blend_color(state.border_col, state.text_col, 0.22)
-    } else {
-        state.border_col
-    };
-
-    let sel = SendMessageW(hwnd, CB_GETCURSEL, 0, 0);
-    let site_opt = if hwnd == state.screenshot_target_combo && sel >= 0 {
-        state.sites_draft.get(sel as usize)
-    } else {
-        None
-    };
-
-    let mut g: *mut GpGraphics = null_mut();
-    if GdipCreateFromHDC(mem_dc, &mut g) == 0 && !g.is_null() {
-        GdipSetSmoothingMode(g, SmoothingModeHighQuality);
-        let mut path: *mut GpPath = null_mut();
-        if GdipCreatePath(FillModeAlternate, &mut path) == 0 && !path.is_null() {
-            add_round_rect_path(
-                path,
-                0.5,
-                0.5,
-                (w - 1).max(1) as f32,
-                (h - 1).max(1) as f32,
-                scale(6, dpi) as f32,
-            );
-            let mut fill: *mut GpSolidFill = null_mut();
-            if GdipCreateSolidFill(colorref_to_argb(fill_col), &mut fill) == 0 && !fill.is_null() {
-                GdipFillPath(g, fill as *mut GpBrush, path);
-                GdipDeleteBrush(fill as *mut GpBrush);
-            }
-            let mut pen: *mut GpPen = null_mut();
-            if GdipCreatePen1(colorref_to_argb(border_col), 1.0, UnitPixel, &mut pen) == 0
-                && !pen.is_null()
-            {
-                GdipDrawPath(g, pen, path);
-                GdipDeletePen(pen);
-            }
-            GdipDeletePath(path);
-        }
-        if let Some(site) = site_opt {
-            let icon_sz = scale(16, dpi);
-            let ix = scale(9, dpi);
-            let iy = (h - icon_sz) / 2;
-            let irc = RECT {
-                left: ix,
-                top: iy,
-                right: ix + icon_sz,
-                bottom: iy + icon_sz,
-            };
-            crate::tab_switcher::draw_site_icon_badge(mem_dc, g, site, &irc, state.small_font);
-        }
-        // 右侧矢量 ⌄ / ⌃ 箭头（展开时翻转向上）
-        let pen_w = 1.3 * (dpi as f32 / 96.0);
-        let mut apen: *mut GpPen = null_mut();
-        if GdipCreatePen1(colorref_to_argb(state.muted_col), pen_w, UnitPixel, &mut apen) == 0
-            && !apen.is_null()
-        {
-            GdipSetPenStartCap(apen, LineCapRound);
-            GdipSetPenEndCap(apen, LineCapRound);
-            GdipSetPenLineJoin(apen, LineJoinRound);
-            let cx = (w - scale(12, dpi)) as f32;
-            let cy = (h as f32) * 0.5;
-            let aw = 3.6 * (dpi as f32 / 96.0);
-            let ah = 2.0 * (dpi as f32 / 96.0);
-            let pts = if opened {
-                [
-                    PointF {
-                        X: cx - aw,
-                        Y: cy + ah,
-                    },
-                    PointF {
-                        X: cx,
-                        Y: cy - ah,
-                    },
-                    PointF {
-                        X: cx + aw,
-                        Y: cy + ah,
-                    },
-                ]
-            } else {
-                [
-                    PointF {
-                        X: cx - aw,
-                        Y: cy - ah,
-                    },
-                    PointF {
-                        X: cx,
-                        Y: cy + ah,
-                    },
-                    PointF {
-                        X: cx + aw,
-                        Y: cy - ah,
-                    },
-                ]
-            };
-            GdipDrawLines(g, apen, pts.as_ptr(), pts.len() as i32);
-            GdipDeletePen(apen);
-        }
-        GdipDeleteGraphics(g);
-    }
-
-    let label = if sel >= 0 {
-        let len = SendMessageW(hwnd, CB_GETLBTEXTLEN, sel as usize, 0);
-        if len > 0 {
-            let mut buf = vec![0u16; len as usize + 1];
-            let n = SendMessageW(hwnd, CB_GETLBTEXT, sel as usize, buf.as_mut_ptr() as LPARAM);
-            String::from_utf16_lossy(&buf[..n.max(0) as usize])
-        } else {
-            String::new()
-        }
-    } else {
-        String::new()
-    };
-    SetBkMode(mem_dc, TRANSPARENT as i32);
-    let old_f = SelectObject(mem_dc, state.font);
-    SetTextColor(mem_dc, state.text_col);
-    let mut wide = to_wide(&label);
-    let text_left = if site_opt.is_some() {
-        scale(31, dpi)
-    } else {
-        scale(10, dpi)
-    };
-    let mut trc = RECT {
-        left: text_left,
-        top: 0,
-        right: (w - scale(24, dpi)).max(text_left),
-        bottom: h,
-    };
-    DrawTextW(
-        mem_dc,
-        wide.as_mut_ptr(),
-        -1,
-        &mut trc,
-        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
-    );
-    SelectObject(mem_dc, old_f);
-
-    BitBlt(hdc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY);
-    SelectObject(mem_dc, old_bmp);
-    DeleteObject(bmp);
-    DeleteDC(mem_dc);
 }
 
 unsafe fn mk_button(parent: HWND, text: &str, pos: (i32, i32, i32, i32), id: i32) -> HWND {
@@ -4496,15 +4742,15 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
 
         // Row 0: 主题
         let r0 = c1_top;
-        let theme_lbl = mk_static_vcenter(
-            dlg,
+        add_static_label(
+            st,
+            p1,
             "主题",
-            inner_l,
-            r0 + (row - label_h) / 2,
-            lbl_w,
-            label_h,
+            (inner_l, r0 + (row - label_h) / 2, lbl_w, label_h),
+            false,
+            false,
+            true,
         );
-        register_control(st, theme_lbl, p1, false, false);
         let theme_seg_w = scale(252, dpi);
         let theme_seg = mk_seg(
             st,
@@ -4539,15 +4785,15 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
 
         // Row 1: 面板尺寸（宽度下拉 + 高度输入）
         let r1 = c1_top + row;
-        let size_lbl = mk_static_vcenter(
-            dlg,
+        add_static_label(
+            st,
+            p1,
             "面板尺寸",
-            inner_l,
-            r1 + (row - label_h) / 2,
-            lbl_w,
-            label_h,
+            (inner_l, r1 + (row - label_h) / 2, lbl_w, label_h),
+            false,
+            false,
+            true,
         );
-        register_control(st, size_lbl, p1, false, false);
 
         let pct_w = scale(16, dpi);
         let h_edit_w = scale(54, dpi);
@@ -4563,15 +4809,15 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
         let w_combo_x = h_tag_x - pair_gap - width_combo_w;
         let w_tag_x = w_combo_x - sub_gap - short_lbl_w;
 
-        let w_tag = mk_static_vcenter(
-            dlg,
+        add_static_label(
+            st,
+            p1,
             "宽",
-            w_tag_x,
-            r1 + (row - label_h) / 2,
-            short_lbl_w,
-            label_h,
+            (w_tag_x, r1 + (row - label_h) / 2, short_lbl_w, label_h),
+            true,
+            true,
+            true,
         );
-        register_control(st, w_tag, p1, true, true);
 
         let mut width_items: Vec<Dimension> = Vec::new();
         let mut width_labels: Vec<String> = Vec::new();
@@ -4602,56 +4848,52 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
             width_sel = Some(width_items.len() - 1);
         }
         let width_label_refs: Vec<&str> = width_labels.iter().map(|s| s.as_str()).collect();
-        let width_combo = mk_combo(
-            dlg,
-            w_combo_x,
-            r1 + (row - ctrl_h) / 2,
-            width_combo_w,
+        let width_combo = mk_dropdown(
+            st,
+            (w_combo_x, r1 + (row - ctrl_h) / 2, width_combo_w, ctrl_h),
             &width_label_refs,
-            dpi,
+            false,
         );
         combo_select(width_combo, width_sel.unwrap_or(0));
         register_control(st, width_combo, p1, false, false);
-        register_combo(st, width_combo);
-        theme_control(st, width_combo, "DarkMode_CFD");
         st.width_combo = width_combo;
         st.width_items = width_items;
 
-        let h_tag = mk_static_vcenter(
-            dlg,
+        add_static_label(
+            st,
+            p1,
             "高",
-            h_tag_x,
-            r1 + (row - label_h) / 2,
-            short_lbl_w,
-            label_h,
+            (h_tag_x, r1 + (row - label_h) / 2, short_lbl_w, label_h),
+            true,
+            true,
+            true,
         );
-        register_control(st, h_tag, p1, true, true);
         let height_pos = (h_edit_x, r1 + (row - ctrl_h) / 2, h_edit_w, ctrl_h);
         let height_edit = mk_edit(dlg, &orig_height_pct.to_string(), height_pos, true, dpi);
         register_edit(st, height_edit, height_pos, p1);
         register_control(st, height_edit, p1, false, false);
         st.height_edit = height_edit;
-        let pct_sign = mk_static_vcenter(
-            dlg,
+        add_static_label(
+            st,
+            p1,
             "%",
-            pct_x,
-            r1 + (row - label_h) / 2,
-            pct_w,
-            label_h,
+            (pct_x, r1 + (row - label_h) / 2, pct_w, label_h),
+            true,
+            true,
+            true,
         );
-        register_control(st, pct_sign, p1, true, true);
 
         // Row 2: 水平位置（预设走分段胶囊；自定义非预设值回退圆角下拉框不丢配置）
         let r2 = c1_top + row * 2;
-        let pos_lbl = mk_static_vcenter(
-            dlg,
+        add_static_label(
+            st,
+            p1,
             "水平位置",
-            inner_l,
-            r2 + (row - label_h) / 2,
-            lbl_w,
-            label_h,
+            (inner_l, r2 + (row - label_h) / 2, lbl_w, label_h),
+            false,
+            false,
+            true,
         );
-        register_control(st, pos_lbl, p1, false, false);
         let preset_pos = [
             HorizontalPos::Left,
             HorizontalPos::Center,
@@ -4693,33 +4935,29 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
             pos_labels.push(format!("当前（{}）", format_horizontal_pos(cfg.pos_x)));
             let pos_label_refs: Vec<&str> = pos_labels.iter().map(|s| s.as_str()).collect();
             let pos_combo_w = scale(180, dpi);
-            let pos_combo = mk_combo(
-                dlg,
-                inner_r - pos_combo_w,
-                r2 + (row - ctrl_h) / 2,
-                pos_combo_w,
+            let pos_combo = mk_dropdown(
+                st,
+                (inner_r - pos_combo_w, r2 + (row - ctrl_h) / 2, pos_combo_w, ctrl_h),
                 &pos_label_refs,
-                dpi,
+                false,
             );
             combo_select(pos_combo, pos_items.len() - 1);
             register_control(st, pos_combo, p1, false, false);
-            register_combo(st, pos_combo);
-            theme_control(st, pos_combo, "DarkMode_CFD");
             st.pos_combo = pos_combo;
             st.pos_items = pos_items;
         }
 
         // Row 3: 顶栏高度
         let r3 = c1_top + row * 3;
-        let tb_lbl = mk_static_vcenter(
-            dlg,
+        add_static_label(
+            st,
+            p1,
             "顶栏高度",
-            inner_l,
-            r3 + (row - label_h) / 2,
-            lbl_w,
-            label_h,
+            (inner_l, r3 + (row - label_h) / 2, lbl_w, label_h),
+            false,
+            false,
+            true,
         );
-        register_control(st, tb_lbl, p1, false, false);
         let hint_w = scale(86, dpi);
         let unit_w = scale(26, dpi);
         let tb_edit_x = inner_r - hint_w - hint_gap - unit_w - unit_sp - compact_w;
@@ -4734,24 +4972,24 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
         register_edit(st, tabbar_edit, tabbar_pos, p1);
         register_control(st, tabbar_edit, p1, false, false);
         st.tabbar_edit = tabbar_edit;
-        let dip_lbl = mk_static_vcenter(
-            dlg,
+        add_static_label(
+            st,
+            p1,
             "DIP",
-            tb_edit_x + compact_w + unit_sp,
-            r3 + (row - label_h) / 2,
-            unit_w,
-            label_h,
+            (tb_edit_x + compact_w + unit_sp, r3 + (row - label_h) / 2, unit_w, label_h),
+            true,
+            true,
+            true,
         );
-        register_control(st, dip_lbl, p1, true, true);
-        let tabbar_hint = mk_static_vcenter(
-            dlg,
+        add_static_label(
+            st,
+            p1,
             "0 = 隐藏顶栏",
-            inner_r - hint_w,
-            r3 + (row - label_h) / 2,
-            hint_w,
-            label_h,
+            (inner_r - hint_w, r3 + (row - label_h) / 2, hint_w, label_h),
+            true,
+            true,
+            true,
         );
-        register_control(st, tabbar_hint, p1, true, true);
 
         // 卡片 2：顶部悬停触发（2 行：触发热区 / 触发与收起延迟）
         let c2_top = c1_bot + card_gap;
@@ -4770,15 +5008,15 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
 
         // Row 0: 触发热区 + 微缩可视化预览胶囊 + 调节热区按钮
         let t0 = c2_top;
-        let hz_lbl = mk_static_vcenter(
-            dlg,
+        add_static_label(
+            st,
+            p1,
             "触发热区",
-            inner_l,
-            t0 + (row - label_h) / 2,
-            lbl_w,
-            label_h,
+            (inner_l, t0 + (row - label_h) / 2, lbl_w, label_h),
+            false,
+            false,
+            true,
         );
-        register_control(st, hz_lbl, p1, false, false);
         let zone_btn_w = scale(96, dpi);
         let zone_btn = mk_button(
             dlg,
@@ -4802,15 +5040,15 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
 
         // Row 1: 悬停延迟（弹出 + 收起并排）
         let t1 = c2_top + row;
-        let delay_lbl = mk_static_vcenter(
-            dlg,
+        add_static_label(
+            st,
+            p1,
             "悬停延迟",
-            inner_l,
-            t1 + (row - label_h) / 2,
-            lbl_w,
-            label_h,
+            (inner_l, t1 + (row - label_h) / 2, lbl_w, label_h),
+            false,
+            false,
+            true,
         );
-        register_control(st, delay_lbl, p1, false, false);
 
         let tag_w = scale(30, dpi);
         let hd_ms_x = inner_r - ms_w;
@@ -4821,53 +5059,53 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
         let sd_edit_x = sd_ms_x - unit_sp - compact_w;
         let sd_tag_x = sd_edit_x - sub_gap - tag_w;
 
-        let sd_tag = mk_static_vcenter(
-            dlg,
+        add_static_label(
+            st,
+            p1,
             "触发",
-            sd_tag_x,
-            t1 + (row - label_h) / 2,
-            tag_w,
-            label_h,
+            (sd_tag_x, t1 + (row - label_h) / 2, tag_w, label_h),
+            true,
+            true,
+            true,
         );
-        register_control(st, sd_tag, p1, true, true);
         let sd_pos = (sd_edit_x, t1 + (row - ctrl_h) / 2, compact_w, ctrl_h);
         let show_delay_edit = mk_edit(dlg, &cfg.show_delay_ms.to_string(), sd_pos, true, dpi);
         register_edit(st, show_delay_edit, sd_pos, p1);
         register_control(st, show_delay_edit, p1, false, false);
         st.show_delay_edit = show_delay_edit;
-        let sd_ms = mk_static_vcenter(
-            dlg,
+        add_static_label(
+            st,
+            p1,
             "ms",
-            sd_ms_x,
-            t1 + (row - label_h) / 2,
-            ms_w,
-            label_h,
+            (sd_ms_x, t1 + (row - label_h) / 2, ms_w, label_h),
+            true,
+            true,
+            true,
         );
-        register_control(st, sd_ms, p1, true, true);
 
-        let hd_tag = mk_static_vcenter(
-            dlg,
+        add_static_label(
+            st,
+            p1,
             "收起",
-            hd_tag_x,
-            t1 + (row - label_h) / 2,
-            tag_w,
-            label_h,
+            (hd_tag_x, t1 + (row - label_h) / 2, tag_w, label_h),
+            true,
+            true,
+            true,
         );
-        register_control(st, hd_tag, p1, true, true);
         let hd_pos = (hd_edit_x, t1 + (row - ctrl_h) / 2, compact_w, ctrl_h);
         let hide_delay_edit = mk_edit(dlg, &cfg.hide_delay_ms.to_string(), hd_pos, true, dpi);
         register_edit(st, hide_delay_edit, hd_pos, p1);
         register_control(st, hide_delay_edit, p1, false, false);
         st.hide_delay_edit = hide_delay_edit;
-        let hd_ms = mk_static_vcenter(
-            dlg,
+        add_static_label(
+            st,
+            p1,
             "ms",
-            hd_ms_x,
-            t1 + (row - label_h) / 2,
-            ms_w,
-            label_h,
+            (hd_ms_x, t1 + (row - label_h) / 2, ms_w, label_h),
+            true,
+            true,
+            true,
         );
-        register_control(st, hd_ms, p1, true, true);
 
         // 卡片 3：展开与收起动画（2 行：动画风格 / 动画时长）
         let c3_top = c2_bot + card_gap;
@@ -4886,23 +5124,21 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
 
         // Row 0: 动画风格
         let a0 = c3_top;
-        let as_lbl = mk_static_vcenter(
-            dlg,
+        add_static_label(
+            st,
+            p1,
             "动画风格",
-            inner_l,
-            a0 + (row - label_h) / 2,
-            lbl_w,
-            label_h,
+            (inner_l, a0 + (row - label_h) / 2, lbl_w, label_h),
+            false,
+            false,
+            true,
         );
-        register_control(st, as_lbl, p1, false, false);
         let anim_combo_w = scale(204, dpi);
-        let anim_combo = mk_combo(
-            dlg,
-            inner_r - anim_combo_w,
-            a0 + (row - ctrl_h) / 2,
-            anim_combo_w,
+        let anim_combo = mk_dropdown(
+            st,
+            (inner_r - anim_combo_w, a0 + (row - ctrl_h) / 2, anim_combo_w, ctrl_h),
             &["Pop (轻滑淡入)", "Slide (滑动淡入)", "Reveal (卷帘展开)"],
-            dpi,
+            false,
         );
         combo_select(
             anim_combo,
@@ -4913,21 +5149,19 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
             },
         );
         register_control(st, anim_combo, p1, false, false);
-        register_combo(st, anim_combo);
-        theme_control(st, anim_combo, "DarkMode_CFD");
         st.anim_style_combo = anim_combo;
 
         // Row 1: 动画时长
         let a1 = c3_top + row;
-        let ad_lbl = mk_static_vcenter(
-            dlg,
+        add_static_label(
+            st,
+            p1,
             "动画时长",
-            inner_l,
-            a1 + (row - label_h) / 2,
-            lbl_w,
-            label_h,
+            (inner_l, a1 + (row - label_h) / 2, lbl_w, label_h),
+            false,
+            false,
+            true,
         );
-        register_control(st, ad_lbl, p1, false, false);
         let anim_hint_w = scale(76, dpi);
         let ad_edit_x = inner_r - anim_hint_w - hint_gap - ms_w - unit_sp - compact_w;
         let ad_pos = (ad_edit_x, a1 + (row - ctrl_h) / 2, compact_w, ctrl_h);
@@ -4936,24 +5170,24 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
         register_edit(st, anim_duration_edit, ad_pos, p1);
         register_control(st, anim_duration_edit, p1, false, false);
         st.anim_duration_edit = anim_duration_edit;
-        let ad_ms = mk_static_vcenter(
-            dlg,
+        add_static_label(
+            st,
+            p1,
             "ms",
-            ad_edit_x + compact_w + unit_sp,
-            a1 + (row - label_h) / 2,
-            ms_w,
-            label_h,
+            (ad_edit_x + compact_w + unit_sp, a1 + (row - label_h) / 2, ms_w, label_h),
+            true,
+            true,
+            true,
         );
-        register_control(st, ad_ms, p1, true, true);
-        let anim_hint = mk_static_vcenter(
-            dlg,
+        add_static_label(
+            st,
+            p1,
             "0 = 无动画",
-            inner_r - anim_hint_w,
-            a1 + (row - label_h) / 2,
-            anim_hint_w,
-            label_h,
+            (inner_r - anim_hint_w, a1 + (row - label_h) / 2, anim_hint_w, label_h),
+            true,
+            true,
+            true,
         );
-        register_control(st, anim_hint, p1, true, true);
     }
     if page == PAGE_SITES {
         // ---------- 分页：站点管理 ----------
@@ -5173,13 +5407,11 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
         let combo_w =
             (content_w - target_label_w - prompts_btn_w - site_hk_btn_w - btn_gap * 2)
                 .max(scale(110, dpi));
-        let screenshot_target_combo = mk_combo(
-            dlg,
-            combo_x,
-            y0 + scale(140, dpi),
-            combo_w,
+        let screenshot_target_combo = mk_dropdown(
+            st,
+            (combo_x, y0 + scale(140, dpi), combo_w, btn_h),
             &target_items,
-            dpi,
+            true,
         );
         let selected_target = st
             .sites_draft
@@ -5188,8 +5420,6 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
             .unwrap_or(0);
         combo_select(screenshot_target_combo, selected_target);
         register_control(st, screenshot_target_combo, p3, false, false);
-        register_combo(st, screenshot_target_combo);
-        theme_control(st, screenshot_target_combo, "DarkMode_CFD");
         st.screenshot_target_combo = screenshot_target_combo;
         let manage_prompts_x = combo_x + combo_w + btn_gap;
         let manage_prompts_btn = mk_button(
@@ -5264,21 +5494,17 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
         register_control(st, ext_label, p3, false, false);
         let ext_combo_x = content_x + ext_lbl_w + scale(4, dpi);
         let ext_combo_w = (content_w - ext_lbl_w - scale(4, dpi)).max(scale(160, dpi));
-        let external_link_combo = mk_combo(
-            dlg,
-            ext_combo_x,
-            ext_y,
-            ext_combo_w,
+        let external_link_combo = mk_dropdown(
+            st,
+            (ext_combo_x, ext_y, ext_combo_w, ctrl_h),
             &["面板内弹窗打开（默认）", "默认浏览器打开（保留登录弹窗）"],
-            dpi,
+            false,
         );
         combo_select(
             external_link_combo,
             usize::from(cfg.external_link_mode == ExternalLinkMode::Browser),
         );
         register_control(st, external_link_combo, p3, false, false);
-        register_combo(st, external_link_combo);
-        theme_control(st, external_link_combo, "DarkMode_CFD");
         st.external_link_combo = external_link_combo;
         let ext_hint = mk_static(
             dlg,
@@ -5354,18 +5580,14 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
         );
         register_control(st, host_lbl, p4, false, false);
         let host_combo_w = scale(172, dpi);
-        let host_combo = mk_combo(
-            dlg,
-            fx,
-            host_y + (row - ctrl_h) / 2,
-            host_combo_w,
+        let host_combo = mk_dropdown(
+            st,
+            (fx, host_y + (row - ctrl_h) / 2, host_combo_w, ctrl_h),
             &["WebView2 (默认)", "Edge (旧版回退)"],
-            dpi,
+            false,
         );
         combo_select(host_combo, usize::from(cfg.host_type == HostType::Edge));
         register_control(st, host_combo, p4, false, false);
-        register_combo(st, host_combo);
-        theme_control(st, host_combo, "DarkMode_CFD");
         st.host_combo = host_combo;
         let host_hint = mk_static(
             dlg,
@@ -5667,11 +5889,9 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
         );
         register_control(st, sync_lbl, DAV_PAGE, false, false);
         let interval_w = scale(132, dpi);
-        let interval = mk_combo(
-            dlg,
-            dav_x,
-            c2_top + (scale(48, dpi) - ctrl_h) / 2,
-            interval_w,
+        let interval = mk_dropdown(
+            st,
+            (dav_x, c2_top + (scale(48, dpi) - ctrl_h) / 2, interval_w, ctrl_h),
             &[
                 "关闭",
                 "每 15 分钟",
@@ -5679,7 +5899,7 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
                 "每 60 分钟",
                 "每 120 分钟",
             ],
-            dpi,
+            false,
         );
         let selected = DAV_MINUTES
             .iter()
@@ -5687,8 +5907,6 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
             .unwrap_or(0);
         combo_select(interval, selected);
         register_control(st, interval, DAV_PAGE, false, false);
-        register_combo(st, interval);
-        theme_control(st, interval, "DarkMode_CFD");
         st.dav_minutes = interval;
         let clear_hint = mk_static(
             dlg,
@@ -5786,49 +6004,52 @@ pub fn show_settings_dialog(
 
         let hinst = GetModuleHandleW(null_mut());
         let class_name = to_wide("TopHoverPanelSettingsDialog");
-        let mut wc: WNDCLASSEXW = std::mem::zeroed();
-        wc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
-        wc.lpfnWndProc = Some(settings_dialog_proc);
-        wc.hInstance = hinst;
-        wc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
-        wc.lpszClassName = class_name.as_ptr();
-        RegisterClassExW(&wc);
-
-        let box_class = to_wide(BOX_CLASS);
-        let mut bwc: WNDCLASSEXW = std::mem::zeroed();
-        bwc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
-        bwc.lpfnWndProc = Some(hotkey_box_proc);
-        bwc.hInstance = hinst;
-        bwc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
-        bwc.lpszClassName = box_class.as_ptr();
-        RegisterClassExW(&bwc);
-
         let nav_class = to_wide(NAV_CLASS);
-        let mut nwc: WNDCLASSEXW = std::mem::zeroed();
-        nwc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
-        nwc.lpfnWndProc = Some(nav_panel_proc);
-        nwc.hInstance = hinst;
-        nwc.hCursor = LoadCursorW(null_mut(), IDC_HAND);
-        nwc.lpszClassName = nav_class.as_ptr();
-        RegisterClassExW(&nwc);
+        static SETTINGS_CLASSES: std::sync::Once = std::sync::Once::new();
+        SETTINGS_CLASSES.call_once(|| {
+            let mut wc: WNDCLASSEXW = std::mem::zeroed();
+            wc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
+            wc.lpfnWndProc = Some(settings_dialog_proc);
+            wc.hInstance = hinst;
+            wc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
+            wc.lpszClassName = class_name.as_ptr();
+            RegisterClassExW(&wc);
 
-        let seg_class = to_wide(SEG_CLASS);
-        let mut swc: WNDCLASSEXW = std::mem::zeroed();
-        swc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
-        swc.lpfnWndProc = Some(seg_control_proc);
-        swc.hInstance = hinst;
-        swc.hCursor = LoadCursorW(null_mut(), IDC_HAND);
-        swc.lpszClassName = seg_class.as_ptr();
-        RegisterClassExW(&swc);
+            let box_class = to_wide(BOX_CLASS);
+            let mut bwc: WNDCLASSEXW = std::mem::zeroed();
+            bwc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
+            bwc.lpfnWndProc = Some(hotkey_box_proc);
+            bwc.hInstance = hinst;
+            bwc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
+            bwc.lpszClassName = box_class.as_ptr();
+            RegisterClassExW(&bwc);
 
-        let hz_class = to_wide(HOTZONE_PREVIEW_CLASS);
-        let mut hwc: WNDCLASSEXW = std::mem::zeroed();
-        hwc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
-        hwc.lpfnWndProc = Some(hotzone_preview_proc);
-        hwc.hInstance = hinst;
-        hwc.hCursor = LoadCursorW(null_mut(), IDC_HAND);
-        hwc.lpszClassName = hz_class.as_ptr();
-        RegisterClassExW(&hwc);
+            let mut nwc: WNDCLASSEXW = std::mem::zeroed();
+            nwc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
+            nwc.lpfnWndProc = Some(nav_panel_proc);
+            nwc.hInstance = hinst;
+            nwc.hCursor = LoadCursorW(null_mut(), IDC_HAND);
+            nwc.lpszClassName = nav_class.as_ptr();
+            RegisterClassExW(&nwc);
+
+            let seg_class = to_wide(SEG_CLASS);
+            let mut swc: WNDCLASSEXW = std::mem::zeroed();
+            swc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
+            swc.lpfnWndProc = Some(seg_control_proc);
+            swc.hInstance = hinst;
+            swc.hCursor = LoadCursorW(null_mut(), IDC_HAND);
+            swc.lpszClassName = seg_class.as_ptr();
+            RegisterClassExW(&swc);
+
+            let hz_class = to_wide(HOTZONE_PREVIEW_CLASS);
+            let mut hwc: WNDCLASSEXW = std::mem::zeroed();
+            hwc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
+            hwc.lpfnWndProc = Some(hotzone_preview_proc);
+            hwc.hInstance = hinst;
+            hwc.hCursor = LoadCursorW(null_mut(), IDC_HAND);
+            hwc.lpszClassName = hz_class.as_ptr();
+            RegisterClassExW(&hwc);
+        });
 
         let font = create_dialog_font(dpi, 14, FW_NORMAL as i32);
         let bold_font = create_dialog_font(dpi, 14, FW_BOLD as i32);
@@ -5881,14 +6102,11 @@ pub fn show_settings_dialog(
             title_label: null_mut(),
             section_cards: Vec::new(),
             callout_boxes: Vec::new(),
+            static_labels: Vec::new(),
             edits: Vec::new(),
             buttons: Vec::new(),
             button_hover: None,
             button_procs: Vec::new(),
-            combo_procs: Vec::new(),
-            combo_hover: None,
-            combo_open: None,
-            combo_closed_at: None,
             toggles: Vec::new(),
             toggle_procs: Vec::new(),
             segs: Vec::new(),
@@ -6004,11 +6222,15 @@ pub fn show_settings_dialog(
         });
         let state_ptr = Box::into_raw(state);
 
-        // 先建隐藏窗口，再按客户区精确 700×580 DIP 调整外框并居中锚定。
+        // 先建隐藏窗口（启用动画时出生即带 WS_EX_LAYERED，避免后续切换样式与 SWP_FRAMECHANGED 抖动）。
         let want_cw = scale(700, dpi);
         let want_ch = scale(580, dpi);
+        let dlg_anim = (*state_ptr).animations_enabled;
+        let dlg_ex = WS_EX_TOPMOST
+            | WS_EX_DLGMODALFRAME
+            | if dlg_anim { WS_EX_LAYERED } else { 0 };
         let dlg = CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_DLGMODALFRAME,
+            dlg_ex,
             class_name.as_ptr(),
             to_wide("设置").as_ptr(),
             WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN,
@@ -6058,6 +6280,15 @@ pub fn show_settings_dialog(
             &border_bgr as *const u32 as *const _,
             std::mem::size_of::<u32>() as u32,
         );
+        if dlg_anim {
+            let dis: i32 = 1;
+            let _ = DwmSetWindowAttribute(
+                dlg,
+                DWMWA_TRANSITIONS_FORCEDISABLED,
+                &dis as *const i32 as *const _,
+                std::mem::size_of::<i32>() as u32,
+            );
+        }
 
         let mut wr: RECT = std::mem::zeroed();
         let mut cr: RECT = std::mem::zeroed();
@@ -6075,11 +6306,12 @@ pub fn show_settings_dialog(
             mon.work_top + 8,
             (mon.work_bottom - outer_h - 8).max(mon.work_top),
         );
+        let start_y = if dlg_anim { y + scale(14, dpi) } else { y };
         SetWindowPos(
             dlg,
             null_mut(),
             x,
-            y,
+            start_y,
             outer_w,
             outer_h,
             SWP_NOZORDER | SWP_NOACTIVATE,
@@ -6234,7 +6466,7 @@ pub fn show_settings_dialog(
 
         {
             let st = &mut *state_ptr;
-            st.dlg_fade = begin_window_fade_in(dlg, x, y, dpi, st.animations_enabled);
+            st.dlg_fade = prepare_window_fade_in(dlg, x, y, dpi, st.animations_enabled);
         }
         ShowWindow(dlg, SW_SHOW);
         UpdateWindow(dlg);
@@ -8964,23 +9196,6 @@ struct SubDlgHoverTag {
     tracking: bool,
 }
 
-struct SubDlgComboTag {
-    owner: HWND,
-    old_proc: isize,
-    hovered: bool,
-    tracking: bool,
-    open: bool,
-    closed_at: Option<std::time::Instant>,
-    dpi: u32,
-    font: HFONT,
-    small_font: HFONT,
-    card_brush: HBRUSH,
-    pal: SubDlgPalette,
-    sites: Option<Vec<SiteEntry>>,
-    sites_offset: usize,
-    animations_enabled: bool,
-}
-
 unsafe fn subdlg_draw_round_box(
     g: *mut GpGraphics,
     rc: &RECT,
@@ -9086,306 +9301,6 @@ unsafe fn subdlg_attach_hover(tags: &mut Vec<*mut SubDlgHoverTag>, hwnd: HWND) {
 unsafe fn subdlg_btn_hovered(hwnd: HWND) -> bool {
     let tag_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const SubDlgHoverTag;
     !tag_ptr.is_null() && (*tag_ptr).hovered
-}
-
-unsafe fn subdlg_open_combo_popup(hwnd: HWND, tag: &mut SubDlgComboTag) {
-    if tag.open {
-        return;
-    }
-    let p = crate::ui_theme::ui_palette(if tag.pal.is_dark {
-        Theme::Dark
-    } else {
-        Theme::Light
-    });
-    let theme = ComboPopupTheme {
-        is_dark: tag.pal.is_dark,
-        dpi: tag.dpi,
-        font: tag.font,
-        small_font: tag.small_font,
-        card_brush: tag.card_brush,
-        text_col: tag.pal.text,
-        muted_col: tag.pal.muted,
-        border_col: tag.pal.border,
-        accent_col: tag.pal.accent,
-        hover_col: tag.pal.hover,
-        sel_col: p.selected,
-    };
-    tag.open = true;
-    InvalidateRect(hwnd, null_mut(), 0);
-    UpdateWindow(hwnd);
-
-    let (chosen, clicked_anchor) = show_combo_popup_standalone(
-        tag.owner,
-        hwnd,
-        tag.sites.clone(),
-        tag.sites_offset,
-        theme,
-        tag.animations_enabled,
-    );
-    tag.open = false;
-    tag.closed_at = if clicked_anchor {
-        Some(std::time::Instant::now())
-    } else {
-        None
-    };
-
-    if let Some(new_idx) = chosen {
-        let cur = SendMessageW(hwnd, CB_GETCURSEL, 0, 0);
-        if cur != new_idx as isize {
-            SendMessageW(hwnd, CB_SETCURSEL, new_idx, 0);
-            let ctrl_id = GetDlgCtrlID(hwnd) as usize;
-            let wp = ((CBN_SELCHANGE as usize) << 16) | (ctrl_id & 0xFFFF);
-            SendMessageW(tag.owner, WM_COMMAND, wp, hwnd as LPARAM);
-        }
-    }
-    InvalidateRect(hwnd, null_mut(), 0);
-    UpdateWindow(hwnd);
-}
-
-unsafe extern "system" fn subdlg_combo_proc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    let tag_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SubDlgComboTag;
-    if tag_ptr.is_null() {
-        return DefWindowProcW(hwnd, msg, wparam, lparam);
-    }
-    let tag = &mut *tag_ptr;
-    let old_proc = tag.old_proc;
-    match msg {
-        WM_SETCURSOR => {
-            SetCursor(LoadCursorW(null_mut(), IDC_HAND));
-            return 1;
-        }
-        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
-            SetFocus(hwnd);
-            if let Some(at) = tag.closed_at.take() {
-                if at.elapsed().as_millis() < 220 {
-                    return 0;
-                }
-            }
-            subdlg_open_combo_popup(hwnd, tag);
-            return 0;
-        }
-        WM_KEYDOWN => {
-            let vk = wparam as u32;
-            if matches!(
-                vk,
-                x if x == VK_SPACE as u32
-                    || x == VK_DOWN as u32
-                    || x == VK_UP as u32
-                    || x == VK_F4 as u32
-            ) {
-                subdlg_open_combo_popup(hwnd, tag);
-                return 0;
-            }
-        }
-        WM_MOUSEMOVE => {
-            if !tag.tracking {
-                let mut tme = TRACKMOUSEEVENT {
-                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                    dwFlags: TME_LEAVE,
-                    hwndTrack: hwnd,
-                    dwHoverTime: 0,
-                };
-                TrackMouseEvent(&mut tme);
-                tag.tracking = true;
-            }
-            if !tag.hovered {
-                tag.hovered = true;
-                InvalidateRect(hwnd, null_mut(), 0);
-            }
-        }
-        WM_MOUSELEAVE => {
-            tag.tracking = false;
-            if tag.hovered {
-                tag.hovered = false;
-                InvalidateRect(hwnd, null_mut(), 0);
-            }
-        }
-        WM_ERASEBKGND => return 1,
-        WM_PAINT => {
-            let mut ps: PAINTSTRUCT = std::mem::zeroed();
-            let hdc = BeginPaint(hwnd, &mut ps);
-            let mut rc: RECT = std::mem::zeroed();
-            GetClientRect(hwnd, &mut rc);
-            let w = (rc.right - rc.left).max(1);
-            let h = (rc.bottom - rc.top).max(1);
-            let mem_dc = CreateCompatibleDC(hdc);
-            if !mem_dc.is_null() {
-                let bmp = CreateCompatibleBitmap(hdc, w, h);
-                if !bmp.is_null() {
-                    let old_bmp = SelectObject(mem_dc, bmp);
-                    let bg_brush = CreateSolidBrush(tag.pal.card_bg);
-                    let local_rc = RECT {
-                        left: 0,
-                        top: 0,
-                        right: w,
-                        bottom: h,
-                    };
-                    FillRect(mem_dc, &local_rc, bg_brush);
-                    DeleteObject(bg_brush);
-
-                    let focused = GetFocus() == hwnd;
-                    let fill = if tag.hovered || tag.open {
-                        blend_color(tag.pal.input_bg, tag.pal.hover, 0.45)
-                    } else {
-                        tag.pal.input_bg
-                    };
-                    let border = if focused || tag.open {
-                        tag.pal.accent
-                    } else if tag.hovered {
-                        blend_color(tag.pal.border, tag.pal.muted, 0.35)
-                    } else {
-                        tag.pal.border
-                    };
-                    let sel = SendMessageW(hwnd, CB_GETCURSEL, 0, 0);
-                    let sel_site = if sel >= 0 {
-                        let uidx = sel as usize;
-                        if uidx >= tag.sites_offset {
-                            tag.sites
-                                .as_ref()
-                                .and_then(|v| v.get(uidx - tag.sites_offset))
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    };
-                    let radius = scale(6, tag.dpi) as f32;
-                    let mut g: *mut GpGraphics = null_mut();
-                    if GdipCreateFromHDC(mem_dc, &mut g) == 0 && !g.is_null() {
-                        GdipSetSmoothingMode(g, SmoothingModeHighQuality);
-                        subdlg_draw_round_box(g, &local_rc, radius, Some(fill), Some(border));
-                        if let Some(site) = sel_site {
-                            let icon_sz = scale(16, tag.dpi);
-                            let ix = scale(8, tag.dpi);
-                            let iy = (h - icon_sz) / 2;
-                            let irc = RECT {
-                                left: ix,
-                                top: iy,
-                                right: ix + icon_sz,
-                                bottom: iy + icon_sz,
-                            };
-                            crate::tab_switcher::draw_site_icon_badge(
-                                mem_dc,
-                                g,
-                                site,
-                                &irc,
-                                tag.small_font,
-                            );
-                        }
-                        let mut pen: *mut GpPen = null_mut();
-                        if GdipCreatePen1(
-                            colorref_to_argb(if tag.open {
-                                tag.pal.accent
-                            } else {
-                                tag.pal.muted
-                            }),
-                            1.3 * (tag.dpi as f32 / 96.0),
-                            UnitPixel,
-                            &mut pen,
-                        ) == 0
-                            && !pen.is_null()
-                        {
-                            GdipSetPenStartCap(pen, LineCapRound);
-                            GdipSetPenEndCap(pen, LineCapRound);
-                            GdipSetPenLineJoin(pen, LineJoinRound);
-                            let cx = (w - scale(14, tag.dpi)) as f32;
-                            let cy = (h as f32) * 0.5;
-                            let arm = scale(4, tag.dpi) as f32;
-                            let pts = if tag.open {
-                                [
-                                    PointF {
-                                        X: cx - arm,
-                                        Y: cy + arm * 0.45,
-                                    },
-                                    PointF {
-                                        X: cx,
-                                        Y: cy - arm * 0.55,
-                                    },
-                                    PointF {
-                                        X: cx + arm,
-                                        Y: cy + arm * 0.45,
-                                    },
-                                ]
-                            } else {
-                                [
-                                    PointF {
-                                        X: cx - arm,
-                                        Y: cy - arm * 0.45,
-                                    },
-                                    PointF {
-                                        X: cx,
-                                        Y: cy + arm * 0.55,
-                                    },
-                                    PointF {
-                                        X: cx + arm,
-                                        Y: cy - arm * 0.45,
-                                    },
-                                ]
-                            };
-                            GdipDrawLines(g, pen, pts.as_ptr(), pts.len() as i32);
-                            GdipDeletePen(pen);
-                        }
-                        GdipDeleteGraphics(g);
-                    }
-
-                    let mut label = String::new();
-                    if sel >= 0 {
-                        let len = SendMessageW(hwnd, CB_GETLBTEXTLEN, sel as usize, 0);
-                        if len > 0 {
-                            let mut buf = vec![0u16; (len as usize) + 2];
-                            let copied = SendMessageW(
-                                hwnd,
-                                CB_GETLBTEXT,
-                                sel as usize,
-                                buf.as_mut_ptr() as LPARAM,
-                            );
-                            if copied > 0 {
-                                label = String::from_utf16_lossy(&buf[..copied as usize]);
-                            }
-                        }
-                    }
-                    SetBkMode(mem_dc, TRANSPARENT as i32);
-                    let old_font = SelectObject(mem_dc, tag.font);
-                    SetTextColor(mem_dc, tag.pal.text);
-                    let text_l = if sel_site.is_some() {
-                        scale(30, tag.dpi)
-                    } else {
-                        scale(10, tag.dpi)
-                    };
-                    let mut wide = to_wide(&label);
-                    let mut text_rc = RECT {
-                        left: text_l,
-                        top: 0,
-                        right: (w - scale(26, tag.dpi)).max(text_l),
-                        bottom: h,
-                    };
-                    DrawTextW(
-                        mem_dc,
-                        wide.as_mut_ptr(),
-                        -1,
-                        &mut text_rc,
-                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
-                    );
-                    SelectObject(mem_dc, old_font);
-
-                    BitBlt(hdc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY);
-                    SelectObject(mem_dc, old_bmp);
-                    DeleteObject(bmp);
-                }
-                DeleteDC(mem_dc);
-            }
-            EndPaint(hwnd, &ps);
-            return 0;
-        }
-        _ => {}
-    }
-    let orig: WNDPROC = std::mem::transmute(old_proc);
-    CallWindowProcW(orig, hwnd, msg, wparam, lparam)
 }
 
 unsafe fn subdlg_paint_button(
@@ -9684,8 +9599,7 @@ struct PromptManagerState {
     selected: Option<usize>,
     syncing: bool,
     btn_tags: Vec<*mut SubDlgHoverTag>,
-    combo_tag: *mut SubDlgComboTag,
-    new_chat_combo_tag: *mut SubDlgComboTag,
+    labels: Vec<(RECT, &'static str)>,
     fade: WindowFadeIn,
     done: bool,
     result: Option<Vec<ScreenshotPrompt>>,
@@ -10075,6 +9989,23 @@ unsafe extern "system" fn prompt_manager_proc(
                 }
                 GdipDeleteGraphics(g);
             }
+            if !state.labels.is_empty() {
+                SetBkMode(hdc, TRANSPARENT as i32);
+                let old_f = SelectObject(hdc, state.small_font);
+                SetTextColor(hdc, state.pal.muted);
+                for &(lrc, text) in &state.labels {
+                    let mut trc = lrc;
+                    let mut wide = to_wide(text);
+                    DrawTextW(
+                        hdc,
+                        wide.as_mut_ptr(),
+                        -1,
+                        &mut trc,
+                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                    );
+                }
+                SelectObject(hdc, old_f);
+            }
             EndPaint(hwnd, &ps);
             0
         }
@@ -10338,8 +10269,7 @@ unsafe fn show_prompt_manager_dialog(
         selected: if initial.is_empty() { None } else { Some(0) },
         syncing: true,
         btn_tags: Vec::new(),
-        combo_tag: null_mut(),
-        new_chat_combo_tag: null_mut(),
+        labels: Vec::new(),
         fade: WindowFadeIn::default(),
         done: false,
         result: None,
@@ -10347,18 +10277,24 @@ unsafe fn show_prompt_manager_dialog(
     let state_ptr = Box::into_raw(state);
     let hinst = GetModuleHandleW(null_mut());
     let class_name = to_wide(PM_WINDOW_CLASS);
-    let mut wc: WNDCLASSEXW = std::mem::zeroed();
-    wc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
-    wc.lpfnWndProc = Some(prompt_manager_proc);
-    wc.hInstance = hinst;
-    wc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
-    wc.lpszClassName = class_name.as_ptr();
-    RegisterClassExW(&wc);
+    static PM_CLASS_ONCE: std::sync::Once = std::sync::Once::new();
+    PM_CLASS_ONCE.call_once(|| {
+        let mut wc: WNDCLASSEXW = std::mem::zeroed();
+        wc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
+        wc.lpfnWndProc = Some(prompt_manager_proc);
+        wc.hInstance = hinst;
+        wc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
+        wc.lpszClassName = class_name.as_ptr();
+        RegisterClassExW(&wc);
+    });
 
     let want_cw = scale(600, dpi);
     let want_ch = scale(476, dpi);
+    let pm_ex = WS_EX_TOPMOST
+        | WS_EX_DLGMODALFRAME
+        | if animations_enabled { WS_EX_LAYERED } else { 0 };
     let hwnd = CreateWindowExW(
-        WS_EX_TOPMOST | WS_EX_DLGMODALFRAME,
+        pm_ex,
         class_name.as_ptr(),
         to_wide("快捷提示词").as_ptr(),
         WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN,
@@ -10403,6 +10339,15 @@ unsafe fn show_prompt_manager_dialog(
         &border_bgr as *const u32 as *const _,
         std::mem::size_of::<u32>() as u32,
     );
+    if animations_enabled {
+        let dis: i32 = 1;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_TRANSITIONS_FORCEDISABLED,
+            &dis as *const i32 as *const _,
+            std::mem::size_of::<i32>() as u32,
+        );
+    }
 
     let mut wr: RECT = std::mem::zeroed();
     let mut cr: RECT = std::mem::zeroed();
@@ -10414,11 +10359,16 @@ unsafe fn show_prompt_manager_dialog(
     GetWindowRect(owner, &mut owner_rc);
     let x = owner_rc.left + ((owner_rc.right - owner_rc.left) - outer_w) / 2;
     let y = owner_rc.top + ((owner_rc.bottom - owner_rc.top) - outer_h) / 2;
+    let start_y = if animations_enabled {
+        y + scale(14, dpi)
+    } else {
+        y
+    };
     SetWindowPos(
         hwnd,
         null_mut(),
         x,
-        y,
+        start_y,
         outer_w,
         outer_h,
         SWP_NOZORDER | SWP_NOACTIVATE,
@@ -10468,39 +10418,46 @@ unsafe fn show_prompt_manager_dialog(
         bottom: prompt_box_y + prompt_box_h,
     };
 
-    let name_label = mk_static(hwnd, "按钮名称", right_x, name_label_y, right_w, label_h);
-    apply_font(name_label, st.small_font);
     let col_gap = scale(10, dpi);
     let col_w = ((right_w - col_gap) / 2).max(scale(80, dpi));
     let right_col_x = right_x + col_w + col_gap;
     let right_col_w = (right_w - col_w - col_gap).max(scale(80, dpi));
-    let target_label = mk_static(
-        hwnd,
+    st.labels.push((
+        RECT {
+            left: right_x,
+            top: name_label_y,
+            right: right_x + right_w,
+            bottom: name_label_y + label_h,
+        },
+        "按钮名称",
+    ));
+    st.labels.push((
+        RECT {
+            left: right_x,
+            top: target_label_y,
+            right: right_x + col_w,
+            bottom: target_label_y + label_h,
+        },
         "目标站点（可选）",
-        right_x,
-        target_label_y,
-        col_w,
-        label_h,
-    );
-    apply_font(target_label, st.small_font);
-    let new_chat_label = mk_static(
-        hwnd,
+    ));
+    st.labels.push((
+        RECT {
+            left: right_col_x,
+            top: target_label_y,
+            right: right_col_x + right_col_w,
+            bottom: target_label_y + label_h,
+        },
         "会话方式",
-        right_col_x,
-        target_label_y,
-        right_col_w,
-        label_h,
-    );
-    apply_font(new_chat_label, st.small_font);
-    let prompt_label = mk_static(
-        hwnd,
+    ));
+    st.labels.push((
+        RECT {
+            left: right_x,
+            top: prompt_label_y,
+            right: right_x + right_w,
+            bottom: prompt_label_y + label_h,
+        },
         "提示词内容",
-        right_x,
-        prompt_label_y,
-        right_w,
-        label_h,
-    );
-    apply_font(prompt_label, st.small_font);
+    ));
 
     let list = CreateWindowExW(
         0,
@@ -10565,107 +10522,37 @@ unsafe fn show_prompt_manager_dialog(
     for name in &st.site_names {
         combo_items.push(name.as_str());
     }
-    let target_combo = CreateWindowExW(
-        0,
-        to_wide("COMBOBOX").as_ptr(),
-        null_mut(),
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | (CBS_DROPDOWNLIST as u32),
-        right_x,
-        target_combo_y,
-        col_w,
-        box_h + scale(26, dpi) * (combo_items.len().min(8) as i32 + 1),
+    let target_combo = mk_subdlg_dropdown(
         hwnd,
-        ID_PM_TARGET as isize as HWND,
-        hinst,
-        null_mut(),
+        (right_x, target_combo_y, col_w, box_h),
+        ID_PM_TARGET,
+        &combo_items,
+        dpi,
+        st.font,
+        st.small_font,
+        st.card_brush,
+        pal,
+        Some(sites.to_vec()),
+        1,
+        animations_enabled,
     );
-    if !target_combo.is_null() {
-        for item in &combo_items {
-            let wide = to_wide(item);
-            SendMessageW(target_combo, CB_ADDSTRING, 0, wide.as_ptr() as LPARAM);
-        }
-        apply_font(target_combo, st.font);
-        if let Some(set) = theme_fn {
-            let class = to_wide("DarkMode_CFD");
-            set(target_combo, class.as_ptr(), null_mut());
-        }
-        let old_proc = GetWindowLongPtrW(target_combo, GWLP_WNDPROC);
-        let ctag = Box::into_raw(Box::new(SubDlgComboTag {
-            owner: hwnd,
-            old_proc,
-            hovered: false,
-            tracking: false,
-            open: false,
-            closed_at: None,
-            dpi,
-            font: st.font,
-            small_font: st.small_font,
-            card_brush: st.card_brush,
-            pal,
-            sites: Some(sites.to_vec()),
-            sites_offset: 1,
-            animations_enabled,
-        }));
-        SetWindowLongPtrW(target_combo, GWLP_USERDATA, ctag as isize);
-        SetWindowLongPtrW(
-            target_combo,
-            GWLP_WNDPROC,
-            subdlg_combo_proc as *const () as isize,
-        );
-        st.combo_tag = ctag;
-    }
     st.target_combo = target_combo;
 
     let new_chat_items = ["跟随默认", "始终新开会话", "始终当前会话"];
-    let new_chat_combo = CreateWindowExW(
-        0,
-        to_wide("COMBOBOX").as_ptr(),
-        null_mut(),
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | (CBS_DROPDOWNLIST as u32),
-        right_col_x,
-        target_combo_y,
-        right_col_w,
-        box_h + scale(26, dpi) * 4,
+    let new_chat_combo = mk_subdlg_dropdown(
         hwnd,
-        ID_PM_NEW_CHAT as isize as HWND,
-        hinst,
-        null_mut(),
+        (right_col_x, target_combo_y, right_col_w, box_h),
+        ID_PM_NEW_CHAT,
+        &new_chat_items,
+        dpi,
+        st.font,
+        st.small_font,
+        st.card_brush,
+        pal,
+        None,
+        0,
+        animations_enabled,
     );
-    if !new_chat_combo.is_null() {
-        for item in &new_chat_items {
-            let wide = to_wide(item);
-            SendMessageW(new_chat_combo, CB_ADDSTRING, 0, wide.as_ptr() as LPARAM);
-        }
-        apply_font(new_chat_combo, st.font);
-        if let Some(set) = theme_fn {
-            let class = to_wide("DarkMode_CFD");
-            set(new_chat_combo, class.as_ptr(), null_mut());
-        }
-        let old_proc = GetWindowLongPtrW(new_chat_combo, GWLP_WNDPROC);
-        let ctag = Box::into_raw(Box::new(SubDlgComboTag {
-            owner: hwnd,
-            old_proc,
-            hovered: false,
-            tracking: false,
-            open: false,
-            closed_at: None,
-            dpi,
-            font: st.font,
-            small_font: st.small_font,
-            card_brush: st.card_brush,
-            pal,
-            sites: None,
-            sites_offset: 0,
-            animations_enabled,
-        }));
-        SetWindowLongPtrW(new_chat_combo, GWLP_USERDATA, ctag as isize);
-        SetWindowLongPtrW(
-            new_chat_combo,
-            GWLP_WNDPROC,
-            subdlg_combo_proc as *const () as isize,
-        );
-        st.new_chat_combo_tag = ctag;
-    }
     st.new_chat_combo = new_chat_combo;
 
     let text_inset = scale(6, dpi);
@@ -10787,14 +10674,13 @@ unsafe fn show_prompt_manager_dialog(
     pm_refresh_list(st);
     pm_load_selected(st);
     st.syncing = false;
-    st.fade = begin_window_fade_in(hwnd, x, y, dpi, animations_enabled);
+    st.fade = prepare_window_fade_in(hwnd, x, y, dpi, animations_enabled);
     ShowWindow(hwnd, SW_SHOW);
-    InvalidateRect(hwnd, null_mut(), 1);
     UpdateWindow(hwnd);
     force_foreground_window(hwnd);
     if st.fade.start.is_some() {
         st.fade.start = Some(std::time::Instant::now());
-        SetTimer(hwnd, TIMER_SUBDLG_FADE, 10, None);
+        SetTimer(hwnd, TIMER_SUBDLG_FADE, 8, None);
     }
     if !initial.is_empty() {
         SetFocus(name_edit);
@@ -10833,12 +10719,6 @@ unsafe fn show_prompt_manager_dialog(
         if !tag.is_null() {
             drop(Box::from_raw(tag));
         }
-    }
-    if !state.combo_tag.is_null() {
-        drop(Box::from_raw(state.combo_tag));
-    }
-    if !state.new_chat_combo_tag.is_null() {
-        drop(Box::from_raw(state.new_chat_combo_tag));
     }
     DeleteObject(state.font);
     DeleteObject(state.bold_font);
@@ -11558,27 +11438,33 @@ unsafe fn show_site_hotkeys_dialog(
     let state_ptr = Box::into_raw(state);
     let hinst = GetModuleHandleW(null_mut());
     let class_name = to_wide(SH_WINDOW_CLASS);
-    let mut wc: WNDCLASSEXW = std::mem::zeroed();
-    wc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
-    wc.lpfnWndProc = Some(site_hotkeys_proc);
-    wc.hInstance = hinst;
-    wc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
-    wc.lpszClassName = class_name.as_ptr();
-    RegisterClassExW(&wc);
-
     let box_cls = to_wide(SH_BOX_CLASS);
-    let mut bwc: WNDCLASSEXW = std::mem::zeroed();
-    bwc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
-    bwc.lpfnWndProc = Some(sh_hotkey_box_proc);
-    bwc.hInstance = hinst;
-    bwc.hCursor = LoadCursorW(null_mut(), IDC_HAND);
-    bwc.lpszClassName = box_cls.as_ptr();
-    RegisterClassExW(&bwc);
+    static SH_CLASSES_ONCE: std::sync::Once = std::sync::Once::new();
+    SH_CLASSES_ONCE.call_once(|| {
+        let mut wc: WNDCLASSEXW = std::mem::zeroed();
+        wc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
+        wc.lpfnWndProc = Some(site_hotkeys_proc);
+        wc.hInstance = hinst;
+        wc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
+        wc.lpszClassName = class_name.as_ptr();
+        RegisterClassExW(&wc);
+
+        let mut bwc: WNDCLASSEXW = std::mem::zeroed();
+        bwc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
+        bwc.lpfnWndProc = Some(sh_hotkey_box_proc);
+        bwc.hInstance = hinst;
+        bwc.hCursor = LoadCursorW(null_mut(), IDC_HAND);
+        bwc.lpszClassName = box_cls.as_ptr();
+        RegisterClassExW(&bwc);
+    });
 
     let want_cw = scale(572, dpi);
     let want_ch = scale(366, dpi);
+    let sh_ex = WS_EX_TOPMOST
+        | WS_EX_DLGMODALFRAME
+        | if animations_enabled { WS_EX_LAYERED } else { 0 };
     let hwnd = CreateWindowExW(
-        WS_EX_TOPMOST | WS_EX_DLGMODALFRAME,
+        sh_ex,
         class_name.as_ptr(),
         to_wide("站点直达快捷键").as_ptr(),
         WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN,
@@ -11623,6 +11509,15 @@ unsafe fn show_site_hotkeys_dialog(
         &border_bgr as *const u32 as *const _,
         std::mem::size_of::<u32>() as u32,
     );
+    if animations_enabled {
+        let dis: i32 = 1;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_TRANSITIONS_FORCEDISABLED,
+            &dis as *const i32 as *const _,
+            std::mem::size_of::<i32>() as u32,
+        );
+    }
 
     let mut wr: RECT = std::mem::zeroed();
     let mut cr: RECT = std::mem::zeroed();
@@ -11634,11 +11529,16 @@ unsafe fn show_site_hotkeys_dialog(
     GetWindowRect(owner, &mut owner_rc);
     let x = owner_rc.left + ((owner_rc.right - owner_rc.left) - outer_w) / 2;
     let y = owner_rc.top + ((owner_rc.bottom - owner_rc.top) - outer_h) / 2;
+    let start_y = if animations_enabled {
+        y + scale(14, dpi)
+    } else {
+        y
+    };
     SetWindowPos(
         hwnd,
         null_mut(),
         x,
-        y,
+        start_y,
         outer_w,
         outer_h,
         SWP_NOZORDER | SWP_NOACTIVATE,
@@ -11793,14 +11693,13 @@ unsafe fn show_site_hotkeys_dialog(
 
     sh_refresh_list(st);
     sh_load_selected(st);
-    st.fade = begin_window_fade_in(hwnd, x, y, dpi, animations_enabled);
+    st.fade = prepare_window_fade_in(hwnd, x, y, dpi, animations_enabled);
     ShowWindow(hwnd, SW_SHOW);
-    InvalidateRect(hwnd, null_mut(), 1);
     UpdateWindow(hwnd);
     force_foreground_window(hwnd);
     if st.fade.start.is_some() {
         st.fade.start = Some(std::time::Instant::now());
-        SetTimer(hwnd, TIMER_SUBDLG_FADE, 10, None);
+        SetTimer(hwnd, TIMER_SUBDLG_FADE, 8, None);
     }
     if !hotkey_box.is_null() {
         SetFocus(hotkey_box);
@@ -12477,6 +12376,38 @@ unsafe extern "system" fn settings_dialog_proc(
             }
             if has_g {
                 GdipDeleteGraphics(g);
+            }
+
+            // 批量绘制当前页只读静态标签（替代十余个 STATIC 子窗口，大幅缩短开窗耗时）。
+            SetBkMode(hdc, TRANSPARENT as i32);
+            for lbl in &state.static_labels {
+                if lbl.page != state.page {
+                    continue;
+                }
+                SelectObject(
+                    hdc,
+                    if lbl.small {
+                        state.small_font
+                    } else {
+                        state.font
+                    },
+                );
+                SetTextColor(
+                    hdc,
+                    if lbl.muted {
+                        state.muted_col
+                    } else {
+                        state.text_col
+                    },
+                );
+                let mut lrc = lbl.rect;
+                let mut wide = to_wide(&lbl.text);
+                let flags = if lbl.vcenter {
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX
+                } else {
+                    DT_LEFT | DT_SINGLELINE | DT_NOPREFIX
+                };
+                DrawTextW(hdc, wide.as_mut_ptr(), -1, &mut lrc, flags);
             }
 
             // 当前页可见 EDIT 的 1px 圆角边框（6 DIP 圆角）：默认 border_col，聚焦时 accent_col。
