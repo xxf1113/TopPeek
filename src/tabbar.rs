@@ -1046,9 +1046,7 @@ fn recompute_layout(state: &mut TabBarState) {
         };
 
         let mut visible_count = 0usize;
-        for (idx, ((_ideal, icon), tab_w)) in
-            tabs.into_iter().zip(planned_widths.into_iter()).enumerate()
-        {
+        for (idx, ((_ideal, icon), tab_w)) in tabs.into_iter().zip(planned_widths).enumerate() {
             if tab_x + tab_w > tab_limit_x && idx > 0 {
                 break;
             }

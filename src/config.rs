@@ -489,7 +489,7 @@ pub fn is_autostart_enabled() -> bool {
         )
     };
     let matches = if queried == 0 && value_type == REG_SZ && bytes >= 2 {
-        let len = (bytes as usize + 1) / 2;
+        let len = (bytes as usize).div_ceil(2);
         let mut buf = vec![0u16; len];
         let mut read_bytes = (len * 2) as u32;
         let read_status = unsafe {
@@ -1173,6 +1173,16 @@ pub fn normalize_site_url(raw: &str) -> Option<String> {
             None
         }
     } else {
+        let authority = s.split(['/', '?', '#']).next().unwrap_or(s);
+        if let Some((before_colon, after_colon)) = authority.split_once(':') {
+            let is_ipv6 = authority.starts_with('[');
+            let is_port = !before_colon.is_empty()
+                && !after_colon.is_empty()
+                && after_colon.chars().all(|c| c.is_ascii_digit());
+            if !is_ipv6 && !is_port {
+                return None;
+            }
+        }
         Some(format!("https://{s}"))
     }
 }
@@ -2279,5 +2289,58 @@ mod tests {
         assert!(PromptNewChatMode::FollowDefault.resolve(true));
         assert!(PromptNewChatMode::NewChat.resolve(false));
         assert!(!PromptNewChatMode::CurrentChat.resolve(true));
+    }
+
+    #[test]
+    fn validates_config_ini_and_sanitizes_batch_writes() {
+        assert!(validate_config_ini("").is_err());
+        assert!(validate_config_ini("[Window]\nWidth=50%\n").is_err());
+        assert!(validate_config_ini("[Panel]\nWidth=60%\n").is_err());
+        assert!(validate_config_ini("[Panel]\nUrl=https://example.com\n").is_ok());
+        assert!(validate_config_ini("[Sites]\n1=Demo|https://example.com\n").is_ok());
+        assert!(normalize_site_url("file:///C:/Windows/win.ini").is_none());
+        assert!(normalize_site_url("javascript:alert(1)").is_none());
+        assert_eq!(
+            normalize_site_url("example.com/chat").as_deref(),
+            Some("https://example.com/chat")
+        );
+        assert_eq!(
+            normalize_site_url("localhost:3000/chat").as_deref(),
+            Some("https://localhost:3000/chat")
+        );
+
+        let nan_cfg = parse_ini("[Trigger]\nHotZoneStartPct=NaN\nHotZoneEndPct=inf\n[Panel]\nPosX=NaN%\n");
+        assert!(nan_cfg.hot_zone_start_pct.is_finite());
+        assert!(nan_cfg.hot_zone_end_pct.is_finite());
+
+        let path = std::env::temp_dir().join(format!("toppeek-batch-test-{}.ini", std::process::id()));
+        let _ = fs::remove_file(&path);
+        let sites = vec![SiteEntry {
+            name: "Work | AI\nInject".to_string(),
+            url: "https://example.com".to_string(),
+            hotkey: None,
+            auto_focus: false,
+        }];
+        let prompts = vec![ScreenshotPrompt {
+            label: "中 | 英\n标签".to_string(),
+            prompt: "请翻译\n内容".to_string(),
+            target_site: Some("Work | AI".to_string()),
+            new_chat: PromptNewChatMode::NewChat,
+        }];
+        assert!(save_settings_batch(
+            &path,
+            &[("Panel", "Width", "60%\n[Injected]\nX=1".to_string())],
+            Some(&sites),
+            Some(&prompts),
+        ));
+        let saved = fs::read_to_string(&path).unwrap();
+        let _ = fs::remove_file(&path);
+        assert!(!saved.lines().any(|l| l.trim().eq_ignore_ascii_case("[Injected]")));
+        let parsed = parse_ini(&saved);
+        assert_eq!(parsed.sites.len(), 1);
+        assert_eq!(parsed.sites[0].url, "https://example.com");
+        assert!(!parsed.sites[0].auto_focus);
+        assert_eq!(parsed.screenshot_prompts.len(), 1);
+        assert_eq!(parsed.screenshot_prompts[0].prompt, "请翻译\n内容");
     }
 }

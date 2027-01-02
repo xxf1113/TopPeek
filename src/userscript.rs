@@ -9,9 +9,9 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Debug, Clone)]
 pub struct UserScript {
@@ -39,7 +39,7 @@ impl UserScript {
             wildcard_match(pattern, url)
                 || wildcard_match(pattern, &with_slash)
                 || origin_of(pattern)
-                    .is_some_and(|p| origin_of(url).is_some_and(|u| p.eq_ignore_ascii_case(u)))
+                    .is_some_and(|p| origin_of(url).is_some_and(|u| wildcard_match(p, u)))
         })
     }
 }
@@ -362,10 +362,13 @@ const MAX_LIBRARY: usize = 4 * 1024 * 1024;
 const MAX_LIBRARIES_SIZE: usize = 8 * 1024 * 1024;
 
 fn cache_name(url: &str) -> String {
-    // 哈希只用于定位；命中后还要核对完整 URL，包括版本号。
-    let mut key = DefaultHasher::new();
-    url.hash(&mut key);
-    format!("{:016x}.cache", key.finish())
+    // 使用跨 rustc 版本稳定的 FNV-1a 64-bit 哈希，避免升级编译器导致缓存失效和孤立文件。
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in url.as_bytes() {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{hash:016x}.cache")
 }
 
 fn valid_library(code: &str) -> bool {
@@ -470,13 +473,15 @@ pub fn install_user_script(
 }
 
 pub(crate) fn save_script(dir: &Path, file: &str, raw: &str) -> Result<PathBuf, String> {
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
     let dest = dir.join(file);
     fs::create_dir_all(dir).map_err(|e| format!("无法创建脚本目录 {}：{e}", dir.display()))?;
-    // 同目录写完再替换，更新失败时保留旧文件，加载器也不会扫描未写完的脚本。
-    let temp = dir.join(format!(".toppeek-{}.tmp", std::process::id()));
+    // 同目录唯一临时文件写完 sync 再原子替换，避免并发/崩溃遗留文件冲突与半写状态。
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let temp = dir.join(format!(".toppeek-{}-{seq}.tmp", std::process::id()));
     let mut output =
         fs::File::create_new(&temp).map_err(|e| format!("无法写入 {}：{e}", dir.display()))?;
-    let written = output.write_all(raw.as_bytes());
+    let written = output.write_all(raw.as_bytes()).and_then(|_| output.sync_all());
     drop(output);
     if let Err(e) = written.and_then(|_| fs::rename(&temp, &dest)) {
         let _ = fs::remove_file(temp);
@@ -599,19 +604,38 @@ pub fn wildcard_match(pattern: &str, text: &str) -> bool {
     p == pattern.len()
 }
 
-/// 把 `@match` 通配符转成 JS 正则字面量，例如 `/^https:\/\/gemini\.google\.com\/.*$/i`。
-pub fn pattern_to_js_regex(pattern: &str) -> String {
-    let mut out = String::with_capacity(pattern.len() + 8);
-    out.push_str("/^");
-    for ch in pattern.chars() {
+fn push_escaped_regex_segment(out: &mut String, segment: &str, star_replacement: &str) {
+    for ch in segment.chars() {
         match ch {
             '\\' | '^' | '$' | '.' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | '/' => {
                 out.push('\\');
                 out.push(ch);
             }
-            '*' => out.push_str(".*"),
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
+            '*' => out.push_str(star_replacement),
             _ => out.push(ch),
         }
+    }
+}
+
+/// 把 `@match` 通配符转成 JS 正则字面量，例如 `/^https:\/\/gemini\.google\.com\/.*$/i`。
+/// 对 `scheme://host/path` 模式，将主机段中的 `*` 严格限定为 `[^\/?#]*`，杜绝跨源越界注入。
+pub fn pattern_to_js_regex(pattern: &str) -> String {
+    let mut out = String::with_capacity(pattern.len() + 16);
+    out.push_str("/^");
+    if let Some((scheme, rest)) = pattern.split_once("://") {
+        push_escaped_regex_segment(&mut out, scheme, "[^:]+");
+        out.push_str(":\\/\\/");
+        if let Some(slash) = rest.find('/') {
+            let (host, path) = rest.split_at(slash);
+            push_escaped_regex_segment(&mut out, host, "[^\\/?#]*");
+            push_escaped_regex_segment(&mut out, path, ".*");
+        } else {
+            push_escaped_regex_segment(&mut out, rest, "[^\\/?#]*");
+        }
+    } else {
+        push_escaped_regex_segment(&mut out, pattern, ".*");
     }
     out.push_str("$/i");
     out
@@ -832,5 +856,18 @@ mod tests {
             pattern_to_js_regex("https://gemini.google.com/*"),
             "/^https:\\/\\/gemini\\.google\\.com\\/.*$/i"
         );
+        // 主机通配符不得跨 `/` 或 `?` 匹配攻击者域
+        assert_eq!(
+            pattern_to_js_regex("https://*.example.com/*"),
+            "/^https:\\/\\/[^\\/?#]*\\.example\\.com\\/.*$/i"
+        );
+        // 子域通配符 + 路径的 @match 应能粗匹配裸域名站点配置
+        let sub = parse_userscript(
+            "sub.user.js".into(),
+            "// ==UserScript==\n// @name Sub\n// @match https://*.google.com/app/*\n// ==/UserScript==\nconsole.log(1);\n",
+        )
+        .unwrap();
+        assert!(sub.matches_url("https://gemini.google.com"));
+        assert!(!sub.matches_url("https://evil.com"));
     }
 }

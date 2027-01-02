@@ -223,6 +223,7 @@ unsafe fn add_round_rect_path(path: *mut GpPath, x: f32, y: f32, w: f32, h: f32,
     GdipClosePathFigure(path);
 }
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn fill_round_rect(
     g: *mut GpGraphics,
     x: f32,

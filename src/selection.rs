@@ -176,7 +176,7 @@ unsafe fn read_text_range_rects(range: &IUIAutomationTextRange) -> Vec<(f64, f64
                 let mut data: *mut std::ffi::c_void = null_mut();
                 if SafeArrayAccessData(psa, &mut data) >= 0 && !data.is_null() {
                     let slice = std::slice::from_raw_parts(data as *const f64, count);
-                    for chunk in slice.chunks_exact(4) {
+                    for chunk in slice.as_chunks::<4>().0 {
                         let (x, y, w, h) = (chunk[0], chunk[1], chunk[2], chunk[3]);
                         if x.is_finite()
                             && y.is_finite()
@@ -928,6 +928,7 @@ unsafe fn add_round_rect_path(path: *mut GpPath, x: f32, y: f32, w: f32, h: f32,
     GdipClosePathFigure(path);
 }
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn fill_round_rect(
     g: *mut GpGraphics,
     x: f32,
@@ -1862,28 +1863,26 @@ unsafe extern "system" fn edit_subclass_proc(
                     }
                 }
             }
-            WM_MOUSEWHEEL => {
-                if state.site_names.len() > 1 {
-                    let delta = ((wparam >> 16) & 0xFFFF) as u16 as i16;
-                    if delta != 0 {
-                        let count = state.site_names.len();
-                        if delta < 0 {
-                            state.selected_site_idx = (state.selected_site_idx + 1) % count;
-                        } else {
-                            state.selected_site_idx = (state.selected_site_idx + count - 1) % count;
-                        }
-                        state.target_text = state
-                            .site_names
-                            .get(state.selected_site_idx)
-                            .cloned()
-                            .unwrap_or_default();
-                        layout_header_rects(state);
-                        let parent = GetParent(hwnd);
-                        if !parent.is_null() {
-                            InvalidateRect(parent, null_mut(), 0);
-                        }
-                        return 0;
+            WM_MOUSEWHEEL if state.site_names.len() > 1 => {
+                let delta = ((wparam >> 16) & 0xFFFF) as u16 as i16;
+                if delta != 0 {
+                    let count = state.site_names.len();
+                    if delta < 0 {
+                        state.selected_site_idx = (state.selected_site_idx + 1) % count;
+                    } else {
+                        state.selected_site_idx = (state.selected_site_idx + count - 1) % count;
                     }
+                    state.target_text = state
+                        .site_names
+                        .get(state.selected_site_idx)
+                        .cloned()
+                        .unwrap_or_default();
+                    layout_header_rects(state);
+                    let parent = GetParent(hwnd);
+                    if !parent.is_null() {
+                        InvalidateRect(parent, null_mut(), 0);
+                    }
+                    return 0;
                 }
             }
             _ => {}
@@ -2050,10 +2049,11 @@ unsafe extern "system" fn card_wnd_proc(
                 return 0;
             }
             if let Some(idx) = digit_prompt_index(vk) {
-                if no_modifiers_down() && read_hwnd_text(state.edit_hwnd).trim().is_empty() {
-                    if send_prompt_by_index(state, idx) {
-                        return 0;
-                    }
+                if no_modifiers_down()
+                    && read_hwnd_text(state.edit_hwnd).trim().is_empty()
+                    && send_prompt_by_index(state, idx)
+                {
+                    return 0;
                 }
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -2096,6 +2096,7 @@ unsafe extern "system" fn card_wnd_proc(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn show_selection_card(
     theme: Theme,
     selected_text: &str,

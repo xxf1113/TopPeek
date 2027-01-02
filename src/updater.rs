@@ -98,10 +98,48 @@ fn parse_https_url(url: &str) -> Result<(String, u16, String), String> {
         }
         _ => (authority, 443),
     };
-    if host.is_empty() || host.bytes().any(|b| b <= 0x20) {
+    if host.is_empty()
+        || port == 0
+        || host.contains('@')
+        || host.bytes().any(|b| b <= 0x20)
+    {
         return Err("下载地址主机名无效。".to_string());
     }
     Ok((host.to_string(), port, path.to_string()))
+}
+
+unsafe fn harden_winhttp_request(request: *mut c_void) -> Result<(), String> {
+    let redirect_policy: u32 = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
+    check(
+        WinHttpSetOption(
+            request,
+            WINHTTP_OPTION_REDIRECT_POLICY,
+            (&redirect_policy as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        ),
+        "设置重定向安全策略失败",
+    )?;
+    let disable_cookies: u32 = WINHTTP_DISABLE_COOKIES;
+    check(
+        WinHttpSetOption(
+            request,
+            WINHTTP_OPTION_DISABLE_FEATURE,
+            (&disable_cookies as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        ),
+        "禁用 Cookie 失败",
+    )?;
+    let autologon: u32 = WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH;
+    check(
+        WinHttpSetOption(
+            request,
+            WINHTTP_OPTION_AUTOLOGON_POLICY,
+            (&autologon as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        ),
+        "设置自动认证安全级别失败",
+    )?;
+    Ok(())
 }
 
 unsafe fn open_https_request(url: &str, receive_timeout_ms: i32) -> Result<(Handle, Handle, Handle), String> {
@@ -126,13 +164,6 @@ unsafe fn open_https_request(url: &str, receive_timeout_ms: i32) -> Result<(Hand
         WinHttpSetTimeouts(session.0, 5_000, 10_000, 10_000, receive_timeout_ms),
         "设置下载超时失败",
     )?;
-    let redirect_policy: u32 = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
-    let _ = WinHttpSetOption(
-        session.0,
-        WINHTTP_OPTION_REDIRECT_POLICY,
-        (&redirect_policy as *const u32).cast(),
-        std::mem::size_of::<u32>() as u32,
-    );
     let connection = Handle::new(
         WinHttpConnect(session.0, host_w.as_ptr(), port, 0),
         "连接下载服务器失败",
@@ -149,6 +180,7 @@ unsafe fn open_https_request(url: &str, receive_timeout_ms: i32) -> Result<(Hand
         ),
         "创建下载请求失败",
     )?;
+    harden_winhttp_request(request.0)?;
     check(
         WinHttpSendRequest(
             request.0,
@@ -510,6 +542,7 @@ fn fetch_latest_release() -> Result<ReleaseInfo, String> {
             ),
             "创建更新检查请求失败",
         )?;
+        harden_winhttp_request(request.0)?;
         check(
             WinHttpSendRequest(
                 request.0,
@@ -777,5 +810,77 @@ pub fn check_for_updates_async() {
     if let Err(err) = spawned {
         CHECKING.store(false, Ordering::Release);
         crate::trace(&format!("Update: 启动更新检查线程失败：{err}"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sha256_matches_nist_vectors() {
+        let dir = std::env::temp_dir().join(format!("toppeek-sha256-test-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let empty = dir.join("empty.bin");
+        fs::write(&empty, b"").unwrap();
+        assert_eq!(
+            sha256_file_hex(&empty).unwrap(),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        let abc = dir.join("abc.bin");
+        fs::write(&abc, b"abc").unwrap();
+        assert_eq!(
+            sha256_file_hex(&abc).unwrap(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_expected_sha256_handles_bom_blank_lines_and_star_prefix() {
+        let h = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let sums = format!("\u{feff}\n# comment\n\n{h} *TopPeek-v1.7.0-setup-x64.exe\n");
+        assert_eq!(
+            parse_expected_sha256(&sums, "TopPeek-v1.7.0-setup-x64.exe").as_deref(),
+            Some(h)
+        );
+        assert_eq!(
+            parse_expected_sha256(&sums, "toppeek-v1.7.0-setup-x64.exe").as_deref(),
+            Some(h)
+        );
+        assert!(parse_expected_sha256(&sums, "other.exe").is_none());
+    }
+
+    #[test]
+    fn setup_filename_rejects_traversal_and_unsafe_paths() {
+        assert!(is_safe_setup_filename("TopPeek-v1.6.7-setup-x64.exe"));
+        assert!(!is_safe_setup_filename("../evil-setup-x64.exe"));
+        assert!(!is_safe_setup_filename("..\\evil-setup-x64.exe"));
+        assert!(!is_safe_setup_filename("C:\\evil-setup-x64.exe"));
+        assert!(!is_safe_setup_filename("\\\\server\\share\\a-setup-x64.exe"));
+        assert!(!is_safe_setup_filename(".hidden-setup-x64.exe"));
+        assert!(!is_safe_setup_filename("-setup-x64.exe"));
+    }
+
+    #[test]
+    fn semver_and_release_assets_parsing() {
+        assert_eq!(parse_semver("v1.6.7"), Some((1, 6, 7)));
+        assert_eq!(parse_semver("1.6"), Some((1, 6, 0)));
+        assert_eq!(parse_semver("v1.6.7-rc.1"), Some((1, 6, 7)));
+        assert_eq!(parse_semver("1.6.7.1"), None);
+
+        let json = r#"{
+          "tag_name": "v1.6.7",
+          "html_url": "https://github.com/xxf1113/TopPeek/releases/tag/v1.6.7",
+          "assets": [
+            {"name": "../bad-setup-x64.exe", "browser_download_url": "https://github.com/xxf1113/TopPeek/releases/download/v1.6.7/bad-setup-x64.exe"},
+            {"name": "TopPeek-v1.6.7-setup-x64.exe", "browser_download_url": "https://github.com/xxf1113/TopPeek/releases/download/v1.6.7/TopPeek-v1.6.7-setup-x64.exe"},
+            {"name": "SHA256SUMS.txt", "browser_download_url": "https://github.com/xxf1113/TopPeek/releases/download/v1.6.7/SHA256SUMS.txt"}
+          ]
+        }"#;
+        let (setup_url, setup_name, sums_url) = extract_release_assets(json);
+        assert_eq!(setup_name.as_deref(), Some("TopPeek-v1.6.7-setup-x64.exe"));
+        assert!(setup_url.is_some());
+        assert!(sums_url.is_some());
     }
 }

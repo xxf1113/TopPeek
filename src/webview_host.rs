@@ -837,6 +837,7 @@ fn new_chat_trigger_script(home_url: &str) -> String {
     NEW_CHAT_TRIGGER_TEMPLATE.replace("__TP_HOME_URL__", &json_escape_string(home_url))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn dispatch_screenshot_script(
     rc: &Rc<RefCell<HostCore>>,
     webview: &ICoreWebView2,
@@ -942,9 +943,7 @@ const MEMORY_SWEEP_INTERVAL_SECS: u64 = 10;
 
 fn url_domain(url: &str) -> &str {
     let rest = url.split_once("://").map(|(_, rest)| rest).unwrap_or(url);
-    let end = rest
-        .find(|c| c == '/' || c == '?' || c == '#')
-        .unwrap_or(rest.len());
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     &rest[..end]
 }
 

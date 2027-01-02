@@ -712,6 +712,7 @@ fn site_display_label(name: &str) -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_mosaic_to_bgra(
     dst_bits: *mut u8,
     dst_w: i32,
@@ -780,10 +781,14 @@ fn apply_mosaic_to_bgra(
                             count += 1;
                         }
                     }
-                    if count > 0 {
-                        let b = (sum_b / count) as u8;
-                        let g = (sum_g / count) as u8;
-                        let r = (sum_r / count) as u8;
+                    if let (Some(b), Some(g), Some(r)) = (
+                        sum_b.checked_div(count),
+                        sum_g.checked_div(count),
+                        sum_r.checked_div(count),
+                    ) {
+                        let b = b as u8;
+                        let g = g as u8;
+                        let r = r as u8;
                         for dy in by..by + bh {
                             let row = dy as usize * dst_stride;
                             for dx in bx..bx + bw {
@@ -803,6 +808,7 @@ fn apply_mosaic_to_bgra(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_mosaics_to_buffer(
     dst_bits: *mut u8,
     dst_w: i32,
@@ -817,7 +823,7 @@ fn apply_mosaics_to_buffer(
     clip: RECT,
     block_px: i32,
 ) {
-    for annotation in annotations.iter().chain(preview.into_iter()) {
+    for annotation in annotations.iter().chain(preview) {
         if let Annotation::Mosaic { rect } = annotation {
             apply_mosaic_to_bgra(
                 dst_bits,
@@ -1212,6 +1218,7 @@ unsafe fn fill_rect_gp(g: *mut GpGraphics, rc: &RECT, color: u32) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn draw_arrow(
     g: *mut GpGraphics,
     pen: *mut GpPen,
@@ -3072,7 +3079,7 @@ pub fn capture_region_interactive(
         let stride = cw as usize * 4;
         let pixel_len = stride * ch as usize;
         let pixels_mut = std::slice::from_raw_parts_mut(bits as *mut u8, pixel_len);
-        for px in pixels_mut.chunks_exact_mut(4) {
+        for px in pixels_mut.as_chunks_mut::<4>().0 {
             px[3] = 0xFF;
         }
         let pixels: &[u8] = pixels_mut;

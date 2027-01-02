@@ -90,7 +90,8 @@ fn decode_path(path: &str) -> Option<String> {
 fn encode_path(path: &str) -> String {
     let mut encoded = String::new();
     for b in path.bytes() {
-        if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
+        // RFC 3986 pchar 允许 `@` 直接出现在路径中，兼容 jsDelivr/unpkg 版本化 CDN URL。
+        if b.is_ascii_alphanumeric() || b"/-._~@".contains(&b) {
             encoded.push(b as char);
         } else {
             let _ = write!(encoded, "%{b:02X}");

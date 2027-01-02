@@ -81,6 +81,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 /// 设置窗口返回的完整配置草稿（保存时由 main.rs 写回 config.ini 并热生效）。
+#[allow(clippy::large_enum_variant)]
 pub enum SettingsDialogOutcome {
     Saved(SettingsDialogResult),
     Imported,
@@ -701,7 +702,7 @@ unsafe extern "system" fn page_fade_wnd_proc(
                     }
                 }
             }
-            EndPaint(hwnd, &mut ps);
+            EndPaint(hwnd, &ps);
             0
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -1300,7 +1301,8 @@ unsafe fn paint_dropdown(hdc: HDC, hwnd: HWND, data: &DropdownData) {
     let site_opt: Option<&SiteEntry> = if sel >= data.sites_offset {
         let sidx = sel - data.sites_offset;
         if data.use_live_sites && !data.state_ptr.is_null() {
-            (&(*data.state_ptr).sites_draft).get(sidx)
+            let st = &*data.state_ptr;
+            st.sites_draft.get(sidx)
         } else {
             data.static_sites.as_ref().and_then(|v| v.get(sidx))
         }
@@ -1570,7 +1572,7 @@ unsafe extern "system" fn dropdown_wnd_proc(
             let mut ps: PAINTSTRUCT = std::mem::zeroed();
             let hdc = BeginPaint(hwnd, &mut ps);
             paint_dropdown(hdc, hwnd, data);
-            EndPaint(hwnd, &mut ps);
+            EndPaint(hwnd, &ps);
             0
         }
         CB_GETCOUNT => data.items.len() as LRESULT,
@@ -2037,7 +2039,7 @@ unsafe extern "system" fn hotzone_preview_proc(
             let mut ps: PAINTSTRUCT = std::mem::zeroed();
             let hdc = BeginPaint(hwnd, &mut ps);
             paint_hotzone_preview(hdc, hwnd, state);
-            EndPaint(hwnd, &mut ps);
+            EndPaint(hwnd, &ps);
             0
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -3155,7 +3157,7 @@ unsafe fn show_combo_popup_standalone(
     let pad_x = scale(5, dpi);
     let pad_y = scale(5, dpi);
     let gap = scale(4, dpi);
-    let max_visible = items.len().min(8).max(1);
+    let max_visible = items.len().clamp(1, 8);
     let target_h = pad_y * 2 + (max_visible as i32) * item_h;
     let anchor_w = (anchor.right - anchor.left).max(scale(80, dpi));
 
@@ -6066,6 +6068,7 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
     st.page_built[page] = true;
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn show_settings_dialog(
     cfg: &Config,
     initial_autostart: bool,
@@ -9476,6 +9479,7 @@ unsafe fn subdlg_btn_hovered(hwnd: HWND) -> bool {
     !tag_ptr.is_null() && (*tag_ptr).hovered
 }
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn subdlg_paint_button(
     pal: SubDlgPalette,
     outer_bg_brush: HBRUSH,
@@ -9543,15 +9547,11 @@ unsafe fn subdlg_paint_button(
         };
         (bg, Some(pal.error), pal.error)
     } else {
-        let base_bg = if on_sidebar {
-            pal.card_bg
-        } else {
-            pal.card_bg
-        };
+        let _ = on_sidebar;
         let bg = if pressed || hovered {
             pal.hover
         } else {
-            base_bg
+            pal.card_bg
         };
         let fg = if disabled { pal.muted } else { pal.text };
         (bg, Some(pal.border), fg)
@@ -9585,6 +9585,7 @@ unsafe fn subdlg_paint_button(
     DeleteDC(mem_dc);
 }
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn subdlg_paint_list_card(
     pal: SubDlgPalette,
     sidebar_brush: HBRUSH,
@@ -9981,6 +9982,7 @@ unsafe fn pm_sync_current(state: &mut PromptManagerState) {
     pm_refresh_list_row(state, idx);
 }
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn pm_mk_button(
     parent: HWND,
     text: &str,
@@ -12036,7 +12038,7 @@ unsafe extern "system" fn settings_dialog_proc(
             if let Some(items) = updated {
                 let sel = {
                     let state = &mut *state_ptr;
-                    for (site, new_hk) in state.sites_draft.iter_mut().zip(items.into_iter()) {
+                    for (site, new_hk) in state.sites_draft.iter_mut().zip(items) {
                         site.hotkey = new_hk;
                     }
                     if state.page_built[PAGE_SITES] && !state.site_list.is_null() {
