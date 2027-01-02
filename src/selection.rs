@@ -623,15 +623,15 @@ unsafe fn build_layout(
 
     let bottom_top = input_top + input_h + scale(10, dpi);
     let capsule_h = scale(24, dpi);
-    let bottom_bottom = bottom_top + capsule_h;
+    let row_gap = scale(6, dpi);
+    let right_edge = width - pad_x;
 
-    let target_pad = scale(8, dpi);
+    let target_pad = scale(10, dpi);
     let target_icon_sz = scale(14, dpi);
     let target_icon_gap = scale(5, dpi);
     let has_site_entries = !state.sites.is_empty();
-    let max_target_w = scale(122, dpi);
-    let mut target_rect: RECT = std::mem::zeroed();
-    if !site_names.is_empty() {
+    let max_target_w = scale(126, dpi);
+    let target_w = if !site_names.is_empty() {
         let widest = site_names
             .iter()
             .map(|n| measure_small(n))
@@ -642,16 +642,12 @@ unsafe fn build_layout(
         } else {
             0
         };
-        let target_w = (widest + icon_extra + target_pad * 2)
+        (widest + icon_extra + target_pad * 2)
             .min(max_target_w)
-            .max(scale(36, dpi));
-        target_rect = RECT {
-            left: width - pad_x - target_w,
-            top: bottom_top,
-            right: width - pad_x,
-            bottom: bottom_bottom,
-        };
-    }
+            .max(scale(56, dpi))
+    } else {
+        0
+    };
 
     let chip_gap = scale(6, dpi);
     let chip_pad_l = scale(6, dpi);
@@ -662,12 +658,11 @@ unsafe fn build_layout(
     let mut chip_kbd_rects = Vec::new();
     let mut chip_keys = Vec::new();
     let mut chip_texts = Vec::new();
-    let chips_right = if target_rect.right > target_rect.left {
-        target_rect.left - scale(8, dpi)
-    } else {
-        width - pad_x
-    };
-    let mut x = pad_x;
+
+    // 流式多行自动换行，完整显示全部快捷提示词（最多 9 条对应 1-9 快捷键）
+    let mut cur_x = pad_x;
+    let mut cur_y = bottom_top;
+    let max_chip_w = (right_edge - pad_x).max(scale(48, dpi));
     for (i, prompt) in prompts.iter().enumerate().take(9) {
         let label_raw = prompt.label.trim();
         let label_src = if label_raw.is_empty() {
@@ -677,37 +672,53 @@ unsafe fn build_layout(
         };
         let key_str = (i + 1).to_string();
         let natural_w = chip_pad_l + kbd_sz + kbd_gap + measure_small(label_src) + chip_pad_r;
-        let avail = chips_right - x;
-        if avail < scale(34, dpi) {
-            break;
+        let chip_w = natural_w.min(max_chip_w).max(scale(36, dpi));
+        if cur_x > pad_x && cur_x + chip_w > right_edge {
+            cur_x = pad_x;
+            cur_y += capsule_h + row_gap;
         }
-        if natural_w > avail && !chip_rects.is_empty() {
-            break;
-        }
-        let chip_w = natural_w.min(avail).max(scale(30, dpi));
-        let kbd_y = bottom_top + (capsule_h - kbd_sz) / 2;
+        let kbd_y = cur_y + (capsule_h - kbd_sz) / 2;
         chip_rects.push(RECT {
-            left: x,
-            top: bottom_top,
-            right: x + chip_w,
-            bottom: bottom_bottom,
+            left: cur_x,
+            top: cur_y,
+            right: (cur_x + chip_w).min(right_edge),
+            bottom: cur_y + capsule_h,
         });
         chip_kbd_rects.push(RECT {
-            left: x + chip_pad_l,
+            left: cur_x + chip_pad_l,
             top: kbd_y,
-            right: x + chip_pad_l + kbd_sz,
+            right: cur_x + chip_pad_l + kbd_sz,
             bottom: kbd_y + kbd_sz,
         });
         chip_keys.push(key_str);
         chip_texts.push(label_src.to_string());
-        x += chip_w + chip_gap;
+        cur_x += chip_w + chip_gap;
+    }
+
+    // 目标站点胶囊：若最后一行右侧剩余空间够则同行右对齐，否则自动另起一行右对齐
+    let mut target_rect: RECT = std::mem::zeroed();
+    let mut final_bottom = cur_y + capsule_h;
+    if target_w > 0 {
+        let need_new_row = !chip_rects.is_empty() && cur_x + target_w > right_edge;
+        let target_y = if need_new_row {
+            cur_y + capsule_h + row_gap
+        } else {
+            cur_y
+        };
+        target_rect = RECT {
+            left: (right_edge - target_w).max(pad_x),
+            top: target_y,
+            right: right_edge,
+            bottom: target_y + capsule_h,
+        };
+        final_bottom = target_rect.bottom;
     }
 
     if !hdc.is_null() {
         ReleaseDC(null_mut(), hdc);
     }
     state.width = width;
-    state.height = bottom_bottom + scale(12, dpi);
+    state.height = final_bottom + scale(12, dpi);
     state.switch_rect = switch_rect;
     state.preview_rect = preview_rect;
     state.preview_text_rect = preview_text_rect;
@@ -886,6 +897,53 @@ unsafe fn paint_card(hdc: HDC, state: &CardState) {
     let switch_hover = state.hover == Some(CardHover::Switch);
     let send_hover = state.hover == Some(CardHover::Send);
 
+    // 预先测量目标站点文字宽度，使图标 + 站点名在胶囊内严格水平居中
+    let target_layout: Option<(Option<RECT>, RECT)> = if state.target_rect.right > state.target_rect.left {
+        let tr = state.target_rect;
+        let tw = tr.right - tr.left;
+        let pad_h = scale(8, dpi);
+        let has_site = state.sites.get(state.selected_site_idx).is_some();
+        let icon_sz = scale(14, dpi);
+        let icon_gap = scale(5, dpi);
+        let wide_t = to_wide(&state.target_text);
+        let mut tsz: SIZE = std::mem::zeroed();
+        let old_f = SelectObject(mem_dc, state.small_font);
+        if wide_t.len() > 1 {
+            GetTextExtentPoint32W(mem_dc, wide_t.as_ptr(), (wide_t.len() - 1) as i32, &mut tsz);
+        }
+        SelectObject(mem_dc, old_f);
+        if has_site {
+            let max_text_w = (tw - pad_h * 2 - icon_sz - icon_gap).max(0);
+            let text_w = tsz.cx.min(max_text_w);
+            let content_w = icon_sz + icon_gap + text_w;
+            let start_x = tr.left + ((tw - content_w) / 2).max(pad_h);
+            let iy = tr.top + ((tr.bottom - tr.top) - icon_sz) / 2;
+            let icon_rc = RECT {
+                left: start_x,
+                top: iy,
+                right: start_x + icon_sz,
+                bottom: iy + icon_sz,
+            };
+            let text_rc = RECT {
+                left: icon_rc.right + icon_gap,
+                top: tr.top,
+                right: (tr.right - pad_h).max(icon_rc.right + icon_gap),
+                bottom: tr.bottom,
+            };
+            Some((Some(icon_rc), text_rc))
+        } else {
+            let text_rc = RECT {
+                left: tr.left + pad_h,
+                top: tr.top,
+                right: (tr.right - pad_h).max(tr.left + pad_h),
+                bottom: tr.bottom,
+            };
+            Some((None, text_rc))
+        }
+    } else {
+        None
+    };
+
     // ---------- 阶段 1：纯 GDI+ 圆角块与边框 ----------
     let mut g: *mut GpGraphics = null_mut();
     if GdipCreateFromHDC(mem_dc, &mut g) == 0 && !g.is_null() {
@@ -986,18 +1044,11 @@ unsafe fn paint_card(hdc: HDC, state: &CardState) {
                 if hovered { pal.hover } else { pal.preview_bg },
                 Some(pal.border),
             );
-            if let Some(site) = state.sites.get(state.selected_site_idx) {
-                let icon_sz = scale(14, dpi);
-                let ix = state.target_rect.left + scale(7, dpi);
-                let iy = state.target_rect.top
-                    + ((state.target_rect.bottom - state.target_rect.top) - icon_sz) / 2;
-                let icon_rc = RECT {
-                    left: ix,
-                    top: iy,
-                    right: ix + icon_sz,
-                    bottom: iy + icon_sz,
-                };
-                draw_site_icon_badge(mem_dc, g, site, &icon_rc, state.small_font);
+            if let (Some(site), Some((Some(icon_rc), _))) = (
+                state.sites.get(state.selected_site_idx),
+                target_layout.as_ref(),
+            ) {
+                draw_site_icon_badge(mem_dc, g, site, icon_rc, state.small_font);
             }
         }
         GdipDeleteGraphics(g);
@@ -1073,26 +1124,13 @@ unsafe fn paint_card(hdc: HDC, state: &CardState) {
             });
         }
     }
-    if state.target_rect.right > state.target_rect.left {
-        let has_icon = state.sites.get(state.selected_site_idx).is_some();
-        let left_inset = if has_icon {
-            scale(7 + 14 + 5, dpi)
-        } else {
-            scale(7, dpi)
-        };
-        let right_inset = scale(7, dpi);
-        let rc = RECT {
-            left: state.target_rect.left + left_inset,
-            top: state.target_rect.top,
-            right: (state.target_rect.right - right_inset).max(state.target_rect.left + left_inset),
-            bottom: state.target_rect.bottom,
-        };
+    if let Some((icon_opt, text_rc)) = target_layout {
         text_tasks.push(TextTask {
-            rc,
+            rc: text_rc,
             text: to_wide(&state.target_text),
             color: pal.muted,
             small: true,
-            style: if has_icon {
+            style: if icon_opt.is_some() {
                 TextStyle::SingleLeftEllipsis
             } else {
                 TextStyle::SingleCenter
