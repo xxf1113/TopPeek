@@ -9,12 +9,10 @@ use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
-    CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, InvalidateRect,
-    LineTo, MoveToEx, RoundRect, SelectObject, SetBkMode, SetTextColor, UpdateWindow,
-    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_LEFT,
-    DT_SINGLELINE, DT_VCENTER, FF_SWISS, FW_MEDIUM, FW_SEMIBOLD, HDC, HFONT, OUT_DEFAULT_PRECIS,
-    PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
+    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreatePen, CreateSolidBrush,
+    DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, InvalidateRect, LineTo, MoveToEx,
+    RoundRect, SelectObject, SetBkMode, SetTextColor, UpdateWindow, DT_CENTER, DT_LEFT,
+    DT_SINGLELINE, DT_VCENTER, HDC, HFONT, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
@@ -765,28 +763,7 @@ unsafe extern "system" fn editor_wnd_proc(
 }
 
 unsafe fn create_ui_font(dpi: u32, size_dip: i32, bold: bool) -> HFONT {
-    let height = -scale(size_dip, dpi);
-    let face = to_wide("Microsoft YaHei UI");
-    CreateFontW(
-        height,
-        0,
-        0,
-        0,
-        if bold {
-            FW_SEMIBOLD as i32
-        } else {
-            FW_MEDIUM as i32
-        },
-        0,
-        0,
-        0,
-        DEFAULT_CHARSET as u32,
-        OUT_DEFAULT_PRECIS as u32,
-        CLIP_DEFAULT_PRECIS as u32,
-        CLEARTYPE_QUALITY as u32,
-        (DEFAULT_PITCH | FF_SWISS) as u32,
-        face.as_ptr(),
-    )
+    crate::ui_theme::create_ui_font(dpi, size_dip, bold)
 }
 
 unsafe fn draw_round_rect(hdc: HDC, r: &RECT, fill_col: u32, border_col: u32, radius: i32) {

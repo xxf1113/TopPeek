@@ -1,6 +1,7 @@
 //! 划词文字解读：静默读取选中文字 + 光标旁现代圆角解读卡片。
 
-use crate::config::{ScreenshotPrompt, Theme};
+use crate::config::{ScreenshotPrompt, SiteEntry, Theme};
+use crate::tab_switcher::draw_site_icon_badge;
 use crate::tabbar::to_wide;
 use std::ptr::null_mut;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
@@ -8,18 +9,13 @@ use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationTextPattern, UIA_TextPatternId,
 };
 use windows_sys::Win32::Foundation::{GlobalFree, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
-use windows_sys::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
-    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
-};
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreateSolidBrush,
-    DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC, GetMonitorInfoW,
-    GetTextExtentPoint32W, InvalidateRect, MonitorFromPoint, ReleaseDC, SelectObject, SetBkColor,
-    SetBkMode, SetTextColor, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CALCRECT,
-    DT_CENTER, DT_EDITCONTROL, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_TOP,
-    DT_VCENTER, DT_WORDBREAK, FF_SWISS, FW_NORMAL, HBRUSH, HDC, HFONT, MONITORINFO,
-    MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
+    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateSolidBrush, DeleteDC,
+    DeleteObject, DrawTextW, EndPaint, FillRect, GetDC, GetMonitorInfoW, GetTextExtentPoint32W,
+    InvalidateRect, MonitorFromPoint, ReleaseDC, SelectObject, SetBkColor, SetBkMode,
+    SetTextColor, DT_CALCRECT, DT_CENTER, DT_EDITCONTROL, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
+    DT_SINGLELINE, DT_TOP, DT_VCENTER, DT_WORDBREAK, HBRUSH, HDC, HFONT, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
 };
 use windows_sys::Win32::Graphics::GdiPlus::{
     FillModeAlternate, GdipAddPathArc, GdipClosePathFigure, GdipCreateFromHDC, GdipCreatePath,
@@ -56,7 +52,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 const CARD_CLASS: &str = "TopPeekSelectionCard";
-const CLEARTYPE_NATURAL_QUALITY: u32 = 6;
 const EM_SETCUEBANNER: u32 = 0x1501;
 const CF_UNICODETEXT: u32 = 13;
 const CF_HDROP: u32 = 15;
@@ -416,10 +411,13 @@ struct CardState {
     input_rect: RECT,
     send_rect: RECT,
     chip_rects: Vec<RECT>,
+    chip_kbd_rects: Vec<RECT>,
+    chip_keys: Vec<String>,
     chip_texts: Vec<String>,
     target_rect: RECT,
     target_text: String,
     prompts: Vec<ScreenshotPrompt>,
+    sites: Vec<SiteEntry>,
     site_names: Vec<String>,
     selected_site_idx: usize,
     hover: Option<CardHover>,
@@ -430,24 +428,7 @@ struct CardState {
 }
 
 unsafe fn create_card_font(dpi: u32, size_dip: i32) -> HFONT {
-    let height = -scale(size_dip, dpi);
-    let face = to_wide("Microsoft YaHei UI");
-    CreateFontW(
-        height,
-        0,
-        0,
-        0,
-        FW_NORMAL as i32,
-        0,
-        0,
-        0,
-        DEFAULT_CHARSET as u32,
-        OUT_DEFAULT_PRECIS as u32,
-        CLIP_DEFAULT_PRECIS as u32,
-        CLEARTYPE_NATURAL_QUALITY,
-        (DEFAULT_PITCH | FF_SWISS) as u32,
-        face.as_ptr(),
-    )
+    crate::ui_theme::create_ui_font(dpi, size_dip, false)
 }
 
 unsafe fn measure_text_width(hdc: HDC, font: HFONT, text: &str) -> i32 {
@@ -644,8 +625,11 @@ unsafe fn build_layout(
     let capsule_h = scale(24, dpi);
     let bottom_bottom = bottom_top + capsule_h;
 
-    let target_pad = scale(10, dpi);
-    let max_target_w = scale(112, dpi);
+    let target_pad = scale(8, dpi);
+    let target_icon_sz = scale(14, dpi);
+    let target_icon_gap = scale(5, dpi);
+    let has_site_entries = !state.sites.is_empty();
+    let max_target_w = scale(122, dpi);
     let mut target_rect: RECT = std::mem::zeroed();
     if !site_names.is_empty() {
         let widest = site_names
@@ -653,9 +637,14 @@ unsafe fn build_layout(
             .map(|n| measure_small(n))
             .max()
             .unwrap_or(0);
-        let target_w = (widest + target_pad * 2)
+        let icon_extra = if has_site_entries {
+            target_icon_sz + target_icon_gap
+        } else {
+            0
+        };
+        let target_w = (widest + icon_extra + target_pad * 2)
             .min(max_target_w)
-            .max(scale(30, dpi));
+            .max(scale(36, dpi));
         target_rect = RECT {
             left: width - pad_x - target_w,
             top: bottom_top,
@@ -665,8 +654,13 @@ unsafe fn build_layout(
     }
 
     let chip_gap = scale(6, dpi);
-    let chip_pad = scale(10, dpi);
+    let chip_pad_l = scale(6, dpi);
+    let chip_pad_r = scale(9, dpi);
+    let kbd_sz = scale(15, dpi);
+    let kbd_gap = scale(5, dpi);
     let mut chip_rects = Vec::new();
+    let mut chip_kbd_rects = Vec::new();
+    let mut chip_keys = Vec::new();
     let mut chip_texts = Vec::new();
     let chips_right = if target_rect.right > target_rect.left {
         target_rect.left - scale(8, dpi)
@@ -681,23 +675,31 @@ unsafe fn build_layout(
         } else {
             label_raw
         };
-        let label = format!("{} {}", i + 1, label_src);
-        let natural_w = measure_small(&label) + chip_pad * 2;
+        let key_str = (i + 1).to_string();
+        let natural_w = chip_pad_l + kbd_sz + kbd_gap + measure_small(label_src) + chip_pad_r;
         let avail = chips_right - x;
-        if avail < scale(28, dpi) {
+        if avail < scale(34, dpi) {
             break;
         }
         if natural_w > avail && !chip_rects.is_empty() {
             break;
         }
-        let chip_w = natural_w.min(avail).max(scale(24, dpi));
+        let chip_w = natural_w.min(avail).max(scale(30, dpi));
+        let kbd_y = bottom_top + (capsule_h - kbd_sz) / 2;
         chip_rects.push(RECT {
             left: x,
             top: bottom_top,
             right: x + chip_w,
             bottom: bottom_bottom,
         });
-        chip_texts.push(label);
+        chip_kbd_rects.push(RECT {
+            left: x + chip_pad_l,
+            top: kbd_y,
+            right: x + chip_pad_l + kbd_sz,
+            bottom: kbd_y + kbd_sz,
+        });
+        chip_keys.push(key_str);
+        chip_texts.push(label_src.to_string());
         x += chip_w + chip_gap;
     }
 
@@ -712,6 +714,8 @@ unsafe fn build_layout(
     state.input_rect = input_rect;
     state.send_rect = send_rect;
     state.chip_rects = chip_rects;
+    state.chip_kbd_rects = chip_kbd_rects;
+    state.chip_keys = chip_keys;
     state.chip_texts = chip_texts;
     state.target_rect = target_rect;
 }
@@ -954,6 +958,18 @@ unsafe fn paint_card(hdc: HDC, state: &CardState) {
                 if hovered { pal.hover } else { pal.preview_bg },
                 Some(pal.border),
             );
+            if let Some(krc) = state.chip_kbd_rects.get(i) {
+                fill_round_rect(
+                    g,
+                    krc.left as f32 + 0.5,
+                    krc.top as f32 + 0.5,
+                    (krc.right - krc.left - 1) as f32,
+                    (krc.bottom - krc.top - 1) as f32,
+                    scale(4, dpi) as f32,
+                    pal.bg,
+                    Some(pal.border),
+                );
+            }
         }
 
         if state.target_rect.right > state.target_rect.left {
@@ -970,6 +986,19 @@ unsafe fn paint_card(hdc: HDC, state: &CardState) {
                 if hovered { pal.hover } else { pal.preview_bg },
                 Some(pal.border),
             );
+            if let Some(site) = state.sites.get(state.selected_site_idx) {
+                let icon_sz = scale(14, dpi);
+                let ix = state.target_rect.left + scale(7, dpi);
+                let iy = state.target_rect.top
+                    + ((state.target_rect.bottom - state.target_rect.top) - icon_sz) / 2;
+                let icon_rc = RECT {
+                    left: ix,
+                    top: iy,
+                    right: ix + icon_sz,
+                    bottom: iy + icon_sz,
+                };
+                draw_site_icon_badge(mem_dc, g, site, &icon_rc, state.small_font);
+            }
         }
         GdipDeleteGraphics(g);
     }
@@ -1014,22 +1043,48 @@ unsafe fn paint_card(hdc: HDC, state: &CardState) {
         style: TextStyle::SingleCenter,
     });
     for (i, rc) in state.chip_rects.iter().enumerate() {
-        if let Some(label) = state.chip_texts.get(i) {
+        if let (Some(krc), Some(kstr)) = (state.chip_kbd_rects.get(i), state.chip_keys.get(i)) {
             text_tasks.push(TextTask {
-                rc: *rc,
-                text: to_wide(label),
-                color: pal.text,
+                rc: *krc,
+                text: to_wide(kstr),
+                color: pal.muted,
                 small: true,
                 style: TextStyle::SingleCenter,
             });
         }
+        if let Some(label) = state.chip_texts.get(i) {
+            let left = state
+                .chip_kbd_rects
+                .get(i)
+                .map(|k| k.right + scale(5, dpi))
+                .unwrap_or(rc.left + scale(6, dpi));
+            let trc = RECT {
+                left,
+                top: rc.top,
+                right: (rc.right - scale(7, dpi)).max(left),
+                bottom: rc.bottom,
+            };
+            text_tasks.push(TextTask {
+                rc: trc,
+                text: to_wide(label),
+                color: pal.text,
+                small: true,
+                style: TextStyle::SingleLeftEllipsis,
+            });
+        }
     }
     if state.target_rect.right > state.target_rect.left {
-        let inset = scale(7, dpi);
+        let has_icon = state.sites.get(state.selected_site_idx).is_some();
+        let left_inset = if has_icon {
+            scale(7 + 14 + 5, dpi)
+        } else {
+            scale(7, dpi)
+        };
+        let right_inset = scale(7, dpi);
         let rc = RECT {
-            left: state.target_rect.left + inset,
+            left: state.target_rect.left + left_inset,
             top: state.target_rect.top,
-            right: state.target_rect.right - inset,
+            right: (state.target_rect.right - right_inset).max(state.target_rect.left + left_inset),
             bottom: state.target_rect.bottom,
         };
         text_tasks.push(TextTask {
@@ -1037,7 +1092,11 @@ unsafe fn paint_card(hdc: HDC, state: &CardState) {
             text: to_wide(&state.target_text),
             color: pal.muted,
             small: true,
-            style: TextStyle::SingleCenter,
+            style: if has_icon {
+                TextStyle::SingleLeftEllipsis
+            } else {
+                TextStyle::SingleCenter
+            },
         });
     }
 
@@ -1296,6 +1355,7 @@ pub fn show_selection_card(
     theme: Theme,
     selected_text: &str,
     prompts: &[ScreenshotPrompt],
+    sites: &[SiteEntry],
     site_names: &[String],
     default_target_idx: usize,
     dpi: u32,
@@ -1345,10 +1405,13 @@ pub fn show_selection_card(
             input_rect: std::mem::zeroed(),
             send_rect: std::mem::zeroed(),
             chip_rects: Vec::new(),
+            chip_kbd_rects: Vec::new(),
+            chip_keys: Vec::new(),
             chip_texts: Vec::new(),
             target_rect: std::mem::zeroed(),
             target_text: site_names.get(selected_site_idx).cloned().unwrap_or_default(),
             prompts: prompts.to_vec(),
+            sites: sites.to_vec(),
             site_names: site_names.to_vec(),
             selected_site_idx,
             hover: None,
@@ -1384,27 +1447,7 @@ pub fn show_selection_card(
             return SelectionCardOutcome::Cancel;
         }
 
-        let dark = pal.dark_mode;
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
-            &dark as *const i32 as *const _,
-            std::mem::size_of::<i32>() as u32,
-        );
-        let round: i32 = DWMWCP_ROUND;
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
-            &round as *const i32 as *const _,
-            std::mem::size_of::<i32>() as u32,
-        );
-        let border = pal.border;
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_BORDER_COLOR as u32,
-            &border as *const u32 as *const _,
-            std::mem::size_of::<u32>() as u32,
-        );
+        crate::ui_theme::apply_rounded_dwm_frame(hwnd, theme, pal.border);
 
         let edit_inset_x = scale(11, dpi);
         let edit_h = scale(22, dpi);

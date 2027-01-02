@@ -2993,7 +2993,7 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
             (35, "35%"),
             (50, "50%"),
             (55, "55%"),
-            (58, "58%"),
+            (60, "60%"),
             (75, "75%"),
             (100, "100% (全屏)"),
         ] {

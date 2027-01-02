@@ -11,12 +11,10 @@ use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreateSolidBrush,
-    DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, InvalidateRect, SelectObject, SetBkMode,
-    SetTextColor, UpdateWindow, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
-    DEFAULT_PITCH, DT_CENTER, DT_END_ELLIPSIS, DT_RIGHT, DT_SINGLELINE, DT_TOP, DT_VCENTER,
-    FF_SWISS, FW_NORMAL, FW_SEMIBOLD, HDC, HFONT, OUT_DEFAULT_PRECIS, PAINTSTRUCT, SRCCOPY,
-    TRANSPARENT,
+    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateSolidBrush, DeleteDC,
+    DeleteObject, DrawTextW, EndPaint, FillRect, InvalidateRect, SelectObject, SetBkMode,
+    SetTextColor, UpdateWindow, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT,
+    DT_SINGLELINE, DT_TOP, DT_VCENTER, HDC, HFONT, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
 };
 use windows_sys::Win32::Graphics::GdiPlus::{
     FillModeAlternate, GdipAddPathArc, GdipClosePathFigure, GdipCreateBitmapFromFile,
@@ -824,6 +822,26 @@ unsafe fn paint_switcher_into_dc(dc: HDC, width: i32, height: i32, state: &Switc
             SelectObject(dc, old_font);
         }
 
+        if let Some(hk) = &site.hotkey {
+            let old_hk_font = SelectObject(dc, number_font);
+            SetTextColor(dc, palette.muted_bgr);
+            let mut hk_rect = RECT {
+                left: tile.left + scale(7, state.layout.dpi),
+                top: tile.top + scale(6, state.layout.dpi),
+                right: tile.right - scale(24, state.layout.dpi),
+                bottom: tile.top + scale(21, state.layout.dpi),
+            };
+            let mut hk_w = to_wide(&hk.display);
+            DrawTextW(
+                dc,
+                hk_w.as_mut_ptr(),
+                -1,
+                &mut hk_rect,
+                DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+            );
+            SelectObject(dc, old_hk_font);
+        }
+
         if index < 9 {
             let old_number_font = SelectObject(dc, number_font);
             SetTextColor(dc, palette.muted_bgr);
@@ -952,28 +970,8 @@ pub(crate) unsafe fn draw_site_icon_badge(
     SetBkMode(hdc, old_mode);
 }
 
-unsafe fn create_switcher_font(dip: i32, dpi: u32, semibold: bool) -> HFONT {
-    let face = to_wide("Segoe UI Variable Text");
-    CreateFontW(
-        -scale(dip, dpi),
-        0,
-        0,
-        0,
-        if semibold {
-            FW_SEMIBOLD as i32
-        } else {
-            FW_NORMAL as i32
-        },
-        0,
-        0,
-        0,
-        DEFAULT_CHARSET as u32,
-        OUT_DEFAULT_PRECIS as u32,
-        CLIP_DEFAULT_PRECIS as u32,
-        CLEARTYPE_QUALITY as u32,
-        (DEFAULT_PITCH | FF_SWISS) as u32,
-        face.as_ptr(),
-    )
+unsafe fn create_switcher_font(dip: i32, dpi: u32, bold: bool) -> HFONT {
+    crate::ui_theme::create_ui_font(dpi, dip, bold)
 }
 
 unsafe fn draw_round_rect(

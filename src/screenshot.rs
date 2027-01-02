@@ -8,10 +8,10 @@ use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject,
     DrawTextW, EndPaint, GdiFlush, GetDC, GetMonitorInfoW, InvalidateRect, MonitorFromPoint,
     ReleaseDC, ScreenToClient, SelectObject, SetBkMode, SetTextColor, UpdateWindow, BITMAPINFO,
-    BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
-    DEFAULT_PITCH, DIB_RGB_COLORS, DT_CALCRECT, DT_CENTER, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE,
-    DT_VCENTER, FF_SWISS, FW_MEDIUM, FW_NORMAL, HDC, HGDIOBJ, MONITORINFO,
-    MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS, SRCCOPY, TRANSPARENT,
+    BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH,
+    DIB_RGB_COLORS, DT_CALCRECT, DT_CENTER, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
+    FF_SWISS, FW_BOLD, FW_NORMAL, HDC, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    OUT_DEFAULT_PRECIS, SRCCOPY, TRANSPARENT,
 };
 use windows_sys::Win32::Graphics::GdiPlus::{
     CombineModeReplace, FillModeAlternate, FillModeWinding, GdipAddPathArc, GdipClosePathFigure,
@@ -515,7 +515,18 @@ fn resize_selection(vw: i32, vh: i32, anchor: POINT, cursor: POINT) -> RECT {
 }
 
 fn prompt_display_label(prompt: &ScreenshotPrompt) -> String {
-    prompt.label.chars().take(6).collect()
+    let base: String = prompt.label.chars().take(6).collect();
+    if let Some(target) = prompt
+        .target_site
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let short_site: String = target.chars().take(6).collect();
+        format!("{base} · {short_site}")
+    } else {
+        base
+    }
 }
 
 fn site_display_label(name: &str) -> String {
@@ -946,7 +957,7 @@ unsafe fn create_overlay_font(face_name: &str, height_dip: i32, weight: i32, dpi
         DEFAULT_CHARSET as u32,
         OUT_DEFAULT_PRECIS as u32,
         CLIP_DEFAULT_PRECIS as u32,
-        CLEARTYPE_QUALITY as u32,
+        crate::ui_theme::CLEARTYPE_NATURAL_QUALITY,
         (DEFAULT_PITCH | FF_SWISS) as u32,
         face.as_ptr(),
     )
@@ -1591,6 +1602,60 @@ unsafe fn paint_overlay(hwnd: HWND, state: &OverlayState) {
     let h = (rc.bottom - rc.top).max(1);
 
     BitBlt(state.buf_dc, 0, 0, w, h, state.dim_dc, 0, 0, SRCCOPY);
+
+    // 选区等待态顶部轻提示胶囊（开始拖拽或进入编辑态自动隐藏）
+    if state.phase == Phase::Selecting && matches!(state.drag_mode, DragMode::None) {
+        let hint_text = "拖拽框选 · 单击左键截全屏 · Esc / 右键取消";
+        let (tw, th) = measure_text_size_with_font(state, state.dim_font, hint_text);
+        let pad_x = scale(14, state.dpi);
+        let pad_y = scale(7, state.dpi);
+        let cap_w = tw + pad_x * 2;
+        let cap_h = th.max(scale(16, state.dpi)) + pad_y * 2;
+        let mut cursor_pt: POINT = std::mem::zeroed();
+        let client_pt = if GetCursorPos(&mut cursor_pt) != 0 {
+            POINT {
+                x: cursor_pt.x - state.vx,
+                y: cursor_pt.y - state.vy,
+            }
+        } else {
+            POINT { x: w / 2, y: h / 2 }
+        };
+        let bounds = monitor_rect_for_point(state.vx, state.vy, state.vw, state.vh, client_pt);
+        let cx = bounds.left + ((bounds.right - bounds.left) - cap_w) / 2;
+        let cy = bounds.top + scale(22, state.dpi);
+        let hint_rc = RECT {
+            left: cx.clamp(bounds.left + scale(8, state.dpi), (bounds.right - cap_w - scale(8, state.dpi)).max(bounds.left)),
+            top: cy,
+            right: (cx + cap_w).min(bounds.right - scale(8, state.dpi)),
+            bottom: cy + cap_h,
+        };
+        let mut g: *mut GpGraphics = null_mut();
+        if GdipCreateFromHDC(state.buf_dc, &mut g) == 0 && !g.is_null() {
+            GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+            draw_round_rect(
+                g,
+                &hint_rc,
+                cap_h as f32 / 2.0,
+                Some(argb(214, 24, 25, 29)),
+                Some(argb(72, 255, 255, 255)),
+                1.0,
+            );
+            GdipDeleteGraphics(g);
+        }
+        let old_f = SelectObject(state.buf_dc, state.dim_font);
+        SetBkMode(state.buf_dc, TRANSPARENT as i32);
+        SetTextColor(state.buf_dc, bgr(244, 245, 248));
+        let wide_hint = wide(hint_text);
+        let mut trc = hint_rc;
+        DrawTextW(
+            state.buf_dc,
+            wide_hint.as_ptr(),
+            -1,
+            &mut trc,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+        );
+        SelectObject(state.buf_dc, old_f);
+    }
 
     if let Some(sel) = current_selection(state) {
         BitBlt(
@@ -2392,7 +2457,7 @@ pub fn capture_region_interactive(
         let dim_font = OverlayFont(create_overlay_font(
             "Microsoft YaHei UI",
             12,
-            FW_MEDIUM as i32,
+            FW_BOLD as i32,
             dpi,
         ));
 

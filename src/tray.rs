@@ -31,7 +31,7 @@ pub const ID_RESTART: usize = 1017;
 pub const ID_WIDTH_24: usize = 1010;
 pub const ID_WIDTH_35: usize = 1011;
 pub const ID_WIDTH_50: usize = 1012;
-pub const ID_WIDTH_58: usize = 1018;
+pub const ID_WIDTH_60: usize = 1018;
 pub const ID_WIDTH_75: usize = 1013;
 pub const ID_WIDTH_100: usize = 1014;
 pub const ID_POS_RIGHT: usize = 1020;
@@ -239,7 +239,7 @@ pub fn append_width_pos_submenu(parent: HMENU, cfg: &Config, width_pct: i32) {
             (ID_WIDTH_24, "窄卡片 (24%)", 24),
             (ID_WIDTH_35, "较窄 (35%)", 35),
             (ID_WIDTH_50, "半屏 (50%)", 50),
-            (ID_WIDTH_58, "适中 (58%)", 58),
+            (ID_WIDTH_60, "适中 (60%)", 60),
             (ID_WIDTH_75, "较宽 (75%)", 75),
             (ID_WIDTH_100, "全屏宽 (100%)", 100),
         ] {

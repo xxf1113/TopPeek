@@ -16,6 +16,7 @@ mod settings_dialog;
 mod tab_switcher;
 mod tabbar;
 mod tray;
+mod ui_theme;
 mod updater;
 mod userscript;
 mod webview_host;
@@ -59,7 +60,7 @@ use tabbar::{
 use tray::{
     TrayIcon, ID_EDIT_HOTZONE, ID_EXIT, ID_OPEN_CONFIG, ID_PAUSE, ID_PIN, ID_POS_CENTER,
     ID_POS_LEFT, ID_POS_RIGHT, ID_REFRESH, ID_RELOAD_CONFIG, ID_RESTART, ID_SETTINGS, ID_SITE_BASE,
-    ID_TOGGLE, ID_TOGGLE_THEME, ID_WIDTH_100, ID_WIDTH_24, ID_WIDTH_35, ID_WIDTH_50, ID_WIDTH_58,
+    ID_TOGGLE, ID_TOGGLE_THEME, ID_WIDTH_100, ID_WIDTH_24, ID_WIDTH_35, ID_WIDTH_50, ID_WIDTH_60,
     ID_WIDTH_75, WM_APP_TRAY,
 };
 use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
@@ -2322,6 +2323,7 @@ impl AppState {
                 self.cfg.theme,
                 &selected_text,
                 &self.cfg.screenshot_prompts,
+                &self.cfg.sites,
                 &site_names,
                 default_target_idx,
                 self.mon.dpi,
@@ -3251,7 +3253,7 @@ impl AppState {
                 (ID_WIDTH_24, "窄卡片 (24%)", 24),
                 (ID_WIDTH_35, "较窄 (35%)", 35),
                 (ID_WIDTH_50, "半屏 (50%)", 50),
-                (ID_WIDTH_58, "适中 (58%)", 58),
+                (ID_WIDTH_60, "适中 (60%)", 60),
                 (ID_WIDTH_75, "较宽 (75%)", 75),
                 (ID_WIDTH_100, "全屏宽 (100%)", 100),
             ] {
@@ -3600,7 +3602,7 @@ impl AppState {
             ID_WIDTH_24 => self.set_width_pct(24, true),
             ID_WIDTH_35 => self.set_width_pct(35, true),
             ID_WIDTH_50 => self.set_width_pct(50, true),
-            ID_WIDTH_58 => self.set_width_pct(58, true),
+            ID_WIDTH_60 => self.set_width_pct(60, true),
             ID_WIDTH_75 => self.set_width_pct(75, true),
             ID_WIDTH_100 => self.set_width_pct(100, true),
             ID_POS_RIGHT => self.set_pos_x(HorizontalPos::Right),
@@ -4773,7 +4775,7 @@ unsafe extern "system" fn controller_wnd_proc(
                 ID_WIDTH_24 => state.set_width_pct(24, true),
                 ID_WIDTH_35 => state.set_width_pct(35, true),
                 ID_WIDTH_50 => state.set_width_pct(50, true),
-                ID_WIDTH_58 => state.set_width_pct(58, true),
+                ID_WIDTH_60 => state.set_width_pct(60, true),
                 ID_WIDTH_75 => state.set_width_pct(75, true),
                 ID_WIDTH_100 => state.set_width_pct(100, true),
                 ID_POS_RIGHT => state.set_pos_x(HorizontalPos::Right),

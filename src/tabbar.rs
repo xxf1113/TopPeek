@@ -1240,16 +1240,11 @@ unsafe extern "system" fn tabbar_wnd_proc(
         }
         WM_MOUSEWHEEL => {
             let delta = ((wparam >> 16) as i16) as i32;
-            let step: isize = if delta > 0 {
-                5
-            } else if delta < 0 {
-                -5
-            } else {
-                0
-            };
-            if step != 0 {
+            if delta != 0 {
                 let ctrl_held =
                     (wparam & MK_CONTROL_FLAG) != 0 || GetKeyState(VK_CONTROL as i32) < 0;
+                let mag: isize = if ctrl_held { 5 } else { 10 };
+                let step = if delta > 0 { mag } else { -mag };
                 let target_msg = if ctrl_held {
                     WM_TAB_ADJUST_WIDTH
                 } else {
