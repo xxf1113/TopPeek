@@ -1063,6 +1063,12 @@ impl AppState {
             update_ini_key(
                 &self.cfg_path,
                 "Behavior",
+                "PromptAutoSend",
+                bool_ini(res.prompt_auto_send),
+            );
+            update_ini_key(
+                &self.cfg_path,
+                "Behavior",
                 "PauseOnFullscreen",
                 bool_ini(res.pause_on_fullscreen),
             );
@@ -1138,6 +1144,7 @@ impl AppState {
             self.cfg.hide_delay_ms = res.hide_delay_ms;
             self.cfg.anim_style = res.anim_style;
             self.cfg.anim_duration_ms = res.anim_duration_ms;
+            self.cfg.prompt_auto_send = res.prompt_auto_send;
             self.cfg.pause_on_fullscreen = res.pause_on_fullscreen;
             self.cfg.keep_open_when_focused = res.keep_open_when_focused;
             self.cfg.auto_focus_on_show = res.auto_focus_on_show;
@@ -2338,11 +2345,13 @@ impl AppState {
                 SelectionCardOutcome::Send {
                     prompt,
                     target_site_idx,
+                    from_quick_prompt,
                 } => {
                     let target_idx = target_site_idx
                         .filter(|&i| i < self.cfg.sites.len())
                         .unwrap_or(default_target_idx);
                     let payload = format!("{}\n\n{}", prompt.trim(), selected_text.trim());
+                    let auto_submit = !from_quick_prompt || self.cfg.prompt_auto_send;
                     if self.cfg.sites.is_empty() || !self.webview_mode() {
                         let copied = selection::write_text_to_clipboard(&payload);
                         if let Some(tray) = &self.tray {
@@ -2360,7 +2369,7 @@ impl AppState {
                     }
                     self.switch_site(target_idx, true);
                     if let Some(host) = &mut self.host {
-                        host.send_text_to_site(target_idx, payload);
+                        host.send_text_to_site(target_idx, payload, auto_submit);
                     }
                     self.screenshot_active = false;
                     return;
@@ -2423,11 +2432,13 @@ impl AppState {
         self.switch_site(target_idx, true);
         if self.webview_mode() {
             if let Some(host) = &mut self.host {
+                let auto_submit = shot.prompt.is_some() && self.cfg.prompt_auto_send;
                 host.paste_screenshot_to_site(
                     target_idx,
                     shot.png_bytes,
                     shot.dib_bytes,
                     shot.prompt,
+                    auto_submit,
                 );
             }
         } else {

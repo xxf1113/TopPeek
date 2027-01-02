@@ -182,6 +182,8 @@ pub struct Config {
     pub screenshot_hotkey: Option<HotkeySpec>,
     pub screenshot_target_site: String,
     pub screenshot_prompts: Vec<ScreenshotPrompt>,
+    /// [Behavior] PromptAutoSend：点击快捷提示词时是否自动回车/点击发送（默认 0=仅填入不自动发送）
+    pub prompt_auto_send: bool,
     pub keep_open_when_focused: bool,
     pub preload_default_site: bool,
     pub auto_focus_on_show: bool,
@@ -260,6 +262,8 @@ ToggleHotkey=Ctrl+Alt+Space
 ScreenshotHotkey=Ctrl+Alt+A
 ; 截图目标站点名称（留空=默认第 1 个站点）
 ScreenshotTargetSite=
+; 点击快捷提示词后是否自动回车发送：1=自动发送，0=仅填入输入框（默认）
+PromptAutoSend=0
 ; 面板获得焦点时是否阻止自动收起：0=移开鼠标即自动收起（推荐，配合固定按钮使用），1=保持展开直到点击外部
 KeepOpenWhenFocused=0
 ; 启动时自动预加载第一个站点：1=是，0=首次滑出时再打开
@@ -333,6 +337,7 @@ impl Default for Config {
             screenshot_hotkey: parse_hotkey("Ctrl+Alt+A"),
             screenshot_target_site: String::new(),
             screenshot_prompts: default_screenshot_prompts(),
+            prompt_auto_send: false,
             keep_open_when_focused: false,
             preload_default_site: true,
             auto_focus_on_show: true,
@@ -763,6 +768,9 @@ pub fn parse_ini(content: &str) -> Config {
                 }
                 "screenshothotkey" => cfg.screenshot_hotkey = parse_hotkey(val),
                 "screenshottargetsite" => cfg.screenshot_target_site = val.trim().to_string(),
+                "promptautosend" => {
+                    cfg.prompt_auto_send = parse_bool(val, cfg.prompt_auto_send);
+                }
                 "keepopenwhenfocused" => {
                     cfg.keep_open_when_focused = parse_bool(val, cfg.keep_open_when_focused);
                 }
@@ -2025,5 +2033,15 @@ mod tests {
         assert!(saved.contains("|@DeepSeek"));
         let reparsed = parse_ini(&saved);
         assert_eq!(reparsed.screenshot_prompts, prompts);
+    }
+
+    #[test]
+    fn parses_prompt_auto_send_behavior() {
+        let def = Config::default();
+        assert!(!def.prompt_auto_send);
+        let enabled = parse_ini("[Behavior]\nPromptAutoSend=1\n");
+        assert!(enabled.prompt_auto_send);
+        let disabled = parse_ini("[Behavior]\nPromptAutoSend=0\n");
+        assert!(!disabled.prompt_auto_send);
     }
 }

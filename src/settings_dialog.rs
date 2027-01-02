@@ -101,6 +101,7 @@ pub struct SettingsDialogResult {
     pub screenshot_hotkey: Option<HotkeySpec>,
     pub screenshot_target_site: String,
     pub screenshot_prompts: Vec<ScreenshotPrompt>,
+    pub prompt_auto_send: bool,
     pub sites: Vec<SiteEntry>,
     pub pause_on_fullscreen: bool,
     pub keep_open_when_focused: bool,
@@ -399,6 +400,7 @@ struct SettingsState {
     screenshot_target_combo: HWND,
     manage_prompts_btn: HWND,
     manage_site_hotkeys_btn: HWND,
+    prompt_auto_send_cb: HWND,
     pause_cb: HWND,
     keep_open_cb: HWND,
     auto_focus_cb: HWND,
@@ -3651,13 +3653,14 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
         let cb_h = scale(22, dpi);
         let cb_y0 = y0 + scale(172, dpi);
         let checkboxes = [
+            ("点击快捷提示词后自动回车发送", cfg.prompt_auto_send),
             ("全屏应用时暂停顶部触发", cfg.pause_on_fullscreen),
             ("面板获得焦点时阻止自动收起", cfg.keep_open_when_focused),
             ("弹出或切站时自动聚焦网页输入框", cfg.auto_focus_on_show),
             ("启动时自动预加载默认站点", cfg.preload_default_site),
             ("开机时自动启动 TopPeek", initial_autostart),
         ];
-        let mut cb_hwnds: [HWND; 5] = [null_mut(); 5];
+        let mut cb_hwnds: [HWND; 6] = [null_mut(); 6];
         for (i, (text, checked)) in checkboxes.iter().enumerate() {
             let cb = mk_check(
                 st,
@@ -3671,13 +3674,14 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
             register_control(st, cb, p3, false, false);
             cb_hwnds[i] = cb;
         }
-        st.pause_cb = cb_hwnds[0];
-        st.keep_open_cb = cb_hwnds[1];
-        st.auto_focus_cb = cb_hwnds[2];
-        st.preload_cb = cb_hwnds[3];
-        st.autostart_cb = cb_hwnds[4];
+        st.prompt_auto_send_cb = cb_hwnds[0];
+        st.pause_cb = cb_hwnds[1];
+        st.keep_open_cb = cb_hwnds[2];
+        st.auto_focus_cb = cb_hwnds[3];
+        st.preload_cb = cb_hwnds[4];
+        st.autostart_cb = cb_hwnds[5];
 
-        let ext_y = cb_y0 + 5 * scale(26, dpi) + scale(6, dpi);
+        let ext_y = cb_y0 + 6 * scale(26, dpi) + scale(6, dpi);
         let ext_lbl_w = scale(96, dpi);
         let ext_label = mk_static(
             dlg,
@@ -4364,6 +4368,7 @@ pub fn show_settings_dialog(
             screenshot_target_combo: null_mut(),
             manage_prompts_btn: null_mut(),
             manage_site_hotkeys_btn: null_mut(),
+            prompt_auto_send_cb: null_mut(),
             pause_cb: null_mut(),
             keep_open_cb: null_mut(),
             auto_focus_cb: null_mut(),
@@ -5318,6 +5323,11 @@ unsafe fn collect_result(state: &SettingsState, cfg: &Config) -> SettingsDialogR
             state.screenshot_target_draft.clone()
         },
         screenshot_prompts: state.screenshot_prompts_draft.clone(),
+        prompt_auto_send: if page2_built {
+            checkbox_checked(state, state.prompt_auto_send_cb)
+        } else {
+            cfg.prompt_auto_send
+        },
         sites: state.sites_draft.clone(),
         // 复选框按创建顺序存放在 controls 里不便反查，这里直接读取 state 中保存的句柄。
         pause_on_fullscreen: if page2_built {

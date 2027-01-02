@@ -68,6 +68,7 @@ pub enum SelectionCardOutcome {
     Send {
         prompt: String,
         target_site_idx: Option<usize>,
+        from_quick_prompt: bool,
     },
     SwitchToScreenshot,
     Cancel,
@@ -937,6 +938,7 @@ unsafe fn send_with_edit_text(state: &mut CardState) {
         SelectionCardOutcome::Send {
             prompt,
             target_site_idx: Some(target),
+            from_quick_prompt: false,
         },
     );
 }
@@ -961,6 +963,7 @@ fn send_prompt_by_index(state: &mut CardState, idx: usize) -> bool {
         SelectionCardOutcome::Send {
             prompt: prompt.prompt.clone(),
             target_site_idx: Some(target),
+            from_quick_prompt: true,
         },
     );
     true

@@ -230,20 +230,113 @@ const FETCH_HIRES_FAVICON_JS: &str = r#"(() => {
 
 const SCREENSHOT_INJECT_TEMPLATE: &str = r##"(() => {
   const promptText = __TP_SHOT_PROMPT__;
+  const autoSubmit = __TP_SHOT_AUTO_SUBMIT__;
+  const visible = (el) => {
+    if (el.disabled || el.readOnly) return false;
+    if (el.offsetParent === null) return false;
+    if (!el.getClientRects || el.getClientRects().length === 0) return false;
+    const st = window.getComputedStyle(el);
+    if (!st || st.visibility === 'hidden' || st.display === 'none') return false;
+    const r = el.getBoundingClientRect();
+    if (r.width < 4 || r.height < 4) return false;
+    return true;
+  };
+  const visibleNode = (el) => {
+    if (!el || el.offsetParent === null) return false;
+    if (!el.getClientRects || el.getClientRects().length === 0) return false;
+    const st = window.getComputedStyle(el);
+    if (!st || st.visibility === 'hidden' || st.display === 'none') return false;
+    const r = el.getBoundingClientRect();
+    return r.width >= 4 && r.height >= 4;
+  };
+  const isBtnDisabled = (btn) =>
+    !!(btn.disabled || btn.getAttribute('disabled') !== null || btn.getAttribute('aria-disabled') === 'true');
+  const isStopBtn = (btn) => {
+    const meta = [btn.getAttribute('aria-label'), btn.getAttribute('data-testid'), btn.getAttribute('title'), btn.textContent]
+      .filter(Boolean)
+      .join(' ');
+    return /stop|停止|终止|取消|cancel/i.test(meta);
+  };
+  const findSendButton = (target) => {
+    let disabledMatch = null;
+    try {
+      const selectors = [
+        'button[data-testid="send-button"]',
+        'button[data-testid="composer-send-button"]',
+        '#composer-submit-button',
+        'button.send-button',
+        'button[aria-label*="Send" i]',
+        'button[aria-label*="发送"]',
+        'button[aria-label*="提交"]',
+        '[role="button"][aria-label*="Send" i]',
+        '[role="button"][aria-label*="发送"]',
+        'button[type="submit"]'
+      ];
+      for (let i = 0; i < selectors.length; i++) {
+        const nodes = document.querySelectorAll(selectors[i]);
+        for (let j = 0; j < nodes.length; j++) {
+          const btn = nodes[j];
+          if (!visibleNode(btn) || isStopBtn(btn)) continue;
+          if (!isBtnDisabled(btn)) return { btn, disabled: false };
+          if (!disabledMatch) disabledMatch = btn;
+        }
+      }
+      const form = target && target.closest && target.closest('form');
+      if (form) {
+        const btns = form.querySelectorAll('button, [role="button"]');
+        for (let k = 0; k < btns.length; k++) {
+          const btn = btns[k];
+          if (!visibleNode(btn) || isStopBtn(btn)) continue;
+          const meta = [btn.getAttribute('aria-label'), btn.getAttribute('data-testid'), btn.getAttribute('title'), btn.textContent]
+            .filter(Boolean)
+            .join(' ');
+          if (/send|发送|提交|submit/i.test(meta)) {
+            if (!isBtnDisabled(btn)) return { btn, disabled: false };
+            if (!disabledMatch) disabledMatch = btn;
+          }
+        }
+      }
+    } catch (_) {}
+    if (disabledMatch) return { btn: disabledMatch, disabled: true };
+    return null;
+  };
+  const pressEnter = (target) => {
+    try {
+      if (target && target.focus) target.focus();
+      const opts = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };
+      target.dispatchEvent(new KeyboardEvent('keydown', opts));
+      target.dispatchEvent(new KeyboardEvent('keypress', opts));
+      target.dispatchEvent(new KeyboardEvent('keyup', opts));
+    } catch (_) {}
+  };
+  const submitWhenReady = (el) => {
+    let attempts = 0;
+    const maxAttempts = 16;
+    const trySend = () => {
+      attempts++;
+      const found = findSendButton(el);
+      if (found && !found.disabled) {
+        try { found.btn.click(); } catch (_) { pressEnter(el); }
+        return;
+      }
+      if (found && found.disabled) {
+        if (attempts < maxAttempts) {
+          setTimeout(trySend, 200);
+        }
+        return;
+      }
+      if (attempts < 2) {
+        setTimeout(trySend, 200);
+        return;
+      }
+      pressEnter(el);
+    };
+    setTimeout(trySend, 450);
+  };
   const run = () => {
     try {
       const hint = /prompt|message|ask|提问|输入/i;
       const pictureHint = /image|图片|图像|附件|paste/i;
-      const visible = (el) => {
-        if (el.disabled || el.readOnly) return false;
-        if (el.offsetParent === null) return false;
-        if (!el.getClientRects || el.getClientRects().length === 0) return false;
-        const st = window.getComputedStyle(el);
-        if (!st || st.visibility === 'hidden' || st.display === 'none') return false;
-        const r = el.getBoundingClientRect();
-        if (r.width < 4 || r.height < 4) return false;
-        return true;
-      };
       const selector = '#prompt-textarea, .ql-editor, rich-textarea, textarea, [contenteditable="true"]';
       let best = null;
       let bestScore = -Infinity;
@@ -285,7 +378,10 @@ const SCREENSHOT_INJECT_TEMPLATE: &str = r##"(() => {
       });
       target.dispatchEvent(event);
       if (typeof promptText === 'string' && promptText.length > 0) {
-        setTimeout(() => insertPrompt(target, promptText), 80);
+        setTimeout(() => {
+          const editable = insertPrompt(target, promptText) || target;
+          if (autoSubmit) submitWhenReady(editable);
+        }, 80);
       }
       return 'ok';
     } catch (_) {
@@ -320,8 +416,15 @@ const SCREENSHOT_INJECT_TEMPLATE: &str = r##"(() => {
         } else {
           el.value = text;
         }
-        el.dispatchEvent(new Event('input', { bubbles: true }));
-        return;
+        let inputEvt;
+        try {
+          inputEvt = new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text });
+        } catch (_) {
+          inputEvt = new Event('input', { bubbles: true });
+        }
+        el.dispatchEvent(inputEvt);
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        return el;
       }
       if (el.isContentEditable || (el.getAttribute && el.getAttribute('contenteditable') === 'true')) {
         el.focus();
@@ -339,12 +442,21 @@ const SCREENSHOT_INJECT_TEMPLATE: &str = r##"(() => {
         putCaretAtEnd();
         try { document.execCommand('insertText', false, text); } catch (_) {}
         if (!(el.textContent || '').includes(text)) {
+          try {
+            el.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: text }));
+          } catch (_) {}
           el.textContent = text;
-          el.dispatchEvent(new Event('input', { bubbles: true }));
+          try {
+            el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+          } catch (_) {
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+          }
           putCaretAtEnd();
         }
+        return el;
       }
     } catch (_) {}
+    return target;
   };
   const delay = __TP_SHOT_DELAY__;
   if (delay <= 0) return run();
@@ -401,18 +513,28 @@ fn json_escape_string(s: &str) -> String {
     out
 }
 
-fn screenshot_inject_script(png_base64: &str, prompt: Option<&str>, delay_ms: u32) -> String {
+fn screenshot_inject_script(
+    png_base64: &str,
+    prompt: Option<&str>,
+    delay_ms: u32,
+    auto_submit: bool,
+) -> String {
     let prompt_json = prompt
         .map(json_escape_string)
         .unwrap_or_else(|| "null".to_string());
     SCREENSHOT_INJECT_TEMPLATE
         .replace("__TP_SHOT_B64__", png_base64)
         .replace("__TP_SHOT_PROMPT__", &prompt_json)
+        .replace(
+            "__TP_SHOT_AUTO_SUBMIT__",
+            if auto_submit { "true" } else { "false" },
+        )
         .replace("__TP_SHOT_DELAY__", &delay_ms.to_string())
 }
 
 const TEXT_INJECT_TEMPLATE: &str = r##"(() => {
   const text = __TP_TEXT__;
+  const autoSubmit = __TP_TEXT_AUTO_SUBMIT__;
   const visible = (el) => {
     if (el.disabled || el.readOnly) return false;
     if (el.offsetParent === null) return false;
@@ -491,21 +613,32 @@ const TEXT_INJECT_TEMPLATE: &str = r##"(() => {
     return false;
   };
   const clickSend = (target) => {
+    const isDisabled = (btn) =>
+      !!(btn.disabled || btn.getAttribute('disabled') !== null || btn.getAttribute('aria-disabled') === 'true');
+    const isStop = (btn) => {
+      const meta = [btn.getAttribute('aria-label'), btn.getAttribute('data-testid'), btn.getAttribute('title'), btn.textContent]
+        .filter(Boolean)
+        .join(' ');
+      return /stop|停止|终止|取消|cancel/i.test(meta);
+    };
     try {
       const selectors = [
         'button[data-testid="send-button"]',
         'button[data-testid="composer-send-button"]',
         '#composer-submit-button',
-        'button[aria-label*="Send"]',
+        'button.send-button',
+        'button[aria-label*="Send" i]',
         'button[aria-label*="发送"]',
-        'button[aria-label*="send"]',
+        'button[aria-label*="提交"]',
+        '[role="button"][aria-label*="Send" i]',
+        '[role="button"][aria-label*="发送"]',
         'button[type="submit"]'
       ];
       for (let i = 0; i < selectors.length; i++) {
         const nodes = document.querySelectorAll(selectors[i]);
         for (let j = 0; j < nodes.length; j++) {
           const btn = nodes[j];
-          if (!btn.disabled && visible(btn)) {
+          if (!isDisabled(btn) && !isStop(btn) && visible(btn)) {
             btn.click();
             return;
           }
@@ -513,11 +646,11 @@ const TEXT_INJECT_TEMPLATE: &str = r##"(() => {
       }
       const form = target.closest && target.closest('form');
       if (form) {
-        const btns = form.querySelectorAll('button');
+        const btns = form.querySelectorAll('button, [role="button"]');
         for (let k = 0; k < btns.length; k++) {
           const btn = btns[k];
-          const meta = [btn.getAttribute('aria-label'), btn.getAttribute('data-testid'), btn.textContent].filter(Boolean).join(' ');
-          if (!btn.disabled && visible(btn) && /send|发送|提交|submit/i.test(meta)) {
+          const meta = [btn.getAttribute('aria-label'), btn.getAttribute('data-testid'), btn.getAttribute('title'), btn.textContent].filter(Boolean).join(' ');
+          if (!isDisabled(btn) && !isStop(btn) && visible(btn) && /send|发送|提交|submit/i.test(meta)) {
             btn.click();
             return;
           }
@@ -527,6 +660,7 @@ const TEXT_INJECT_TEMPLATE: &str = r##"(() => {
     try {
       const opts = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };
       target.dispatchEvent(new KeyboardEvent('keydown', opts));
+      target.dispatchEvent(new KeyboardEvent('keypress', opts));
       target.dispatchEvent(new KeyboardEvent('keyup', opts));
     } catch (_) {}
   };
@@ -562,7 +696,9 @@ const TEXT_INJECT_TEMPLATE: &str = r##"(() => {
       best.focus();
       if (best.scrollIntoView) best.scrollIntoView({ block: 'center' });
       if (!insertText(best, text)) return 'fallback';
-      setTimeout(() => clickSend(best), 120);
+      if (autoSubmit) {
+        setTimeout(() => clickSend(best), 120);
+      }
       return 'ok';
     } catch (_) {
       return 'fallback';
@@ -579,9 +715,13 @@ const TEXT_INJECT_TEMPLATE: &str = r##"(() => {
   return 'queued';
 })();"##;
 
-fn text_inject_script(text: &str, delay_ms: u32) -> String {
+fn text_inject_script(text: &str, delay_ms: u32, auto_submit: bool) -> String {
     TEXT_INJECT_TEMPLATE
         .replace("__TP_TEXT_DELAY__", &delay_ms.to_string())
+        .replace(
+            "__TP_TEXT_AUTO_SUBMIT__",
+            if auto_submit { "true" } else { "false" },
+        )
         .replace("__TP_TEXT__", &json_escape_string(text))
 }
 
@@ -640,12 +780,14 @@ struct PendingScreenshot {
     png_bytes: Vec<u8>,
     dib_bytes: Vec<u8>,
     prompt: Option<String>,
+    auto_submit: bool,
     created_at: Instant,
 }
 
 struct PendingTextPrompt {
     site_idx: usize,
     text: String,
+    auto_submit: bool,
     created_at: Instant,
 }
 
@@ -722,7 +864,7 @@ impl HostCore {
         ((self.opacity_pct as u32 * 255 + 50) / 100).clamp(76, 255) as u8
     }
 
-    fn take_pending_text_prompt(&mut self, site_idx: usize) -> Option<String> {
+    fn take_pending_text_prompt(&mut self, site_idx: usize) -> Option<(String, bool)> {
         let pending = self.pending_text_prompt.as_ref()?;
         if pending.site_idx != site_idx {
             return None;
@@ -731,7 +873,7 @@ impl HostCore {
         if pending.created_at.elapsed() > Duration::from_secs(20) {
             return None;
         }
-        Some(pending.text)
+        Some((pending.text, pending.auto_submit))
     }
 
     fn handle_navigation_completed(
@@ -770,6 +912,7 @@ impl HostCore {
                             &encode_base64(&pending.png_bytes),
                             pending.prompt.as_deref(),
                             450,
+                            pending.auto_submit,
                         );
                         actions.push(NavScreenshotAction::Inject { webview, script });
                     }
@@ -780,7 +923,7 @@ impl HostCore {
                 }
             }
         }
-        if let Some(text) = self.take_pending_text_prompt(site_idx) {
+        if let Some((text, auto_submit)) = self.take_pending_text_prompt(site_idx) {
             let webview = self
                 .sessions
                 .get(site_idx)
@@ -788,7 +931,7 @@ impl HostCore {
             match webview {
                 Some(webview) => {
                     self.pending_fallback_text = Some(text.clone());
-                    let script = text_inject_script(&text, 450);
+                    let script = text_inject_script(&text, 450, auto_submit);
                     actions.push(NavScreenshotAction::InjectText {
                         webview,
                         script,
@@ -1906,6 +2049,7 @@ impl PanelHost {
         png_bytes: Vec<u8>,
         dib_bytes: Vec<u8>,
         prompt: Option<String>,
+        auto_submit: bool,
     ) {
         let (webview, ctrl_hwnd) = {
             let mut core = self.core.borrow_mut();
@@ -1921,8 +2065,12 @@ impl PanelHost {
             (ready, core.controller_hwnd)
         };
         if let Some(webview) = webview {
-            let script =
-                screenshot_inject_script(&encode_base64(&png_bytes), prompt.as_deref(), 0);
+            let script = screenshot_inject_script(
+                &encode_base64(&png_bytes),
+                prompt.as_deref(),
+                0,
+                auto_submit,
+            );
             let dib_for_handler = dib_bytes.clone();
             let handler = ExecuteScriptCompletedHandler::create(Box::new(
                 move |hr: windows::core::Result<()>,
@@ -1966,12 +2114,13 @@ impl PanelHost {
             png_bytes,
             dib_bytes,
             prompt,
+            auto_submit,
             created_at: Instant::now(),
         });
         core.pending_fallback_dib = None;
     }
 
-    pub fn send_text_to_site(&mut self, site_idx: usize, text: String) {
+    pub fn send_text_to_site(&mut self, site_idx: usize, text: String, auto_submit: bool) {
         let (webview, ctrl_hwnd, was_suspended) = {
             let mut core = self.core.borrow_mut();
             let ctrl_hwnd = core.controller_hwnd;
@@ -2005,7 +2154,7 @@ impl PanelHost {
                     session.suspending = false;
                 }
             }
-            let script = text_inject_script(&text, 0);
+            let script = text_inject_script(&text, 0, auto_submit);
             let text_for_handler = text.clone();
             let handler = ExecuteScriptCompletedHandler::create(Box::new(
                 move |hr: windows::core::Result<()>,
@@ -2042,6 +2191,7 @@ impl PanelHost {
         core.pending_text_prompt = Some(PendingTextPrompt {
             site_idx,
             text,
+            auto_submit,
             created_at: Instant::now(),
         });
         drop(core);
