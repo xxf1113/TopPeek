@@ -34,11 +34,30 @@ pub struct SiteEntry {
     pub auto_focus: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PromptNewChatMode {
+    #[default]
+    FollowDefault,
+    NewChat,
+    CurrentChat,
+}
+
+impl PromptNewChatMode {
+    pub fn resolve(self, default_new_chat: bool) -> bool {
+        match self {
+            PromptNewChatMode::FollowDefault => default_new_chat,
+            PromptNewChatMode::NewChat => true,
+            PromptNewChatMode::CurrentChat => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScreenshotPrompt {
     pub label: String,
     pub prompt: String,
     pub target_site: Option<String>,
+    pub new_chat: PromptNewChatMode,
 }
 
 pub fn default_screenshot_prompts() -> Vec<ScreenshotPrompt> {
@@ -47,16 +66,19 @@ pub fn default_screenshot_prompts() -> Vec<ScreenshotPrompt> {
             label: "讲解".to_string(),
             prompt: "详细讲解这道题".to_string(),
             target_site: None,
+            new_chat: PromptNewChatMode::FollowDefault,
         },
         ScreenshotPrompt {
             label: "整理".to_string(),
             prompt: "整理，简单符号用unicode，公式行内用 $...$，独立公式用 $$...$$".to_string(),
             target_site: None,
+            new_chat: PromptNewChatMode::FollowDefault,
         },
         ScreenshotPrompt {
             label: "翻译".to_string(),
             prompt: "翻译成自然流畅的中文".to_string(),
             target_site: None,
+            new_chat: PromptNewChatMode::FollowDefault,
         },
     ]
 }
@@ -184,6 +206,8 @@ pub struct Config {
     pub screenshot_prompts: Vec<ScreenshotPrompt>,
     /// [Behavior] PromptAutoSend：点击快捷提示词时是否自动回车/点击发送（默认 0=仅填入不自动发送）
     pub prompt_auto_send: bool,
+    /// [Behavior] PromptNewChat：截图/划词发送到 AI 前是否默认新开空白会话（默认 0=沿用当前会话）
+    pub prompt_new_chat: bool,
     pub keep_open_when_focused: bool,
     pub preload_default_site: bool,
     pub auto_focus_on_show: bool,
@@ -264,6 +288,8 @@ ScreenshotHotkey=Ctrl+Alt+A
 ScreenshotTargetSite=
 ; 点击快捷提示词后是否自动回车发送：1=自动发送，0=仅填入输入框（默认）
 PromptAutoSend=0
+; 截图/划词发送到 AI 前是否默认新开空白会话：1=新开会话，0=沿用当前会话（默认）
+PromptNewChat=0
 ; 面板获得焦点时是否阻止自动收起：0=移开鼠标即自动收起（推荐，配合固定按钮使用），1=保持展开直到点击外部
 KeepOpenWhenFocused=0
 ; 启动时自动预加载第一个站点：1=是，0=首次滑出时再打开
@@ -338,6 +364,7 @@ impl Default for Config {
             screenshot_target_site: String::new(),
             screenshot_prompts: default_screenshot_prompts(),
             prompt_auto_send: false,
+            prompt_new_chat: false,
             keep_open_when_focused: false,
             preload_default_site: true,
             auto_focus_on_show: true,
@@ -686,7 +713,7 @@ pub fn parse_ini(content: &str) -> Config {
                 if let Some((label, rest)) = val.split_once('|') {
                     let label = label.trim();
                     if !label.is_empty() {
-                        let (prompt_raw, target_site) = split_prompt_target_site(rest);
+                        let (prompt_raw, target_site, new_chat) = split_prompt_meta(rest);
                         raw_prompts.push((
                             key.parse::<i32>().ok(),
                             idx,
@@ -694,6 +721,7 @@ pub fn parse_ini(content: &str) -> Config {
                                 label: label.to_string(),
                                 prompt: unescape_prompt_value(prompt_raw),
                                 target_site,
+                                new_chat,
                             },
                         ));
                     }
@@ -770,6 +798,9 @@ pub fn parse_ini(content: &str) -> Config {
                 "screenshottargetsite" => cfg.screenshot_target_site = val.trim().to_string(),
                 "promptautosend" => {
                     cfg.prompt_auto_send = parse_bool(val, cfg.prompt_auto_send);
+                }
+                "promptnewchat" => {
+                    cfg.prompt_new_chat = parse_bool(val, cfg.prompt_new_chat);
                 }
                 "keepopenwhenfocused" => {
                     cfg.keep_open_when_focused = parse_bool(val, cfg.keep_open_when_focused);
@@ -1157,34 +1188,68 @@ pub fn unescape_prompt_value(s: &str) -> String {
     out
 }
 
-fn split_prompt_target_site(rest: &str) -> (&str, Option<String>) {
-    let bytes = rest.as_bytes();
+fn parse_prompt_new_chat_tag(raw: &str) -> Option<PromptNewChatMode> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "new" | "newchat" | "1" | "true" => Some(PromptNewChatMode::NewChat),
+        "current" | "keep" | "same" | "0" | "false" => Some(PromptNewChatMode::CurrentChat),
+        "default" | "follow" => Some(PromptNewChatMode::FollowDefault),
+        _ => None,
+    }
+}
+
+fn find_last_unescaped_tag(s: &str) -> Option<(usize, u8)> {
+    let bytes = s.as_bytes();
     let mut i = 0;
-    let mut split_at: Option<usize> = None;
+    let mut found: Option<(usize, u8)> = None;
     while i < bytes.len() {
         if bytes[i] == b'\\' {
             i = (i + 2).min(bytes.len());
             continue;
         }
-        if bytes[i] == b'|' && i + 1 < bytes.len() && bytes[i + 1] == b'@' {
-            split_at = Some(i);
+        if bytes[i] == b'|' && i + 1 < bytes.len() && (bytes[i + 1] == b'@' || bytes[i + 1] == b'#')
+        {
+            found = Some((i, bytes[i + 1]));
             i += 2;
             continue;
         }
         i += 1;
     }
-    if let Some(pos) = split_at {
-        let prompt_part = &rest[..pos];
-        let site = rest[pos + 2..].trim();
-        let target_site = if site.is_empty() {
-            None
-        } else {
-            Some(site.to_string())
+    found
+}
+
+fn split_prompt_meta(rest: &str) -> (&str, Option<String>, PromptNewChatMode) {
+    let mut cur = rest;
+    let mut target_site: Option<String> = None;
+    let mut new_chat = PromptNewChatMode::FollowDefault;
+    let mut saw_site = false;
+    let mut saw_new_chat = false;
+
+    for _ in 0..2 {
+        let Some((pos, sigil)) = find_last_unescaped_tag(cur) else {
+            break;
         };
-        (prompt_part, target_site)
-    } else {
-        (rest, None)
+        let payload = cur[pos + 2..].trim();
+        match sigil {
+            b'#' if !saw_new_chat => {
+                if let Some(mode) = parse_prompt_new_chat_tag(payload) {
+                    new_chat = mode;
+                    saw_new_chat = true;
+                    cur = &cur[..pos];
+                } else {
+                    break;
+                }
+            }
+            b'@' if !saw_site => {
+                if !payload.is_empty() {
+                    target_site = Some(payload.to_string());
+                }
+                saw_site = true;
+                cur = &cur[..pos];
+            }
+            _ => break,
+        }
     }
+    (cur, target_site, new_chat)
 }
 
 pub fn save_ini_screenshot_prompts(path: &Path, prompts: &[ScreenshotPrompt]) -> bool {
@@ -1203,20 +1268,26 @@ pub fn save_ini_screenshot_prompts(path: &Path, prompts: &[ScreenshotPrompt]) ->
     let append_prompt_lines = |dst: &mut Vec<String>| {
         for (idx, item) in prompts.iter().enumerate() {
             let escaped = escape_prompt_value(&item.prompt);
-            let target = item
+            let mut line = format!("{}={}|{}", idx + 1, item.label, escaped);
+            if let Some(site) = item
                 .target_site
                 .as_deref()
                 .map(str::trim)
-                .filter(|s| !s.is_empty());
-            if let Some(site) = target {
+                .filter(|s| !s.is_empty())
+            {
                 let clean_site: String = site
                     .chars()
                     .filter(|&c| c != '\r' && c != '\n')
                     .collect();
-                dst.push(format!("{}={}|{}|@{}", idx + 1, item.label, escaped, clean_site));
-            } else {
-                dst.push(format!("{}={}|{}", idx + 1, item.label, escaped));
+                line.push_str("|@");
+                line.push_str(&clean_site);
             }
+            match item.new_chat {
+                PromptNewChatMode::FollowDefault => {}
+                PromptNewChatMode::NewChat => line.push_str("|#new"),
+                PromptNewChatMode::CurrentChat => line.push_str("|#current"),
+            }
+            dst.push(line);
         }
     };
 
@@ -2012,36 +2083,52 @@ mod tests {
         assert_eq!(cfg.screenshot_prompts[0].prompt, "把 A | B 整理成表格");
         assert_eq!(cfg.screenshot_prompts[0].target_site, None);
 
-        // 带目标站点绑定与转义字符往返读写
+        // 带目标站点绑定、新会话模式与转义字符往返读写
         let dir = std::env::temp_dir().join("tophover_prompts_target_test.ini");
         fs::write(&dir, "[ScreenshotPrompts]\n").unwrap();
         let prompts = vec![
             ScreenshotPrompt {
                 label: "整理".to_string(),
-                prompt: "第一行\n含 | 和 |@符号".to_string(),
+                prompt: "第一行\n含 | 和 |@符号 与 |#new".to_string(),
                 target_site: Some("DeepSeek".to_string()),
+                new_chat: PromptNewChatMode::NewChat,
+            },
+            ScreenshotPrompt {
+                label: "追问".to_string(),
+                prompt: "继续解释".to_string(),
+                target_site: None,
+                new_chat: PromptNewChatMode::CurrentChat,
             },
             ScreenshotPrompt {
                 label: "翻译".to_string(),
                 prompt: "翻译成中文".to_string(),
                 target_site: None,
+                new_chat: PromptNewChatMode::FollowDefault,
             },
         ];
         assert!(save_ini_screenshot_prompts(&dir, &prompts));
         let saved = fs::read_to_string(&dir).unwrap();
         let _ = fs::remove_file(&dir);
-        assert!(saved.contains("|@DeepSeek"));
+        assert!(saved.contains("|@DeepSeek|#new"));
+        assert!(saved.contains("|#current"));
         let reparsed = parse_ini(&saved);
         assert_eq!(reparsed.screenshot_prompts, prompts);
     }
 
     #[test]
-    fn parses_prompt_auto_send_behavior() {
+    fn parses_prompt_auto_send_and_new_chat_behavior() {
         let def = Config::default();
         assert!(!def.prompt_auto_send);
-        let enabled = parse_ini("[Behavior]\nPromptAutoSend=1\n");
+        assert!(!def.prompt_new_chat);
+        let enabled = parse_ini("[Behavior]\nPromptAutoSend=1\nPromptNewChat=1\n");
         assert!(enabled.prompt_auto_send);
-        let disabled = parse_ini("[Behavior]\nPromptAutoSend=0\n");
+        assert!(enabled.prompt_new_chat);
+        let disabled = parse_ini("[Behavior]\nPromptAutoSend=0\nPromptNewChat=0\n");
         assert!(!disabled.prompt_auto_send);
+        assert!(!disabled.prompt_new_chat);
+        assert!(!PromptNewChatMode::FollowDefault.resolve(false));
+        assert!(PromptNewChatMode::FollowDefault.resolve(true));
+        assert!(PromptNewChatMode::NewChat.resolve(false));
+        assert!(!PromptNewChatMode::CurrentChat.resolve(true));
     }
 }

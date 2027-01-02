@@ -69,6 +69,7 @@ pub enum SelectionCardOutcome {
         prompt: String,
         target_site_idx: Option<usize>,
         from_quick_prompt: bool,
+        new_chat: bool,
     },
     SwitchToScreenshot,
     Cancel,
@@ -395,6 +396,7 @@ enum CardHover {
     Send,
     Chip(usize),
     Target,
+    NewChat,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -444,11 +446,14 @@ struct CardState {
     chip_rects: Vec<RECT>,
     chip_texts: Vec<String>,
     target_rect: RECT,
+    new_chat_rect: RECT,
     target_text: String,
     prompts: Vec<ScreenshotPrompt>,
     sites: Vec<SiteEntry>,
     site_names: Vec<String>,
     selected_site_idx: usize,
+    new_chat: bool,
+    new_chat_overridden: bool,
     hover: Option<CardHover>,
     tracking_leave: bool,
     ready: bool,
@@ -670,6 +675,17 @@ unsafe fn layout_header_rects_with_dc(state: &mut CardState, hdc: HDC) {
         bottom: keycap_y + keycap_h,
     };
 
+    let new_chat_btn_w = if !state.site_names.is_empty() {
+        top_h
+    } else {
+        0
+    };
+    let new_chat_gap = if new_chat_btn_w > 0 {
+        scale(6, dpi)
+    } else {
+        0
+    };
+
     let target_rect = if !state.site_names.is_empty() {
         let icon_space = scale(25, dpi);
         let right_space = if state.site_names.len() > 1 {
@@ -677,7 +693,8 @@ unsafe fn layout_header_rects_with_dc(state: &mut CardState, hdc: HDC) {
         } else {
             scale(10, dpi)
         };
-        let max_target_w = (switch_rect.left - pad_x - scale(76, dpi)).max(scale(72, dpi));
+        let max_target_w = (switch_rect.left - pad_x - new_chat_btn_w - new_chat_gap - scale(76, dpi))
+            .max(scale(72, dpi));
         let name_w = measure_text_width(hdc, state.small_font, &state.target_text);
         let target_w = (icon_space + name_w + right_space)
             .min(max_target_w)
@@ -692,7 +709,20 @@ unsafe fn layout_header_rects_with_dc(state: &mut CardState, hdc: HDC) {
         std::mem::zeroed()
     };
 
-    let meta_left = if target_rect.right > target_rect.left {
+    let new_chat_rect = if target_rect.right > target_rect.left && new_chat_btn_w > 0 {
+        RECT {
+            left: target_rect.right + new_chat_gap,
+            top: pad_top,
+            right: target_rect.right + new_chat_gap + new_chat_btn_w,
+            bottom: pad_top + top_h,
+        }
+    } else {
+        std::mem::zeroed()
+    };
+
+    let meta_left = if new_chat_rect.right > new_chat_rect.left {
+        new_chat_rect.right + scale(8, dpi)
+    } else if target_rect.right > target_rect.left {
         target_rect.right + scale(8, dpi)
     } else {
         pad_x
@@ -708,6 +738,7 @@ unsafe fn layout_header_rects_with_dc(state: &mut CardState, hdc: HDC) {
     state.switch_label_rect = switch_label_rect;
     state.switch_keycap_rect = switch_keycap_rect;
     state.target_rect = target_rect;
+    state.new_chat_rect = new_chat_rect;
     state.meta_rect = meta_rect;
 }
 
@@ -877,6 +908,11 @@ fn hit_test_card(state: &CardState, x: i32, y: i32) -> Option<CardHover> {
             return Some(CardHover::Chip(i));
         }
     }
+    if state.new_chat_rect.right > state.new_chat_rect.left
+        && pt_in_rect(&state.new_chat_rect, x, y)
+    {
+        return Some(CardHover::NewChat);
+    }
     if state.site_names.len() > 1
         && state.target_rect.right > state.target_rect.left
         && pt_in_rect(&state.target_rect, x, y)
@@ -939,6 +975,7 @@ unsafe fn send_with_edit_text(state: &mut CardState) {
             prompt,
             target_site_idx: Some(target),
             from_quick_prompt: false,
+            new_chat: state.new_chat,
         },
     );
 }
@@ -958,12 +995,18 @@ fn send_prompt_by_index(state: &mut CardState, idx: usize) -> bool {
             target = pos;
         }
     }
+    let effective_new_chat = if state.new_chat_overridden {
+        state.new_chat
+    } else {
+        prompt.new_chat.resolve(state.new_chat)
+    };
     finish_card(
         state,
         SelectionCardOutcome::Send {
             prompt: prompt.prompt.clone(),
             target_site_idx: Some(target),
             from_quick_prompt: true,
+            new_chat: effective_new_chat,
         },
     );
     true
@@ -997,6 +1040,7 @@ unsafe fn paint_card(hdc: HDC, state: &CardState) {
     let switch_hover = state.hover == Some(CardHover::Switch);
     let send_hover = state.hover == Some(CardHover::Send);
     let target_hover = state.site_names.len() > 1 && state.hover == Some(CardHover::Target);
+    let new_chat_hover = state.hover == Some(CardHover::NewChat);
     let u = dpi as f32 / 96.0;
 
     // ---------- 阶段 1：纯 GDI+ 圆角块、图标与边框 ----------
@@ -1075,6 +1119,71 @@ unsafe fn paint_card(hdc: HDC, state: &CardState) {
                     GdipDrawLines(g, pen, chev.as_ptr(), chev.len() as i32);
                     GdipDeletePen(pen);
                 }
+            }
+        }
+
+        // 顶栏：临时「新开会话」图标切换按钮
+        if state.new_chat_rect.right > state.new_chat_rect.left {
+            let nr = state.new_chat_rect;
+            let (nc_fill, nc_border, nc_icon) = if state.new_chat {
+                if pal.dark_mode != 0 {
+                    (rgb(38, 52, 78), rgb(108, 160, 255), rgb(128, 178, 255))
+                } else {
+                    (rgb(235, 242, 255), rgb(78, 134, 245), rgb(52, 110, 230))
+                }
+            } else if new_chat_hover {
+                (pal.hover, pal.hover_border, pal.text)
+            } else {
+                (pal.surface, pal.border, pal.muted)
+            };
+            fill_round_rect(
+                g,
+                nr.left as f32 + 0.5,
+                nr.top as f32 + 0.5,
+                (nr.right - nr.left - 1) as f32,
+                (nr.bottom - nr.top - 1) as f32,
+                scale(8, dpi) as f32,
+                nc_fill,
+                Some(nc_border),
+            );
+            let mut pen: *mut GpPen = null_mut();
+            if GdipCreatePen1(
+                colorref_to_argb(nc_icon),
+                (1.4 * u).max(1.2),
+                UnitPixel,
+                &mut pen,
+            ) == 0
+                && !pen.is_null()
+            {
+                GdipSetPenStartCap(pen, LineCapRound);
+                GdipSetPenEndCap(pen, LineCapRound);
+                GdipSetPenLineJoin(pen, LineJoinRound);
+                let cx = (nr.left + nr.right) as f32 * 0.5;
+                let cy = (nr.top + nr.bottom) as f32 * 0.5;
+                let pt = |dx: f32, dy: f32| GpPointF {
+                    X: cx + dx * u,
+                    Y: cy + dy * u,
+                };
+                let bubble = [
+                    pt(-5.2, 5.0),
+                    pt(-5.2, -4.0),
+                    pt(-4.2, -4.8),
+                    pt(4.2, -4.8),
+                    pt(5.2, -4.0),
+                    pt(5.2, 2.2),
+                    pt(4.2, 3.0),
+                    pt(-2.4, 3.0),
+                    pt(-5.2, 5.0),
+                ];
+                GdipDrawLines(g, pen, bubble.as_ptr(), bubble.len() as i32);
+                let py = -0.9;
+                let h0 = pt(-2.1, py);
+                let h1 = pt(2.1, py);
+                let v0 = pt(0.0, py - 2.1);
+                let v1 = pt(0.0, py + 2.1);
+                GdipDrawLine(g, pen, h0.X, h0.Y, h1.X, h1.Y);
+                GdipDrawLine(g, pen, v0.X, v0.Y, v1.X, v1.Y);
+                GdipDeletePen(pen);
             }
         }
 
@@ -1437,7 +1546,8 @@ unsafe extern "system" fn card_wnd_proc(
                 Some(CardHover::Switch)
                 | Some(CardHover::Send)
                 | Some(CardHover::Chip(_))
-                | Some(CardHover::Target) => IDC_HAND,
+                | Some(CardHover::Target)
+                | Some(CardHover::NewChat) => IDC_HAND,
                 None => IDC_ARROW,
             };
             SetCursor(LoadCursorW(null_mut(), cur));
@@ -1521,6 +1631,11 @@ unsafe extern "system" fn card_wnd_proc(
                         InvalidateRect(hwnd, null_mut(), 0);
                     }
                 }
+                Some(CardHover::NewChat) => {
+                    state.new_chat = !state.new_chat;
+                    state.new_chat_overridden = true;
+                    InvalidateRect(hwnd, null_mut(), 0);
+                }
                 None => {
                     if !state.edit_hwnd.is_null() {
                         SetFocus(state.edit_hwnd);
@@ -1598,6 +1713,7 @@ pub fn show_selection_card(
     sites: &[SiteEntry],
     site_names: &[String],
     default_target_idx: usize,
+    default_new_chat: bool,
     dpi: u32,
 ) -> SelectionCardOutcome {
     unsafe {
@@ -1659,11 +1775,14 @@ pub fn show_selection_card(
             chip_rects: Vec::new(),
             chip_texts: Vec::new(),
             target_rect: std::mem::zeroed(),
+            new_chat_rect: std::mem::zeroed(),
             target_text: site_names.get(selected_site_idx).cloned().unwrap_or_default(),
             prompts: prompts.to_vec(),
             sites: sites.to_vec(),
             site_names: site_names.to_vec(),
             selected_site_idx,
+            new_chat: default_new_chat,
+            new_chat_overridden: false,
             hover: None,
             tracking_leave: false,
             ready: false,

@@ -77,6 +77,7 @@ pub struct CapturedScreenshot {
     pub prompt: Option<String>,
     pub copy_only: bool,
     pub target_site_idx: Option<usize>,
+    pub new_chat: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -113,7 +114,7 @@ enum Annotation {
 enum SiteMenuMode {
     Closed,
     SelectOnly,
-    SendImmediately(Option<String>),
+    SendImmediately(Option<String>, bool),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -124,6 +125,7 @@ enum BarAction {
     Undo,
     Prompt(usize),
     TargetSite,
+    ToggleNewChat,
     CopyOnly,
     Cancel,
     Confirm,
@@ -179,6 +181,9 @@ struct OverlayState {
     confirmed_rect: Option<RECT>,
     confirmed_prompt: Option<String>,
     confirmed_copy_only: bool,
+    new_chat: bool,
+    new_chat_overridden: bool,
+    confirmed_new_chat: bool,
     done: bool,
 }
 
@@ -941,6 +946,10 @@ unsafe fn relayout_toolbar(state: &mut OverlayState) {
         items.push((BarAction::TargetSite, site_w, rel));
         rel += site_w + item_gap;
     }
+    if !state.site_names.is_empty() {
+        items.push((BarAction::ToggleNewChat, item_w, rel));
+        rel += item_w + item_gap;
+    }
     items.push((BarAction::CopyOnly, item_w, rel));
     rel += item_w + item_gap;
     items.push((BarAction::Cancel, item_w, rel));
@@ -1302,7 +1311,7 @@ unsafe fn draw_toolbar_background(g: *mut GpGraphics, state: &OverlayState) {
             (BarAction::ToolRect, Tool::Rect)
                 | (BarAction::ToolArrow, Tool::Arrow)
                 | (BarAction::ToolMosaic, Tool::Mosaic)
-        );
+        ) || (button.action == BarAction::ToggleNewChat && state.new_chat);
         let disabled = button.action == BarAction::Undo && state.annotations.is_empty();
         let hovered = !disabled && state.hover_action == Some(button.action);
         let menu_open = !matches!(&state.site_menu_mode, SiteMenuMode::Closed);
@@ -1422,6 +1431,37 @@ unsafe fn draw_toolbar_icons(g: *mut GpGraphics, state: &OverlayState) {
                 let half = 4.5 * factor;
                 GdipDrawLine(g, pen, cx - half, cy - half, cx + half, cy + half);
                 GdipDrawLine(g, pen, cx + half, cy - half, cx - half, cy + half);
+                GdipDeletePen(pen);
+            }
+            BarAction::ToggleNewChat => {
+                let color = if state.new_chat {
+                    pal.active_border
+                } else {
+                    pal.icon_fg
+                };
+                let pen = create_icon_pen(color, base_w);
+                if pen.is_null() {
+                    continue;
+                }
+                let bubble = [
+                    pt(-5.6, 5.4),
+                    pt(-5.6, -4.4),
+                    pt(-4.6, -5.2),
+                    pt(4.6, -5.2),
+                    pt(5.6, -4.4),
+                    pt(5.6, 2.4),
+                    pt(4.6, 3.2),
+                    pt(-2.6, 3.2),
+                    pt(-5.6, 5.4),
+                ];
+                GdipDrawLines(g, pen, bubble.as_ptr(), bubble.len() as i32);
+                let py = -1.0;
+                let h0 = pt(-2.3, py);
+                let h1 = pt(2.3, py);
+                let v0 = pt(0.0, py - 2.3);
+                let v1 = pt(0.0, py + 2.3);
+                GdipDrawLine(g, pen, h0.X, h0.Y, h1.X, h1.Y);
+                GdipDrawLine(g, pen, v0.X, v0.Y, v1.X, v1.Y);
                 GdipDeletePen(pen);
             }
             BarAction::CopyOnly => {
@@ -1965,13 +2005,19 @@ unsafe fn update_cursor(hwnd: HWND, state: &OverlayState) {
     SetCursor(LoadCursorW(null_mut(), cursor));
 }
 
-unsafe fn finish_confirm(hwnd: HWND, state: &mut OverlayState, prompt: Option<String>) {
+unsafe fn finish_confirm(
+    hwnd: HWND,
+    state: &mut OverlayState,
+    prompt: Option<String>,
+    new_chat: bool,
+) {
     if state.phase != Phase::Editing {
         return;
     }
     state.confirmed_rect = Some(state.sel_rect);
     state.confirmed_prompt = prompt;
     state.confirmed_copy_only = false;
+    state.confirmed_new_chat = new_chat;
     close_site_menu(state);
     state.done = true;
     DestroyWindow(hwnd);
@@ -2050,6 +2096,11 @@ unsafe fn handle_bar_action(hwnd: HWND, state: &mut OverlayState, action: BarAct
         BarAction::Prompt(idx) => {
             if let Some(item) = state.prompts.get(idx) {
                 let prompt = Some(item.prompt.clone());
+                let effective_new_chat = if state.new_chat_overridden {
+                    state.new_chat
+                } else {
+                    item.new_chat.resolve(state.new_chat)
+                };
                 if let Some(target_name) = item
                     .target_site
                     .as_deref()
@@ -2064,9 +2115,9 @@ unsafe fn handle_bar_action(hwnd: HWND, state: &mut OverlayState, action: BarAct
                         state.selected_site_idx = site_idx;
                     }
                 }
-                finish_confirm(hwnd, state, prompt);
+                finish_confirm(hwnd, state, prompt, effective_new_chat);
             } else {
-                finish_confirm(hwnd, state, None);
+                finish_confirm(hwnd, state, None, state.new_chat);
             }
         }
         BarAction::TargetSite => {
@@ -2075,9 +2126,14 @@ unsafe fn handle_bar_action(hwnd: HWND, state: &mut OverlayState, action: BarAct
             state.hover_action = None;
             InvalidateRect(hwnd, null_mut(), 0);
         }
+        BarAction::ToggleNewChat => {
+            state.new_chat = !state.new_chat;
+            state.new_chat_overridden = true;
+            InvalidateRect(hwnd, null_mut(), 0);
+        }
         BarAction::CopyOnly => finish_copy_only(hwnd, state),
         BarAction::Cancel => cancel_overlay(hwnd, state),
-        BarAction::Confirm => finish_confirm(hwnd, state, None),
+        BarAction::Confirm => finish_confirm(hwnd, state, None, state.new_chat),
     }
 }
 
@@ -2210,8 +2266,8 @@ unsafe extern "system" fn overlay_wnd_proc(
                         state.site_menu_rect = std::mem::zeroed();
                         state.site_menu_items.clear();
                         state.site_menu_hover = None;
-                        if let SiteMenuMode::SendImmediately(prompt) = mode {
-                            finish_confirm(hwnd, state, prompt);
+                        if let SiteMenuMode::SendImmediately(prompt, new_chat) = mode {
+                            finish_confirm(hwnd, state, prompt, new_chat);
                         } else {
                             relayout_toolbar(state);
                             InvalidateRect(hwnd, null_mut(), 0);
@@ -2324,7 +2380,7 @@ unsafe extern "system" fn overlay_wnd_proc(
                 && state.tool == Tool::None
                 && matches!(hit_test(state, pt), HitTarget::Inside)
             {
-                finish_confirm(hwnd, state, None);
+                finish_confirm(hwnd, state, None, state.new_chat);
             }
             0
         }
@@ -2360,18 +2416,24 @@ unsafe extern "system" fn overlay_wnd_proc(
                 if state.phase == Phase::Editing {
                     let pt = point_from_lparam(lparam);
                     let send_prompt = match hit_test(state, pt) {
-                        HitTarget::Bar(BarAction::Confirm) => Some(None),
+                        HitTarget::Bar(BarAction::Confirm) => Some((None, state.new_chat)),
                         HitTarget::Bar(BarAction::Prompt(idx)) => Some(
-                            state
-                                .prompts
-                                .get(idx)
-                                .map(|item| item.prompt.clone()),
+                            if let Some(item) = state.prompts.get(idx) {
+                                let nc = if state.new_chat_overridden {
+                                    state.new_chat
+                                } else {
+                                    item.new_chat.resolve(state.new_chat)
+                                };
+                                (Some(item.prompt.clone()), nc)
+                            } else {
+                                (None, state.new_chat)
+                            },
                         ),
                         _ => None,
                     };
-                    if let Some(prompt) = send_prompt {
+                    if let Some((prompt, new_chat)) = send_prompt {
                         if state.site_names.len() > 1 {
-                            state.site_menu_mode = SiteMenuMode::SendImmediately(prompt);
+                            state.site_menu_mode = SiteMenuMode::SendImmediately(prompt, new_chat);
                             relayout_site_menu(state);
                             state.hover_action = None;
                             InvalidateRect(hwnd, null_mut(), 0);
@@ -2402,7 +2464,7 @@ unsafe extern "system" fn overlay_wnd_proc(
             }
             if vk == VK_RETURN as u32 {
                 if state.phase == Phase::Editing {
-                    finish_confirm(hwnd, state, None);
+                    finish_confirm(hwnd, state, None, state.new_chat);
                 }
                 return 0;
             }
@@ -2462,6 +2524,7 @@ pub fn capture_region_interactive(
     sites: &[SiteEntry],
     site_names: &[String],
     default_site_idx: usize,
+    default_new_chat: bool,
     dpi: u32,
 ) -> Option<CapturedScreenshot> {
     let dpi = dpi.max(96);
@@ -2667,6 +2730,9 @@ pub fn capture_region_interactive(
             confirmed_rect: None,
             confirmed_prompt: None,
             confirmed_copy_only: false,
+            new_chat: default_new_chat,
+            new_chat_overridden: false,
+            confirmed_new_chat: default_new_chat,
             done: false,
         }));
         let hinst = GetModuleHandleW(null());
@@ -2717,6 +2783,7 @@ pub fn capture_region_interactive(
         let prompt = state.confirmed_prompt.clone();
         let annotations = state.annotations.clone();
         let copy_only = state.confirmed_copy_only;
+        let new_chat = state.confirmed_new_chat;
         let target_site_idx = if state.site_names.is_empty() {
             None
         } else {
@@ -2887,6 +2954,7 @@ pub fn capture_region_interactive(
             prompt,
             copy_only,
             target_site_idx,
+            new_chat,
         })
     }
 }

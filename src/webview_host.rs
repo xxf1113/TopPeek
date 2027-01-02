@@ -460,12 +460,19 @@ const SCREENSHOT_INJECT_TEMPLATE: &str = r##"(() => {
   };
   const delay = __TP_SHOT_DELAY__;
   if (delay <= 0) return run();
-  setTimeout(() => {
+  let tries = 0;
+  const attempt = () => {
+    tries++;
     const status = run();
+    if (status === 'fallback' && tries < 6) {
+      setTimeout(attempt, 220);
+      return;
+    }
     try {
       window.chrome?.webview?.postMessage('TP_SHOT_RESULT\t' + status);
     } catch (_) {}
-  }, delay);
+  };
+  setTimeout(attempt, delay);
   return 'queued';
 })();"##;
 
@@ -706,12 +713,19 @@ const TEXT_INJECT_TEMPLATE: &str = r##"(() => {
   };
   const delay = __TP_TEXT_DELAY__;
   if (delay <= 0) return run();
-  setTimeout(() => {
+  let tries = 0;
+  const attempt = () => {
+    tries++;
     const status = run();
+    if (status === 'fallback' && tries < 6) {
+      setTimeout(attempt, 220);
+      return;
+    }
     try {
       window.chrome?.webview?.postMessage('TP_TEXT_RESULT\t' + status);
     } catch (_) {}
-  }, delay);
+  };
+  setTimeout(attempt, delay);
   return 'queued';
 })();"##;
 
@@ -723,6 +737,180 @@ fn text_inject_script(text: &str, delay_ms: u32, auto_submit: bool) -> String {
             if auto_submit { "true" } else { "false" },
         )
         .replace("__TP_TEXT__", &json_escape_string(text))
+}
+
+const NEW_CHAT_TRIGGER_TEMPLATE: &str = r##"(() => {
+  try {
+    const homeRaw = __TP_HOME_URL__;
+    const parseUrl = (u) => {
+      try {
+        const p = new URL(u, location.href);
+        return { origin: p.origin.toLowerCase(), path: (p.pathname.replace(/\/+$/, '') || '/') };
+      } catch (_) {
+        return { origin: '', path: '' };
+      }
+    };
+    const cur = parseUrl(location.href);
+    const home = parseUrl(homeRaw);
+    const sameOrigin = !!home.origin && cur.origin === home.origin;
+    const isHomeLike = sameOrigin && (
+      cur.path === home.path ||
+      (home.path === '/' && (cur.path === '/app' || cur.path === '/new'))
+    );
+    const hasMessages = () => {
+      const msgs = document.querySelectorAll(
+        '[data-message-author-role], user-query, model-response, message-content, .ds-markdown, [data-testid="user-message"], [data-testid="conversation-turn"]'
+      );
+      for (let i = 0; i < msgs.length; i++) {
+        const r = msgs[i].getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) return true;
+      }
+      return false;
+    };
+    if (isHomeLike && !hasMessages()) {
+      return 'ready';
+    }
+    // 专属 Gem / GPTs 链接直接回跳配置的首页，避免通用新对话按钮跳出专属助手
+    if (/^\/(gem|g)\//i.test(home.path)) {
+      return 'navigate';
+    }
+    const visibleNode = (el) => {
+      if (!el || el.offsetParent === null) return false;
+      if (!el.getClientRects || el.getClientRects().length === 0) return false;
+      const st = window.getComputedStyle(el);
+      if (!st || st.visibility === 'hidden' || st.display === 'none') return false;
+      const r = el.getBoundingClientRect();
+      return r.width >= 4 && r.height >= 4;
+    };
+    const isDisabled = (el) =>
+      !!(el.disabled || el.getAttribute('disabled') !== null || el.getAttribute('aria-disabled') === 'true');
+    const selectors = [
+      '[data-testid="create-new-chat-button"]',
+      'a[data-testid="new-chat-button"]',
+      'button[data-testid="new-chat-button"]',
+      'button[data-test-id="new-chat-button"]',
+      'button[aria-label*="New chat" i]',
+      'a[aria-label*="New chat" i]',
+      '[role="button"][aria-label*="New chat" i]',
+      'button[aria-label*="开启新对话"]',
+      '[role="button"][aria-label*="开启新对话"]',
+      'button[aria-label*="新建对话"]',
+      'button[aria-label*="新对话"]',
+      'a[aria-label*="新对话"]',
+      '[role="button"][aria-label*="新对话"]'
+    ];
+    for (let i = 0; i < selectors.length; i++) {
+      const nodes = document.querySelectorAll(selectors[i]);
+      for (let j = 0; j < nodes.length; j++) {
+        const btn = nodes[j];
+        if (visibleNode(btn) && !isDisabled(btn)) {
+          btn.click();
+          return 'spa';
+        }
+      }
+    }
+    const candidates = document.querySelectorAll('button, a, [role="button"]');
+    for (let k = 0; k < candidates.length; k++) {
+      const el = candidates[k];
+      if (!visibleNode(el) || isDisabled(el)) continue;
+      const txt = (el.textContent || '').trim();
+      if (txt.length > 0 && txt.length <= 12 && /^(new chat|开启新对话|新对话|新建对话|发起新对话)$/i.test(txt)) {
+        el.click();
+        return 'spa';
+      }
+    }
+    return 'navigate';
+  } catch (_) {
+    return 'navigate';
+  }
+})();"##;
+
+fn new_chat_trigger_script(home_url: &str) -> String {
+    NEW_CHAT_TRIGGER_TEMPLATE.replace("__TP_HOME_URL__", &json_escape_string(home_url))
+}
+
+fn dispatch_screenshot_script(
+    rc: &Rc<RefCell<HostCore>>,
+    webview: &ICoreWebView2,
+    ctrl_hwnd: HWND,
+    png_bytes: &[u8],
+    dib_bytes: Vec<u8>,
+    prompt: Option<&str>,
+    delay_ms: u32,
+    auto_submit: bool,
+) {
+    if delay_ms > 0 {
+        if let Ok(mut core) = rc.try_borrow_mut() {
+            core.pending_fallback_dib = Some(dib_bytes.clone());
+        }
+    }
+    let script = screenshot_inject_script(&encode_base64(png_bytes), prompt, delay_ms, auto_submit);
+    let dib_for_handler = dib_bytes.clone();
+    let handler = ExecuteScriptCompletedHandler::create(Box::new(
+        move |hr: windows::core::Result<()>, result: String| -> windows::core::Result<()> {
+            let ok = if delay_ms > 0 {
+                result == "\"queued\"" || result == "\"ok\""
+            } else {
+                result == "\"ok\""
+            };
+            if hr.is_err() || !ok {
+                crate::screenshot::write_dib_to_clipboard(&dib_for_handler);
+                unsafe {
+                    PostMessageW(ctrl_hwnd, WM_APP_HOST_SCREENSHOT_FALLBACK, 0, 0);
+                }
+            }
+            Ok(())
+        },
+    ));
+    let js = HSTRING::from(script);
+    if let Err(err) = unsafe { webview.ExecuteScript(PCWSTR(js.as_ptr()), &handler) } {
+        crate::trace(&format!("Screenshot: 注入调用失败: {err:?}"));
+        crate::screenshot::write_dib_to_clipboard(&dib_bytes);
+        unsafe {
+            PostMessageW(ctrl_hwnd, WM_APP_HOST_SCREENSHOT_FALLBACK, 0, 0);
+        }
+    }
+}
+
+fn dispatch_text_script(
+    rc: &Rc<RefCell<HostCore>>,
+    webview: &ICoreWebView2,
+    ctrl_hwnd: HWND,
+    text: String,
+    delay_ms: u32,
+    auto_submit: bool,
+) {
+    if delay_ms > 0 {
+        if let Ok(mut core) = rc.try_borrow_mut() {
+            core.pending_fallback_text = Some(text.clone());
+        }
+    }
+    let script = text_inject_script(&text, delay_ms, auto_submit);
+    let text_for_handler = text.clone();
+    let handler = ExecuteScriptCompletedHandler::create(Box::new(
+        move |hr: windows::core::Result<()>, result: String| -> windows::core::Result<()> {
+            let ok = if delay_ms > 0 {
+                result == "\"queued\"" || result == "\"ok\""
+            } else {
+                result == "\"ok\""
+            };
+            if hr.is_err() || !ok {
+                crate::selection::write_text_to_clipboard(&text_for_handler);
+                unsafe {
+                    PostMessageW(ctrl_hwnd, WM_APP_HOST_TEXT_FALLBACK, 0, 0);
+                }
+            }
+            Ok(())
+        },
+    ));
+    let js = HSTRING::from(script);
+    if let Err(err) = unsafe { webview.ExecuteScript(PCWSTR(js.as_ptr()), &handler) } {
+        crate::trace(&format!("Selection: 文本注入调用失败: {err:?}"));
+        crate::selection::write_text_to_clipboard(&text);
+        unsafe {
+            PostMessageW(ctrl_hwnd, WM_APP_HOST_TEXT_FALLBACK, 0, 0);
+        }
+    }
 }
 
 struct SiteSession {
@@ -2050,53 +2238,129 @@ impl PanelHost {
         dib_bytes: Vec<u8>,
         prompt: Option<String>,
         auto_submit: bool,
+        new_chat: bool,
     ) {
-        let (webview, ctrl_hwnd) = {
+        let (ready_info, ctrl_hwnd) = {
             let mut core = self.core.borrow_mut();
-            let ready = core
-                .sessions
-                .get(site_idx)
-                .filter(|session| session.webview.is_some() && session.nav_completed)
-                .and_then(|session| session.webview.clone());
+            let ready = core.sessions.get(site_idx).and_then(|session| {
+                if session.webview.is_some() && session.nav_completed {
+                    session.webview.clone().map(|wv| {
+                        (
+                            wv,
+                            session.url.clone(),
+                            session.suspended || session.suspending,
+                        )
+                    })
+                } else {
+                    None
+                }
+            });
             if ready.is_some() {
                 core.pending_screenshot = None;
                 core.pending_fallback_dib = None;
             }
             (ready, core.controller_hwnd)
         };
-        if let Some(webview) = webview {
-            let script = screenshot_inject_script(
-                &encode_base64(&png_bytes),
-                prompt.as_deref(),
-                0,
-                auto_submit,
-            );
-            let dib_for_handler = dib_bytes.clone();
+        if let Some((webview, home_url, was_suspended)) = ready_info {
+            if was_suspended {
+                if let Ok(core3) = webview.cast::<ICoreWebView2_3>() {
+                    unsafe {
+                        let _ = core3.Resume();
+                    }
+                }
+                let mut core = self.core.borrow_mut();
+                if let Some(session) = core.sessions.get_mut(site_idx) {
+                    session.suspended = false;
+                    session.suspending = false;
+                }
+            }
+            if !new_chat {
+                dispatch_screenshot_script(
+                    &self.core,
+                    &webview,
+                    ctrl_hwnd,
+                    &png_bytes,
+                    dib_bytes,
+                    prompt.as_deref(),
+                    0,
+                    auto_submit,
+                );
+                return;
+            }
+            let rc_cb = self.core.clone();
+            let wv_cb = webview.clone();
+            let home_cb = home_url.clone();
+            let png_cb = png_bytes;
+            let dib_cb = dib_bytes;
+            let prompt_cb = prompt;
+            let trigger_js = HSTRING::from(new_chat_trigger_script(&home_url));
             let handler = ExecuteScriptCompletedHandler::create(Box::new(
-                move |hr: windows::core::Result<()>,
-                      result: String|
-                      -> windows::core::Result<()> {
-                    if hr.is_err() || result != "\"ok\"" {
-                        crate::screenshot::write_dib_to_clipboard(&dib_for_handler);
-                        unsafe {
-                            PostMessageW(
+                move |hr: windows::core::Result<()>, result: String| -> windows::core::Result<()> {
+                    if hr.is_ok() && result == "\"ready\"" {
+                        dispatch_screenshot_script(
+                            &rc_cb,
+                            &wv_cb,
+                            ctrl_hwnd,
+                            &png_cb,
+                            dib_cb.clone(),
+                            prompt_cb.as_deref(),
+                            0,
+                            auto_submit,
+                        );
+                    } else if hr.is_ok() && result == "\"spa\"" {
+                        crate::trace("Screenshot: 已通过 SPA 触发新会话，延迟注入截图");
+                        dispatch_screenshot_script(
+                            &rc_cb,
+                            &wv_cb,
+                            ctrl_hwnd,
+                            &png_cb,
+                            dib_cb.clone(),
+                            prompt_cb.as_deref(),
+                            420,
+                            auto_submit,
+                        );
+                    } else {
+                        crate::trace("Screenshot: 回退跳转站点首页以新开会话");
+                        if let Ok(mut core) = rc_cb.try_borrow_mut() {
+                            if let Some(s) = core.sessions.get_mut(site_idx) {
+                                s.nav_completed = false;
+                            }
+                            core.pending_screenshot = Some(PendingScreenshot {
+                                site_idx,
+                                png_bytes: png_cb.clone(),
+                                dib_bytes: dib_cb.clone(),
+                                prompt: prompt_cb.clone(),
+                                auto_submit,
+                                created_at: Instant::now(),
+                            });
+                            core.pending_fallback_dib = None;
+                        }
+                        if unsafe { wv_cb.Navigate(&HSTRING::from(home_cb.as_str())) }.is_err() {
+                            if let Ok(mut core) = rc_cb.try_borrow_mut() {
+                                core.pending_screenshot = None;
+                            }
+                            dispatch_screenshot_script(
+                                &rc_cb,
+                                &wv_cb,
                                 ctrl_hwnd,
-                                WM_APP_HOST_SCREENSHOT_FALLBACK,
+                                &png_cb,
+                                dib_cb.clone(),
+                                prompt_cb.as_deref(),
                                 0,
-                                0,
+                                auto_submit,
                             );
                         }
                     }
                     Ok(())
                 },
             ));
-            let js = HSTRING::from(script);
-            if let Err(err) = unsafe { webview.ExecuteScript(PCWSTR(js.as_ptr()), &handler) } {
-                crate::trace(&format!("Screenshot: 注入调用失败: {err:?}"));
-                crate::screenshot::write_dib_to_clipboard(&dib_bytes);
-                unsafe {
-                    PostMessageW(ctrl_hwnd, WM_APP_HOST_SCREENSHOT_FALLBACK, 0, 0);
+            if unsafe { webview.ExecuteScript(PCWSTR(trigger_js.as_ptr()), &handler) }.is_err() {
+                let mut core = self.core.borrow_mut();
+                if let Some(s) = core.sessions.get_mut(site_idx) {
+                    s.nav_completed = false;
                 }
+                drop(core);
+                let _ = unsafe { webview.Navigate(&HSTRING::from(home_url.as_str())) };
             }
             return;
         }
@@ -2120,28 +2384,35 @@ impl PanelHost {
         core.pending_fallback_dib = None;
     }
 
-    pub fn send_text_to_site(&mut self, site_idx: usize, text: String, auto_submit: bool) {
-        let (webview, ctrl_hwnd, was_suspended) = {
+    pub fn send_text_to_site(
+        &mut self,
+        site_idx: usize,
+        text: String,
+        auto_submit: bool,
+        new_chat: bool,
+    ) {
+        let (ready_info, ctrl_hwnd) = {
             let mut core = self.core.borrow_mut();
             let ctrl_hwnd = core.controller_hwnd;
             let ready = core.sessions.get(site_idx).and_then(|session| {
                 if session.webview.is_some() && session.nav_completed {
-                    session
-                        .webview
-                        .clone()
-                        .map(|wv| (wv, session.suspended || session.suspending))
+                    session.webview.clone().map(|wv| {
+                        (
+                            wv,
+                            session.url.clone(),
+                            session.suspended || session.suspending,
+                        )
+                    })
                 } else {
                     None
                 }
             });
-            if let Some((wv, suspended)) = ready {
+            if ready.is_some() {
                 core.pending_text_prompt = None;
-                (Some(wv), ctrl_hwnd, suspended)
-            } else {
-                (None, ctrl_hwnd, false)
             }
+            (ready, ctrl_hwnd)
         };
-        if let Some(webview) = webview {
+        if let Some((webview, home_url, was_suspended)) = ready_info {
             if was_suspended {
                 if let Ok(core3) = webview.cast::<ICoreWebView2_3>() {
                     unsafe {
@@ -2154,28 +2425,74 @@ impl PanelHost {
                     session.suspending = false;
                 }
             }
-            let script = text_inject_script(&text, 0, auto_submit);
-            let text_for_handler = text.clone();
+            if !new_chat {
+                dispatch_text_script(&self.core, &webview, ctrl_hwnd, text, 0, auto_submit);
+                return;
+            }
+            let rc_cb = self.core.clone();
+            let wv_cb = webview.clone();
+            let home_cb = home_url.clone();
+            let text_cb = text;
+            let trigger_js = HSTRING::from(new_chat_trigger_script(&home_url));
             let handler = ExecuteScriptCompletedHandler::create(Box::new(
-                move |hr: windows::core::Result<()>,
-                      result: String|
-                      -> windows::core::Result<()> {
-                    if hr.is_err() || result != "\"ok\"" {
-                        crate::selection::write_text_to_clipboard(&text_for_handler);
-                        unsafe {
-                            PostMessageW(ctrl_hwnd, WM_APP_HOST_TEXT_FALLBACK, 0, 0);
+                move |hr: windows::core::Result<()>, result: String| -> windows::core::Result<()> {
+                    if hr.is_ok() && result == "\"ready\"" {
+                        dispatch_text_script(
+                            &rc_cb,
+                            &wv_cb,
+                            ctrl_hwnd,
+                            text_cb.clone(),
+                            0,
+                            auto_submit,
+                        );
+                    } else if hr.is_ok() && result == "\"spa\"" {
+                        crate::trace("Selection: 已通过 SPA 触发新会话，延迟注入文本");
+                        dispatch_text_script(
+                            &rc_cb,
+                            &wv_cb,
+                            ctrl_hwnd,
+                            text_cb.clone(),
+                            420,
+                            auto_submit,
+                        );
+                    } else {
+                        crate::trace("Selection: 回退跳转站点首页以新开会话");
+                        if let Ok(mut core) = rc_cb.try_borrow_mut() {
+                            if let Some(s) = core.sessions.get_mut(site_idx) {
+                                s.nav_completed = false;
+                            }
+                            core.pending_text_prompt = Some(PendingTextPrompt {
+                                site_idx,
+                                text: text_cb.clone(),
+                                auto_submit,
+                                created_at: Instant::now(),
+                            });
+                            core.pending_fallback_text = None;
+                        }
+                        if unsafe { wv_cb.Navigate(&HSTRING::from(home_cb.as_str())) }.is_err() {
+                            if let Ok(mut core) = rc_cb.try_borrow_mut() {
+                                core.pending_text_prompt = None;
+                            }
+                            dispatch_text_script(
+                                &rc_cb,
+                                &wv_cb,
+                                ctrl_hwnd,
+                                text_cb.clone(),
+                                0,
+                                auto_submit,
+                            );
                         }
                     }
                     Ok(())
                 },
             ));
-            let js = HSTRING::from(script);
-            if let Err(err) = unsafe { webview.ExecuteScript(PCWSTR(js.as_ptr()), &handler) } {
-                crate::trace(&format!("Selection: 文本注入调用失败: {err:?}"));
-                crate::selection::write_text_to_clipboard(&text);
-                unsafe {
-                    PostMessageW(ctrl_hwnd, WM_APP_HOST_TEXT_FALLBACK, 0, 0);
+            if unsafe { webview.ExecuteScript(PCWSTR(trigger_js.as_ptr()), &handler) }.is_err() {
+                let mut core = self.core.borrow_mut();
+                if let Some(s) = core.sessions.get_mut(site_idx) {
+                    s.nav_completed = false;
                 }
+                drop(core);
+                let _ = unsafe { webview.Navigate(&HSTRING::from(home_url.as_str())) };
             }
             return;
         }

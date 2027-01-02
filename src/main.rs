@@ -1069,6 +1069,12 @@ impl AppState {
             update_ini_key(
                 &self.cfg_path,
                 "Behavior",
+                "PromptNewChat",
+                bool_ini(res.prompt_new_chat),
+            );
+            update_ini_key(
+                &self.cfg_path,
+                "Behavior",
                 "PauseOnFullscreen",
                 bool_ini(res.pause_on_fullscreen),
             );
@@ -1145,6 +1151,7 @@ impl AppState {
             self.cfg.anim_style = res.anim_style;
             self.cfg.anim_duration_ms = res.anim_duration_ms;
             self.cfg.prompt_auto_send = res.prompt_auto_send;
+            self.cfg.prompt_new_chat = res.prompt_new_chat;
             self.cfg.pause_on_fullscreen = res.pause_on_fullscreen;
             self.cfg.keep_open_when_focused = res.keep_open_when_focused;
             self.cfg.auto_focus_on_show = res.auto_focus_on_show;
@@ -2339,6 +2346,7 @@ impl AppState {
                 &self.cfg.sites,
                 &site_names,
                 default_target_idx,
+                self.cfg.prompt_new_chat,
                 self.mon.dpi,
             );
             match outcome {
@@ -2346,6 +2354,7 @@ impl AppState {
                     prompt,
                     target_site_idx,
                     from_quick_prompt,
+                    new_chat,
                 } => {
                     let target_idx = target_site_idx
                         .filter(|&i| i < self.cfg.sites.len())
@@ -2369,7 +2378,7 @@ impl AppState {
                     }
                     self.switch_site(target_idx, true);
                     if let Some(host) = &mut self.host {
-                        host.send_text_to_site(target_idx, payload, auto_submit);
+                        host.send_text_to_site(target_idx, payload, auto_submit, new_chat);
                     }
                     self.screenshot_active = false;
                     return;
@@ -2393,6 +2402,7 @@ impl AppState {
             &self.cfg.sites,
             &site_names,
             default_target_idx,
+            self.cfg.prompt_new_chat,
             self.mon.dpi,
         );
         self.screenshot_active = false;
@@ -2439,6 +2449,7 @@ impl AppState {
                     shot.dib_bytes,
                     shot.prompt,
                     auto_submit,
+                    shot.new_chat,
                 );
             }
         } else {

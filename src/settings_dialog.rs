@@ -1,8 +1,8 @@
 use crate::config::{
     default_screenshot_prompts, format_dimension, format_horizontal_pos, format_pct_value,
     hotkey_from_vk, is_valid_global_hotkey, normalize_hot_zone, parse_hotkey, AnimStyle, Config,
-    Dimension, ExternalLinkMode, HorizontalPos, HostType, HotkeySpec, ScreenshotPrompt, SiteEntry,
-    Theme, ThemePref,
+    Dimension, ExternalLinkMode, HorizontalPos, HostType, HotkeySpec, PromptNewChatMode,
+    ScreenshotPrompt, SiteEntry, Theme, ThemePref,
 };
 use crate::dav_sync;
 use crate::focus::force_foreground_window;
@@ -102,6 +102,7 @@ pub struct SettingsDialogResult {
     pub screenshot_target_site: String,
     pub screenshot_prompts: Vec<ScreenshotPrompt>,
     pub prompt_auto_send: bool,
+    pub prompt_new_chat: bool,
     pub sites: Vec<SiteEntry>,
     pub pause_on_fullscreen: bool,
     pub keep_open_when_focused: bool,
@@ -166,6 +167,7 @@ const ID_PM_LIST: i32 = 325;
 const ID_PM_NAME: i32 = 326;
 const ID_PM_TARGET: i32 = 327;
 const ID_PM_TEXT: i32 = 328;
+const ID_PM_NEW_CHAT: i32 = 329;
 const PM_WINDOW_CLASS: &str = "TopPeekPromptManager";
 const ID_SH_CLEAR: i32 = 330;
 const ID_SH_LIST: i32 = 331;
@@ -401,6 +403,7 @@ struct SettingsState {
     manage_prompts_btn: HWND,
     manage_site_hotkeys_btn: HWND,
     prompt_auto_send_cb: HWND,
+    prompt_new_chat_cb: HWND,
     pause_cb: HWND,
     keep_open_cb: HWND,
     auto_focus_cb: HWND,
@@ -3654,13 +3657,14 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
         let cb_y0 = y0 + scale(172, dpi);
         let checkboxes = [
             ("点击快捷提示词后自动回车发送", cfg.prompt_auto_send),
+            ("截图/划词发送前默认新开空白会话", cfg.prompt_new_chat),
             ("全屏应用时暂停顶部触发", cfg.pause_on_fullscreen),
             ("面板获得焦点时阻止自动收起", cfg.keep_open_when_focused),
             ("弹出或切站时自动聚焦网页输入框", cfg.auto_focus_on_show),
             ("启动时自动预加载默认站点", cfg.preload_default_site),
             ("开机时自动启动 TopPeek", initial_autostart),
         ];
-        let mut cb_hwnds: [HWND; 6] = [null_mut(); 6];
+        let mut cb_hwnds: [HWND; 7] = [null_mut(); 7];
         for (i, (text, checked)) in checkboxes.iter().enumerate() {
             let cb = mk_check(
                 st,
@@ -3675,13 +3679,14 @@ unsafe fn ensure_page_built(state_ptr: *mut SettingsState, page: usize) {
             cb_hwnds[i] = cb;
         }
         st.prompt_auto_send_cb = cb_hwnds[0];
-        st.pause_cb = cb_hwnds[1];
-        st.keep_open_cb = cb_hwnds[2];
-        st.auto_focus_cb = cb_hwnds[3];
-        st.preload_cb = cb_hwnds[4];
-        st.autostart_cb = cb_hwnds[5];
+        st.prompt_new_chat_cb = cb_hwnds[1];
+        st.pause_cb = cb_hwnds[2];
+        st.keep_open_cb = cb_hwnds[3];
+        st.auto_focus_cb = cb_hwnds[4];
+        st.preload_cb = cb_hwnds[5];
+        st.autostart_cb = cb_hwnds[6];
 
-        let ext_y = cb_y0 + 6 * scale(26, dpi) + scale(6, dpi);
+        let ext_y = cb_y0 + 7 * scale(26, dpi) + scale(6, dpi);
         let ext_lbl_w = scale(96, dpi);
         let ext_label = mk_static(
             dlg,
@@ -4369,6 +4374,7 @@ pub fn show_settings_dialog(
             manage_prompts_btn: null_mut(),
             manage_site_hotkeys_btn: null_mut(),
             prompt_auto_send_cb: null_mut(),
+            prompt_new_chat_cb: null_mut(),
             pause_cb: null_mut(),
             keep_open_cb: null_mut(),
             auto_focus_cb: null_mut(),
@@ -5327,6 +5333,11 @@ unsafe fn collect_result(state: &SettingsState, cfg: &Config) -> SettingsDialogR
             checkbox_checked(state, state.prompt_auto_send_cb)
         } else {
             cfg.prompt_auto_send
+        },
+        prompt_new_chat: if page2_built {
+            checkbox_checked(state, state.prompt_new_chat_cb)
+        } else {
+            cfg.prompt_new_chat
         },
         sites: state.sites_draft.clone(),
         // 复选框按创建顺序存放在 controls 里不便反查，这里直接读取 state 中保存的句柄。
@@ -6649,6 +6660,7 @@ struct PromptManagerState {
     list: HWND,
     name_edit: HWND,
     target_combo: HWND,
+    new_chat_combo: HWND,
     text_edit: HWND,
     site_names: Vec<String>,
     prompts: Vec<ScreenshotPrompt>,
@@ -6656,8 +6668,25 @@ struct PromptManagerState {
     syncing: bool,
     btn_tags: Vec<*mut SubDlgHoverTag>,
     combo_tag: *mut SubDlgComboTag,
+    new_chat_combo_tag: *mut SubDlgComboTag,
     done: bool,
     result: Option<Vec<ScreenshotPrompt>>,
+}
+
+fn pm_item_badge_text(item: &ScreenshotPrompt) -> Option<String> {
+    let site = item
+        .target_site
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    match (site, item.new_chat) {
+        (Some(s), PromptNewChatMode::FollowDefault) => Some(s.to_string()),
+        (Some(s), PromptNewChatMode::NewChat) => Some(format!("{s} · 新")),
+        (Some(s), PromptNewChatMode::CurrentChat) => Some(format!("{s} · 续")),
+        (None, PromptNewChatMode::FollowDefault) => None,
+        (None, PromptNewChatMode::NewChat) => Some("新会话".to_string()),
+        (None, PromptNewChatMode::CurrentChat) => Some("当前会话".to_string()),
+    }
 }
 
 fn pm_list_item_text(item: &ScreenshotPrompt) -> String {
@@ -6667,13 +6696,8 @@ fn pm_list_item_text(item: &ScreenshotPrompt) -> String {
     } else {
         label
     };
-    if let Some(site) = item
-        .target_site
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        format!("{base}  [{site}]")
+    if let Some(badge) = pm_item_badge_text(item) {
+        format!("{base}  [{badge}]")
     } else {
         base.to_string()
     }
@@ -6718,12 +6742,20 @@ unsafe fn pm_load_selected(state: &mut PromptManagerState) {
             .map(|idx| idx + 1)
             .unwrap_or(0);
         combo_select(state.target_combo, sel);
+        let nc_sel = match item.new_chat {
+            PromptNewChatMode::FollowDefault => 0,
+            PromptNewChatMode::NewChat => 1,
+            PromptNewChatMode::CurrentChat => 2,
+        };
+        combo_select(state.new_chat_combo, nc_sel);
     } else {
         SetWindowTextW(state.name_edit, to_wide("").as_ptr());
         SetWindowTextW(state.text_edit, to_wide("").as_ptr());
         combo_select(state.target_combo, 0);
+        combo_select(state.new_chat_combo, 0);
     }
     InvalidateRect(state.target_combo, null_mut(), 0);
+    InvalidateRect(state.new_chat_combo, null_mut(), 0);
     state.syncing = false;
 }
 
@@ -6794,11 +6826,31 @@ unsafe fn pm_sync_target(state: &mut PromptManagerState) {
     pm_refresh_list_row(state, idx);
 }
 
+unsafe fn pm_sync_new_chat(state: &mut PromptManagerState) {
+    if state.syncing || state.new_chat_combo.is_null() {
+        return;
+    }
+    let Some(idx) = state.selected else {
+        return;
+    };
+    if idx >= state.prompts.len() {
+        return;
+    }
+    state.prompts[idx].new_chat = match combo_index(state.new_chat_combo) {
+        1 => PromptNewChatMode::NewChat,
+        2 => PromptNewChatMode::CurrentChat,
+        _ => PromptNewChatMode::FollowDefault,
+    };
+    InvalidateRect(state.new_chat_combo, null_mut(), 0);
+    pm_refresh_list_row(state, idx);
+}
+
 unsafe fn pm_sync_current(state: &mut PromptManagerState) {
     if state.syncing
         || state.name_edit.is_null()
         || state.text_edit.is_null()
         || state.target_combo.is_null()
+        || state.new_chat_combo.is_null()
     {
         return;
     }
@@ -6815,6 +6867,11 @@ unsafe fn pm_sync_current(state: &mut PromptManagerState) {
         None
     } else {
         state.site_names.get(combo_sel - 1).cloned()
+    };
+    state.prompts[idx].new_chat = match combo_index(state.new_chat_combo) {
+        1 => PromptNewChatMode::NewChat,
+        2 => PromptNewChatMode::CurrentChat,
+        _ => PromptNewChatMode::FollowDefault,
     };
     pm_refresh_list_row(state, idx);
 }
@@ -6888,12 +6945,8 @@ unsafe extern "system" fn prompt_manager_proc(
                     } else {
                         item.label.trim()
                     };
-                    let badge = item
-                        .target_site
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(|s| (s, true));
+                    let badge_owned = pm_item_badge_text(item);
+                    let badge = badge_owned.as_deref().map(|s| (s, true));
                     subdlg_paint_list_card(
                         state.pal,
                         state.sidebar_brush,
@@ -7062,6 +7115,10 @@ unsafe extern "system" fn prompt_manager_proc(
                 pm_sync_target(state);
                 return 0;
             }
+            if notify == CBN_SELCHANGE && ctrl == state.new_chat_combo {
+                pm_sync_new_chat(state);
+                return 0;
+            }
             if notify == LBN_SELCHANGE && ctrl == state.list {
                 let cur = SendMessageW(state.list, LB_GETCURSEL, 0, 0);
                 state.selected = if cur >= 0 && (cur as usize) < state.prompts.len() {
@@ -7079,6 +7136,7 @@ unsafe extern "system" fn prompt_manager_proc(
                         label: "新提示词".to_string(),
                         prompt: String::new(),
                         target_site: None,
+                        new_chat: PromptNewChatMode::FollowDefault,
                     });
                     state.selected = Some(state.prompts.len() - 1);
                     pm_refresh_list(state);
@@ -7170,6 +7228,7 @@ unsafe extern "system" fn prompt_manager_proc(
                                 .map(str::trim)
                                 .filter(|s| !s.is_empty())
                                 .map(|s| s.to_string()),
+                            new_chat: item.new_chat,
                         })
                         .collect::<Vec<_>>();
                     state.result = Some(cleaned);
@@ -7238,6 +7297,7 @@ unsafe fn show_prompt_manager_dialog(
         list: null_mut(),
         name_edit: null_mut(),
         target_combo: null_mut(),
+        new_chat_combo: null_mut(),
         text_edit: null_mut(),
         site_names: site_names.to_vec(),
         prompts: initial.to_vec(),
@@ -7245,6 +7305,7 @@ unsafe fn show_prompt_manager_dialog(
         syncing: true,
         btn_tags: Vec::new(),
         combo_tag: null_mut(),
+        new_chat_combo_tag: null_mut(),
         done: false,
         result: None,
     });
@@ -7374,15 +7435,28 @@ unsafe fn show_prompt_manager_dialog(
 
     let name_label = mk_static(hwnd, "按钮名称", right_x, name_label_y, right_w, label_h);
     apply_font(name_label, st.small_font);
+    let col_gap = scale(10, dpi);
+    let col_w = ((right_w - col_gap) / 2).max(scale(80, dpi));
+    let right_col_x = right_x + col_w + col_gap;
+    let right_col_w = (right_w - col_w - col_gap).max(scale(80, dpi));
     let target_label = mk_static(
         hwnd,
         "目标站点（可选）",
         right_x,
         target_label_y,
-        right_w,
+        col_w,
         label_h,
     );
     apply_font(target_label, st.small_font);
+    let new_chat_label = mk_static(
+        hwnd,
+        "会话方式",
+        right_col_x,
+        target_label_y,
+        right_col_w,
+        label_h,
+    );
+    apply_font(new_chat_label, st.small_font);
     let prompt_label = mk_static(
         hwnd,
         "提示词内容",
@@ -7463,7 +7537,7 @@ unsafe fn show_prompt_manager_dialog(
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | (CBS_DROPDOWNLIST as u32),
         right_x,
         target_combo_y,
-        right_w,
+        col_w,
         box_h + scale(26, dpi) * (combo_items.len().min(8) as i32 + 1),
         hwnd,
         ID_PM_TARGET as isize as HWND,
@@ -7498,6 +7572,50 @@ unsafe fn show_prompt_manager_dialog(
         st.combo_tag = ctag;
     }
     st.target_combo = target_combo;
+
+    let new_chat_items = ["跟随默认", "始终新开会话", "始终当前会话"];
+    let new_chat_combo = CreateWindowExW(
+        0,
+        to_wide("COMBOBOX").as_ptr(),
+        null_mut(),
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | (CBS_DROPDOWNLIST as u32),
+        right_col_x,
+        target_combo_y,
+        right_col_w,
+        box_h + scale(26, dpi) * 4,
+        hwnd,
+        ID_PM_NEW_CHAT as isize as HWND,
+        hinst,
+        null_mut(),
+    );
+    if !new_chat_combo.is_null() {
+        for item in &new_chat_items {
+            let wide = to_wide(item);
+            SendMessageW(new_chat_combo, CB_ADDSTRING, 0, wide.as_ptr() as LPARAM);
+        }
+        apply_font(new_chat_combo, st.font);
+        if let Some(set) = theme_fn {
+            let class = to_wide("DarkMode_CFD");
+            set(new_chat_combo, class.as_ptr(), null_mut());
+        }
+        let old_proc = GetWindowLongPtrW(new_chat_combo, GWLP_WNDPROC);
+        let ctag = Box::into_raw(Box::new(SubDlgComboTag {
+            old_proc,
+            hovered: false,
+            tracking: false,
+            dpi,
+            font: st.font,
+            pal,
+        }));
+        SetWindowLongPtrW(new_chat_combo, GWLP_USERDATA, ctag as isize);
+        SetWindowLongPtrW(
+            new_chat_combo,
+            GWLP_WNDPROC,
+            subdlg_combo_proc as *const () as isize,
+        );
+        st.new_chat_combo_tag = ctag;
+    }
+    st.new_chat_combo = new_chat_combo;
 
     let text_inset = scale(6, dpi);
     let prompt_edit = CreateWindowExW(
@@ -7662,6 +7780,9 @@ unsafe fn show_prompt_manager_dialog(
     }
     if !state.combo_tag.is_null() {
         drop(Box::from_raw(state.combo_tag));
+    }
+    if !state.new_chat_combo_tag.is_null() {
+        drop(Box::from_raw(state.new_chat_combo_tag));
     }
     DeleteObject(state.font);
     DeleteObject(state.bold_font);
