@@ -260,6 +260,9 @@ struct ToolbarPalette {
     prompt_hover: u32,
     active_bg: u32,
     active_border: u32,
+    new_chat_bg: u32,
+    new_chat_border: u32,
+    new_chat_icon: u32,
     divider: u32,
     confirm_bg: u32,
     confirm_fg: u32,
@@ -279,6 +282,9 @@ fn toolbar_palette(theme: Theme) -> ToolbarPalette {
             prompt_hover: argb(255, 235, 234, 230),
             active_bg: argb(255, 239, 239, 237),
             active_border: argb(255, 224, 62, 62),
+            new_chat_bg: argb(255, 235, 242, 255),
+            new_chat_border: argb(255, 78, 134, 245),
+            new_chat_icon: argb(255, 52, 110, 230),
             divider: argb(255, 233, 233, 231),
             confirm_bg: argb(255, 47, 46, 42),
             confirm_fg: argb(255, 255, 255, 255),
@@ -295,6 +301,9 @@ fn toolbar_palette(theme: Theme) -> ToolbarPalette {
             prompt_hover: argb(255, 62, 62, 62),
             active_bg: argb(255, 58, 58, 58),
             active_border: argb(255, 255, 107, 107),
+            new_chat_bg: argb(255, 38, 52, 78),
+            new_chat_border: argb(255, 108, 160, 255),
+            new_chat_icon: argb(255, 128, 178, 255),
             divider: argb(255, 55, 55, 55),
             confirm_bg: argb(255, 230, 229, 227),
             confirm_fg: argb(255, 32, 32, 32),
@@ -1311,7 +1320,8 @@ unsafe fn draw_toolbar_background(g: *mut GpGraphics, state: &OverlayState) {
             (BarAction::ToolRect, Tool::Rect)
                 | (BarAction::ToolArrow, Tool::Arrow)
                 | (BarAction::ToolMosaic, Tool::Mosaic)
-        ) || (button.action == BarAction::ToggleNewChat && state.new_chat);
+        );
+        let new_chat_active = button.action == BarAction::ToggleNewChat && state.new_chat;
         let disabled = button.action == BarAction::Undo && state.annotations.is_empty();
         let hovered = !disabled && state.hover_action == Some(button.action);
         let menu_open = !matches!(&state.site_menu_mode, SiteMenuMode::Closed);
@@ -1320,6 +1330,15 @@ unsafe fn draw_toolbar_background(g: *mut GpGraphics, state: &OverlayState) {
             draw_round_rect(g, &button.rect, button_radius, Some(bg), None, 0.0);
         } else if button.action == BarAction::Confirm {
             draw_round_rect(g, &button.rect, confirm_radius, Some(pal.confirm_bg), None, 0.0);
+        } else if new_chat_active {
+            draw_round_rect(
+                g,
+                &button.rect,
+                button_radius,
+                Some(pal.new_chat_bg),
+                Some(pal.new_chat_border),
+                stroke_w,
+            );
         } else if active {
             draw_round_rect(
                 g,
@@ -1435,7 +1454,7 @@ unsafe fn draw_toolbar_icons(g: *mut GpGraphics, state: &OverlayState) {
             }
             BarAction::ToggleNewChat => {
                 let color = if state.new_chat {
-                    pal.active_border
+                    pal.new_chat_icon
                 } else {
                     pal.icon_fg
                 };

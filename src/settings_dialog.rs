@@ -14,7 +14,7 @@ use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::GdiPlus::{
     FillModeAlternate, GdipAddPathArc, GdipClosePathFigure, GdipCreateFromHDC, GdipCreatePath,
     GdipCreatePen1, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics, GdipDeletePath,
@@ -29,13 +29,14 @@ use windows_sys::Win32::Graphics::Dwm::{
 };
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
-    CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC, GetStockObject,
-    GetTextExtentPoint32W, InvalidateRect, RedrawWindow, ReleaseDC, RoundRect, SelectObject,
-    SetBkColor, SetBkMode, SetTextColor, UpdateWindow, CLIP_DEFAULT_PRECIS,
-    DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
-    DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, FF_SWISS, FW_BOLD, FW_NORMAL, HBRUSH, HDC, HFONT,
-    NULL_BRUSH, NULL_PEN, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, RDW_ALLCHILDREN, RDW_ERASE,
-    RDW_INVALIDATE, RDW_UPDATENOW, SRCCOPY, TRANSPARENT,
+    CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC,
+    GetMonitorInfoW, GetStockObject, GetTextExtentPoint32W, InvalidateRect, MonitorFromRect,
+    RedrawWindow, ReleaseDC, RoundRect, SelectObject, SetBkColor, SetBkMode, SetTextColor,
+    UpdateWindow, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_END_ELLIPSIS,
+    DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, FF_SWISS, FW_BOLD, FW_NORMAL,
+    HBRUSH, HDC, HFONT, MONITORINFO, MONITOR_DEFAULTTONEAREST, NULL_BRUSH, NULL_PEN,
+    OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE,
+    RDW_UPDATENOW, SRCCOPY, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::UI::Controls::Dialogs::{
@@ -49,32 +50,35 @@ use windows_sys::Win32::UI::Controls::{
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, GetCapture, GetFocus, GetKeyState, ReleaseCapture, SetCapture, SetFocus,
     TrackMouseEvent, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK,
-    VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT,
+    VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F4, VK_HOME, VK_LWIN, VK_MENU, VK_RETURN,
+    VK_RWIN, VK_SHIFT, VK_SPACE, VK_UP,
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GetClientRect, GetDlgCtrlID, GetMessageW, GetParent, GetWindowLongPtrW, GetWindowRect,
-    GetWindowTextLengthW, GetWindowTextW, IsDialogMessageW, IsWindowVisible, KillTimer,
-    LoadCursorW, PostQuitMessage, RegisterClassExW, SendMessageW, SetCursor, SetTimer,
-    SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage, BM_CLICK,
-    BN_CLICKED, BS_OWNERDRAW, CBN_SELCHANGE, CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCURSEL,
-    CB_GETLBTEXT, CB_GETLBTEXTLEN, CB_RESETCONTENT, CB_SETCURSEL, CREATESTRUCTW, DLGC_WANTALLKEYS,
-    EC_LEFTMARGIN, EC_RIGHTMARGIN, EN_CHANGE, EN_KILLFOCUS, EN_SETFOCUS, ES_AUTOHSCROLL,
-    ES_AUTOVSCROLL, ES_MULTILINE, ES_NUMBER, ES_WANTRETURN, GWL_STYLE, GWLP_USERDATA, GWLP_WNDPROC,
-    IDCANCEL, IDC_ARROW, IDC_HAND, IDC_SIZENS, IDOK, IDYES, LB_ADDSTRING, LB_DELETESTRING,
-    LB_GETCOUNT, LB_GETCURSEL, LB_GETITEMHEIGHT, LB_GETITEMRECT, LB_GETTOPINDEX, LB_INSERTSTRING,
+    GetClientRect, GetCursorPos, GetDlgCtrlID, GetMessageW, GetParent, GetWindowLongPtrW,
+    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsDialogMessageW, IsWindowVisible,
+    KillTimer, LoadCursorW, PostQuitMessage, RegisterClassExW, SendMessageW, SetCursor,
+    SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
+    ShowWindow, TranslateMessage, BM_CLICK, BN_CLICKED, BS_OWNERDRAW, CBN_SELCHANGE,
+    CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCOUNT, CB_GETCURSEL, CB_GETLBTEXT, CB_GETLBTEXTLEN,
+    CB_RESETCONTENT, CB_SETCURSEL, CREATESTRUCTW, CS_DROPSHADOW, DLGC_WANTALLKEYS, EC_LEFTMARGIN,
+    EC_RIGHTMARGIN, EN_CHANGE, EN_KILLFOCUS, EN_SETFOCUS, ES_AUTOHSCROLL, ES_AUTOVSCROLL,
+    ES_MULTILINE, ES_NUMBER, ES_WANTRETURN, GWL_STYLE, GWLP_USERDATA, GWLP_WNDPROC, IDCANCEL,
+    IDC_ARROW, IDC_HAND, IDC_SIZENS, IDOK, IDYES, LB_ADDSTRING, LB_DELETESTRING, LB_GETCOUNT,
+    LB_GETCURSEL, LB_GETITEMHEIGHT, LB_GETITEMRECT, LB_GETTOPINDEX, LB_INSERTSTRING,
     LB_RESETCONTENT, LB_SETCURSEL, LB_SETITEMHEIGHT, LB_SETTOPINDEX, LBN_DBLCLK, LBN_SELCHANGE,
-    LBS_HASSTRINGS, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, LBS_OWNERDRAWFIXED, MB_DEFBUTTON2,
+    LBS_HASSTRINGS, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, LBS_OWNERDRAWFIXED, LWA_ALPHA, MB_DEFBUTTON2,
     MB_ICONERROR, MB_ICONINFORMATION, MB_ICONWARNING, MB_YESNO, MSG, MessageBoxW, SWP_NOACTIVATE,
-    SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNORMAL, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED,
-    WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_CTLCOLORBTN, WM_CTLCOLORDLG, WM_CTLCOLOREDIT,
-    WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DRAWITEM, WM_ERASEBKGND, WM_GETDLGCODE,
-    WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MEASUREITEM, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN, WM_SETCURSOR, WM_SETFOCUS,
-    WM_SETREDRAW, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW, WNDPROC,
-    WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_DLGMODALFRAME, WS_EX_TOPMOST,
-    WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNORMAL, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CANCELMODE,
+    WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_CTLCOLORBTN, WM_CTLCOLORDLG,
+    WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DRAWITEM, WM_ERASEBKGND,
+    WM_GETDLGCODE, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MEASUREITEM, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN,
+    WM_SETCURSOR, WM_SETFOCUS, WM_SETREDRAW, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    WM_TIMER, WNDCLASSEXW, WNDPROC, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_DLGMODALFRAME,
+    WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    WS_VSCROLL,
 };
 
 /// 设置窗口返回的完整配置草稿（保存时由 main.rs 写回 config.ini 并热生效）。
@@ -344,6 +348,8 @@ struct SettingsState {
     button_procs: Vec<(HWND, isize)>,
     combo_procs: Vec<(HWND, isize)>,
     combo_hover: Option<HWND>,
+    combo_open: Option<HWND>,
+    combo_closed_at: Option<(HWND, std::time::Instant)>,
     toggles: Vec<ToggleEntry>,
     toggle_procs: Vec<(HWND, isize)>,
     segs: Vec<SegControl>,
@@ -1371,6 +1377,35 @@ unsafe extern "system" fn combo_subclass_proc(
             InvalidateRect(hwnd, null_mut(), 0);
             0
         }
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+            if let Some((closed_hwnd, at)) = state.combo_closed_at {
+                if closed_hwnd == hwnd && at.elapsed().as_millis() < 220 {
+                    state.combo_closed_at = None;
+                    SetFocus(hwnd);
+                    InvalidateRect(hwnd, null_mut(), 0);
+                    return 0;
+                }
+            }
+            SetFocus(hwnd);
+            open_combo_popup(state_ptr, hwnd);
+            0
+        }
+        WM_KEYDOWN => {
+            let vk = wparam as u16;
+            let alt_down = (GetKeyState(VK_MENU as i32) as u16 & 0x8000) != 0;
+            if vk == VK_SPACE || vk == VK_F4 || (alt_down && (vk == VK_DOWN || vk == VK_UP)) {
+                open_combo_popup(state_ptr, hwnd);
+                return 0;
+            }
+            let r = call_old(msg, wparam, lparam);
+            InvalidateRect(hwnd, null_mut(), 0);
+            r
+        }
+        WM_MOUSEWHEEL => {
+            let r = call_old(msg, wparam, lparam);
+            InvalidateRect(hwnd, null_mut(), 0);
+            r
+        }
         WM_SETFOCUS | WM_KILLFOCUS => {
             let r = call_old(msg, wparam, lparam);
             InvalidateRect(hwnd, null_mut(), 0);
@@ -1385,6 +1420,684 @@ unsafe extern "system" fn combo_subclass_proc(
         }
         _ => call_old(msg, wparam, lparam),
     }
+}
+
+const COMBO_POPUP_CLASS: &str = "TopPeekComboPopup";
+const TIMER_COMBO_POPUP_ANIM: usize = 1;
+const COMBO_POPUP_ANIM_MS: f32 = 140.0;
+
+struct ComboPopupState {
+    items: Vec<String>,
+    sites: Option<Vec<SiteEntry>>,
+    selected: usize,
+    hover: Option<usize>,
+    scroll_top: usize,
+    max_visible: usize,
+    item_h: i32,
+    pad_x: i32,
+    pad_y: i32,
+    dpi: u32,
+    font: HFONT,
+    small_font: HFONT,
+    card_brush: HBRUSH,
+    text_col: u32,
+    muted_col: u32,
+    border_col: u32,
+    accent_col: u32,
+    hover_col: u32,
+    sel_col: u32,
+    popup_x: i32,
+    target_y: i32,
+    popup_w: i32,
+    target_h: i32,
+    start_h: i32,
+    open_upward: bool,
+    anim_start: Option<std::time::Instant>,
+    tracking_leave: bool,
+    chosen: Option<usize>,
+    done: bool,
+}
+
+unsafe fn ensure_combo_popup_class() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let hinst = GetModuleHandleW(null_mut());
+        let cls = to_wide(COMBO_POPUP_CLASS);
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_DROPSHADOW,
+            lpfnWndProc: Some(combo_popup_wnd_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: hinst,
+            hIcon: null_mut(),
+            hCursor: LoadCursorW(null_mut(), IDC_HAND),
+            hbrBackground: null_mut(),
+            lpszMenuName: null_mut(),
+            lpszClassName: cls.as_ptr(),
+            hIconSm: null_mut(),
+        };
+        RegisterClassExW(&wc);
+    });
+}
+
+unsafe fn combo_popup_hit_test(st: &ComboPopupState, y: i32) -> Option<usize> {
+    if y < st.pad_y {
+        return None;
+    }
+    let rel = (y - st.pad_y) / st.item_h.max(1);
+    if rel < 0 || (rel as usize) >= st.max_visible {
+        return None;
+    }
+    let idx = st.scroll_top + rel as usize;
+    if idx < st.items.len() {
+        Some(idx)
+    } else {
+        None
+    }
+}
+
+unsafe fn paint_combo_popup(hdc: HDC, hwnd: HWND, st: &ComboPopupState) {
+    let mut rc: RECT = std::mem::zeroed();
+    GetClientRect(hwnd, &mut rc);
+    let w = (rc.right - rc.left).max(1);
+    let h = (rc.bottom - rc.top).max(1);
+    let mem_dc = CreateCompatibleDC(hdc);
+    let bmp = CreateCompatibleBitmap(hdc, w, h);
+    if mem_dc.is_null() || bmp.is_null() {
+        if !bmp.is_null() {
+            DeleteObject(bmp);
+        }
+        if !mem_dc.is_null() {
+            DeleteDC(mem_dc);
+        }
+        return;
+    }
+    let old_bmp = SelectObject(mem_dc, bmp);
+    let full = RECT {
+        left: 0,
+        top: 0,
+        right: w,
+        bottom: h,
+    };
+    FillRect(mem_dc, &full, st.card_brush);
+
+    let dpi = st.dpi;
+    let scrollable = st.items.len() > st.max_visible;
+    let sb_reserve = if scrollable { scale(8, dpi) } else { 0 };
+    let row_l = st.pad_x;
+    let row_r = (w - st.pad_x - sb_reserve).max(row_l + 1);
+    let radius = scale(6, dpi) as f32;
+    let icon_sz = scale(16, dpi);
+    let has_sites = st.sites.is_some();
+    let check_w = scale(24, dpi);
+
+    // 阶段 1：纯 GDI+（行背景、站点图标、选中对勾、滚动条、细边框）
+    let mut g: *mut GpGraphics = null_mut();
+    if GdipCreateFromHDC(mem_dc, &mut g) == 0 && !g.is_null() {
+        GdipSetSmoothingMode(g, SmoothingModeHighQuality);
+        for vis in 0..st.max_visible {
+            let idx = st.scroll_top + vis;
+            if idx >= st.items.len() {
+                break;
+            }
+            let top = st.pad_y + (vis as i32) * st.item_h;
+            let bot = top + st.item_h;
+            if top >= h {
+                break;
+            }
+            let is_hover = st.hover == Some(idx);
+            let is_sel = st.selected == idx;
+            if is_hover || is_sel {
+                let bg = if is_hover && is_sel {
+                    blend_color(st.sel_col, st.hover_col, 0.35)
+                } else if is_hover {
+                    st.hover_col
+                } else {
+                    st.sel_col
+                };
+                let mut path: *mut GpPath = null_mut();
+                if GdipCreatePath(FillModeAlternate, &mut path) == 0 && !path.is_null() {
+                    add_round_rect_path(
+                        path,
+                        row_l as f32,
+                        (top + 1) as f32,
+                        (row_r - row_l).max(1) as f32,
+                        (st.item_h - 2).max(1) as f32,
+                        radius,
+                    );
+                    let mut fill: *mut GpSolidFill = null_mut();
+                    if GdipCreateSolidFill(colorref_to_argb(bg), &mut fill) == 0 && !fill.is_null()
+                    {
+                        GdipFillPath(g, fill as *mut GpBrush, path);
+                        GdipDeleteBrush(fill as *mut GpBrush);
+                    }
+                    GdipDeletePath(path);
+                }
+            }
+            if let Some(sites) = &st.sites {
+                if let Some(site) = sites.get(idx) {
+                    let ix = row_l + scale(8, dpi);
+                    let iy = top + (st.item_h - icon_sz) / 2;
+                    let irc = RECT {
+                        left: ix,
+                        top: iy,
+                        right: ix + icon_sz,
+                        bottom: iy + icon_sz,
+                    };
+                    crate::tab_switcher::draw_site_icon_badge(mem_dc, g, site, &irc, st.small_font);
+                }
+            }
+            if is_sel {
+                let u = dpi as f32 / 96.0;
+                let mut pen: *mut GpPen = null_mut();
+                if GdipCreatePen1(
+                    colorref_to_argb(st.accent_col),
+                    (1.5 * u).max(1.3),
+                    UnitPixel,
+                    &mut pen,
+                ) == 0
+                    && !pen.is_null()
+                {
+                    GdipSetPenStartCap(pen, LineCapRound);
+                    GdipSetPenEndCap(pen, LineCapRound);
+                    GdipSetPenLineJoin(pen, LineJoinRound);
+                    let cx = (row_r - scale(13, dpi)) as f32;
+                    let cy = (top + bot) as f32 * 0.5;
+                    let pts = [
+                        PointF {
+                            X: cx - 3.8 * u,
+                            Y: cy + 0.2 * u,
+                        },
+                        PointF {
+                            X: cx - 1.0 * u,
+                            Y: cy + 3.0 * u,
+                        },
+                        PointF {
+                            X: cx + 4.2 * u,
+                            Y: cy - 3.0 * u,
+                        },
+                    ];
+                    GdipDrawLines(g, pen, pts.as_ptr(), pts.len() as i32);
+                    GdipDeletePen(pen);
+                }
+            }
+        }
+        if scrollable && h > st.pad_y * 2 + 8 {
+            let track_h = (h - st.pad_y * 2) as f32;
+            let thumb_h = ((st.max_visible as f32 / st.items.len() as f32) * track_h)
+                .max(scale(18, dpi) as f32)
+                .min(track_h);
+            let max_scroll = (st.items.len() - st.max_visible).max(1) as f32;
+            let thumb_y = st.pad_y as f32 + (st.scroll_top as f32 / max_scroll) * (track_h - thumb_h);
+            let thumb_w = scale(3, dpi).max(2) as f32;
+            let thumb_x = (w - scale(5, dpi)) as f32;
+            let mut path: *mut GpPath = null_mut();
+            if GdipCreatePath(FillModeAlternate, &mut path) == 0 && !path.is_null() {
+                add_round_rect_path(path, thumb_x, thumb_y, thumb_w, thumb_h, thumb_w * 0.5);
+                let thumb_col = blend_color(st.border_col, st.muted_col, 0.45);
+                let mut fill: *mut GpSolidFill = null_mut();
+                if GdipCreateSolidFill(colorref_to_argb(thumb_col), &mut fill) == 0
+                    && !fill.is_null()
+                {
+                    GdipFillPath(g, fill as *mut GpBrush, path);
+                    GdipDeleteBrush(fill as *mut GpBrush);
+                }
+                GdipDeletePath(path);
+            }
+        }
+        GdipDeleteGraphics(g);
+    }
+
+    // 阶段 2：纯 GDI 绘制行文本（确保不在 GpGraphics 存活期调用 GDI）
+    SetBkMode(mem_dc, TRANSPARENT as i32);
+    let old_f = SelectObject(mem_dc, st.font);
+    SetTextColor(mem_dc, st.text_col);
+    let text_l = if has_sites {
+        row_l + scale(31, dpi)
+    } else {
+        row_l + scale(10, dpi)
+    };
+    let text_r = (row_r - check_w).max(text_l + 4);
+    for vis in 0..st.max_visible {
+        let idx = st.scroll_top + vis;
+        if idx >= st.items.len() {
+            break;
+        }
+        let top = st.pad_y + (vis as i32) * st.item_h;
+        if top >= h {
+            break;
+        }
+        let mut wide = to_wide(&st.items[idx]);
+        let mut trc = RECT {
+            left: text_l,
+            top,
+            right: text_r,
+            bottom: top + st.item_h,
+        };
+        DrawTextW(
+            mem_dc,
+            wide.as_mut_ptr(),
+            -1,
+            &mut trc,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+        );
+    }
+    SelectObject(mem_dc, old_f);
+
+    BitBlt(hdc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY);
+    SelectObject(mem_dc, old_bmp);
+    DeleteObject(bmp);
+    DeleteDC(mem_dc);
+}
+
+unsafe extern "system" fn combo_popup_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_CREATE {
+        let cs = &*(lparam as *const CREATESTRUCTW);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
+        return 0;
+    }
+    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut ComboPopupState;
+    if ptr.is_null() {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+    let st = &mut *ptr;
+    match msg {
+        WM_ERASEBKGND => 1,
+        WM_SETCURSOR => {
+            SetCursor(LoadCursorW(null_mut(), IDC_HAND));
+            1
+        }
+        WM_TIMER if wparam == TIMER_COMBO_POPUP_ANIM => {
+            let Some(start) = st.anim_start else {
+                KillTimer(hwnd, TIMER_COMBO_POPUP_ANIM);
+                return 0;
+            };
+            let t = (start.elapsed().as_secs_f32() * 1000.0 / COMBO_POPUP_ANIM_MS).clamp(0.0, 1.0);
+            let eased = 1.0 - (1.0 - t).powi(3);
+            let cur_h = (st.start_h as f32 + (st.target_h - st.start_h) as f32 * eased)
+                .round()
+                .clamp(1.0, st.target_h as f32) as i32;
+            let slide = ((1.0 - eased) * scale(7, st.dpi) as f32).round() as i32;
+            let cur_y = if st.open_upward {
+                (st.target_y + st.target_h) - cur_h + slide
+            } else {
+                st.target_y - slide
+            };
+            let alpha = (24.0 + 231.0 * eased).round().clamp(24.0, 255.0) as u8;
+            SetWindowPos(
+                hwnd,
+                null_mut(),
+                st.popup_x,
+                cur_y,
+                st.popup_w,
+                cur_h,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
+            InvalidateRect(hwnd, null_mut(), 0);
+            if t >= 1.0 {
+                st.anim_start = None;
+                KillTimer(hwnd, TIMER_COMBO_POPUP_ANIM);
+                SetWindowPos(
+                    hwnd,
+                    null_mut(),
+                    st.popup_x,
+                    st.target_y,
+                    st.popup_w,
+                    st.target_h,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+                SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+                InvalidateRect(hwnd, null_mut(), 0);
+            }
+            0
+        }
+        WM_MOUSEMOVE => {
+            if !st.tracking_leave {
+                let mut tme: TRACKMOUSEEVENT = std::mem::zeroed();
+                tme.cbSize = std::mem::size_of::<TRACKMOUSEEVENT>() as u32;
+                tme.dwFlags = TME_LEAVE;
+                tme.hwndTrack = hwnd;
+                TrackMouseEvent(&mut tme);
+                st.tracking_leave = true;
+            }
+            let y = ((lparam >> 16) as i16) as i32;
+            let hit = combo_popup_hit_test(st, y);
+            if hit != st.hover {
+                st.hover = hit;
+                InvalidateRect(hwnd, null_mut(), 0);
+            }
+            0
+        }
+        WM_MOUSELEAVE => {
+            st.tracking_leave = false;
+            if st.hover.is_some() {
+                st.hover = None;
+                InvalidateRect(hwnd, null_mut(), 0);
+            }
+            0
+        }
+        WM_MOUSEWHEEL => {
+            if st.items.len() > st.max_visible {
+                let delta = ((wparam >> 16) as i16) as i32;
+                let max_scroll = st.items.len() - st.max_visible;
+                let next = if delta > 0 {
+                    st.scroll_top.saturating_sub(1)
+                } else {
+                    (st.scroll_top + 1).min(max_scroll)
+                };
+                if next != st.scroll_top {
+                    st.scroll_top = next;
+                    InvalidateRect(hwnd, null_mut(), 0);
+                }
+            }
+            0
+        }
+        WM_LBUTTONUP => {
+            let y = ((lparam >> 16) as i16) as i32;
+            if let Some(idx) = combo_popup_hit_test(st, y) {
+                st.chosen = Some(idx);
+            }
+            st.done = true;
+            0
+        }
+        WM_KEYDOWN => {
+            let vk = wparam as u16;
+            let cur = st.hover.unwrap_or(st.selected);
+            match vk {
+                VK_ESCAPE => {
+                    st.done = true;
+                }
+                VK_RETURN | VK_SPACE => {
+                    st.chosen = Some(cur);
+                    st.done = true;
+                }
+                VK_UP | VK_DOWN | VK_HOME | VK_END if !st.items.is_empty() => {
+                    let next = match vk {
+                        VK_UP => cur.saturating_sub(1),
+                        VK_DOWN => (cur + 1).min(st.items.len() - 1),
+                        VK_HOME => 0,
+                        VK_END => st.items.len() - 1,
+                        _ => cur,
+                    };
+                    st.hover = Some(next);
+                    if next < st.scroll_top {
+                        st.scroll_top = next;
+                    } else if next >= st.scroll_top + st.max_visible {
+                        st.scroll_top = next + 1 - st.max_visible;
+                    }
+                    InvalidateRect(hwnd, null_mut(), 0);
+                }
+                _ => {}
+            }
+            0
+        }
+        WM_ACTIVATE => {
+            if (wparam & 0xFFFF) as u32 == WA_INACTIVE {
+                st.done = true;
+            }
+            0
+        }
+        WM_CANCELMODE | WM_CLOSE => {
+            st.done = true;
+            0
+        }
+        WM_PAINT => {
+            let mut ps: PAINTSTRUCT = std::mem::zeroed();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            paint_combo_popup(hdc, hwnd, st);
+            EndPaint(hwnd, &ps);
+            0
+        }
+        WM_DESTROY => {
+            KillTimer(hwnd, TIMER_COMBO_POPUP_ANIM);
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+unsafe fn open_combo_popup(state_ptr: *mut SettingsState, combo: HWND) {
+    let state = &mut *state_ptr;
+    if state.combo_open.is_some() {
+        return;
+    }
+    let count = SendMessageW(combo, CB_GETCOUNT, 0, 0);
+    if count <= 0 {
+        return;
+    }
+    let mut items = Vec::with_capacity(count as usize);
+    for i in 0..count {
+        let len = SendMessageW(combo, CB_GETLBTEXTLEN, i as usize, 0);
+        if len > 0 {
+            let mut buf = vec![0u16; len as usize + 1];
+            let n = SendMessageW(combo, CB_GETLBTEXT, i as usize, buf.as_mut_ptr() as LPARAM);
+            items.push(String::from_utf16_lossy(&buf[..n.max(0) as usize]));
+        } else {
+            items.push(String::new());
+        }
+    }
+    let selected = SendMessageW(combo, CB_GETCURSEL, 0, 0)
+        .max(0)
+        .min(count - 1) as usize;
+    let sites = if combo == state.screenshot_target_combo {
+        Some(state.sites_draft.clone())
+    } else {
+        None
+    };
+
+    let mut anchor: RECT = std::mem::zeroed();
+    if GetWindowRect(combo, &mut anchor) == 0 {
+        return;
+    }
+    let dpi = state.dpi;
+    let item_h = scale(32, dpi);
+    let pad_x = scale(5, dpi);
+    let pad_y = scale(5, dpi);
+    let gap = scale(4, dpi);
+    let max_visible = items.len().min(8).max(1);
+    let target_h = pad_y * 2 + (max_visible as i32) * item_h;
+    let anchor_w = (anchor.right - anchor.left).max(scale(80, dpi));
+
+    // 按最长文本 + 图标 + 对勾余量自适应扩展下拉宽度（上限 +72 DIP）
+    let mut desired_w = anchor_w;
+    let hdc = GetDC(combo);
+    if !hdc.is_null() {
+        let old_f = SelectObject(hdc, state.font);
+        let extra = pad_x * 2
+            + if sites.is_some() {
+                scale(31, dpi)
+            } else {
+                scale(10, dpi)
+            }
+            + scale(28, dpi)
+            + if items.len() > max_visible {
+                scale(10, dpi)
+            } else {
+                0
+            };
+        for item in &items {
+            let wide = to_wide(item);
+            let mut sz = SIZE { cx: 0, cy: 0 };
+            if GetTextExtentPoint32W(hdc, wide.as_ptr(), (wide.len() - 1) as i32, &mut sz) != 0 {
+                desired_w = desired_w.max(sz.cx + extra);
+            }
+        }
+        SelectObject(hdc, old_f);
+        ReleaseDC(combo, hdc);
+    }
+    let popup_w = desired_w.min(anchor_w + scale(72, dpi));
+
+    let mut work = RECT {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+    };
+    let hmon = MonitorFromRect(&anchor, MONITOR_DEFAULTTONEAREST);
+    if !hmon.is_null() {
+        let mut mi: MONITORINFO = std::mem::zeroed();
+        mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(hmon, &mut mi) != 0 {
+            work = mi.rcWork;
+        }
+    }
+    let popup_w = popup_w.min((work.right - work.left - scale(16, dpi)).max(anchor_w));
+    let mut popup_x = anchor.left;
+    if popup_x + popup_w > work.right - scale(8, dpi) {
+        popup_x = (work.right - scale(8, dpi) - popup_w).max(work.left + scale(8, dpi));
+    }
+    let open_upward = anchor.bottom + gap + target_h > work.bottom - scale(8, dpi)
+        && anchor.top - gap - target_h >= work.top + scale(8, dpi);
+    let target_y = if open_upward {
+        anchor.top - gap - target_h
+    } else {
+        (anchor.bottom + gap).min((work.bottom - scale(8, dpi) - target_h).max(work.top + scale(8, dpi)))
+    };
+
+    let scroll_top = if items.len() > max_visible && selected >= max_visible {
+        (selected + 1 - max_visible).min(items.len() - max_visible)
+    } else {
+        0
+    };
+    let start_h = ((target_h as f32) * 0.58)
+        .round()
+        .max((item_h + pad_y * 2) as f32)
+        .min(target_h as f32) as i32;
+    let slide = scale(7, dpi);
+    let init_y = if open_upward {
+        (target_y + target_h) - start_h + slide
+    } else {
+        target_y - slide
+    };
+
+    ensure_combo_popup_class();
+    let mut popup_state = Box::new(ComboPopupState {
+        items,
+        sites,
+        selected,
+        hover: Some(selected),
+        scroll_top,
+        max_visible,
+        item_h,
+        pad_x,
+        pad_y,
+        dpi,
+        font: state.font,
+        small_font: state.small_font,
+        card_brush: state.card_brush,
+        text_col: state.text_col,
+        muted_col: state.muted_col,
+        border_col: state.border_col,
+        accent_col: state.accent_col,
+        hover_col: state.hover_col,
+        sel_col: state.sel_col,
+        popup_x,
+        target_y,
+        popup_w,
+        target_h,
+        start_h,
+        open_upward,
+        anim_start: Some(std::time::Instant::now()),
+        tracking_leave: false,
+        chosen: None,
+        done: false,
+    });
+    let popup_ptr: *mut ComboPopupState = &mut *popup_state;
+    let hinst = GetModuleHandleW(null_mut());
+    let popup = CreateWindowExW(
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
+        to_wide(COMBO_POPUP_CLASS).as_ptr(),
+        null_mut(),
+        WS_POPUP,
+        popup_x,
+        init_y,
+        popup_w,
+        start_h,
+        state.dlg,
+        null_mut(),
+        hinst,
+        popup_ptr as *const _,
+    );
+    if popup.is_null() {
+        return;
+    }
+
+    let dark: i32 = if state.is_dark { 1 } else { 0 };
+    let _ = DwmSetWindowAttribute(
+        popup,
+        DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+        &dark as *const _ as *const _,
+        std::mem::size_of::<i32>() as u32,
+    );
+    let corner: u32 = DWMWCP_ROUND as u32;
+    let _ = DwmSetWindowAttribute(
+        popup,
+        DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+        &corner as *const _ as *const _,
+        std::mem::size_of::<u32>() as u32,
+    );
+    let border = state.border_col;
+    let _ = DwmSetWindowAttribute(
+        popup,
+        DWMWA_BORDER_COLOR as u32,
+        &border as *const _ as *const _,
+        std::mem::size_of::<u32>() as u32,
+    );
+
+    state.combo_open = Some(combo);
+    InvalidateRect(combo, null_mut(), 0);
+    UpdateWindow(combo);
+
+    SetLayeredWindowAttributes(popup, 0, 24, LWA_ALPHA);
+    ShowWindow(popup, SW_SHOW);
+    SetTimer(popup, TIMER_COMBO_POPUP_ANIM, 10, None);
+
+    let mut msg: MSG = std::mem::zeroed();
+    while !popup_state.done {
+        let ret = GetMessageW(&mut msg, null_mut(), 0, 0);
+        if ret <= 0 {
+            if ret == 0 {
+                PostQuitMessage(msg.wParam as i32);
+            }
+            break;
+        }
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+
+    let chosen = popup_state.chosen;
+    DestroyWindow(popup);
+    state.combo_open = None;
+
+    if chosen.is_none() {
+        let mut cur_pt = POINT { x: 0, y: 0 };
+        if GetCursorPos(&mut cur_pt) != 0
+            && cur_pt.x >= anchor.left
+            && cur_pt.x <= anchor.right
+            && cur_pt.y >= anchor.top
+            && cur_pt.y <= anchor.bottom
+        {
+            state.combo_closed_at = Some((combo, std::time::Instant::now()));
+        }
+    }
+
+    if let Some(new_idx) = chosen {
+        if new_idx != selected {
+            SendMessageW(combo, CB_SETCURSEL, new_idx, 0);
+            let ctrl_id = GetDlgCtrlID(combo) as usize;
+            let wp = ((CBN_SELCHANGE as usize) << 16) | (ctrl_id & 0xFFFF);
+            SendMessageW(state.dlg, WM_COMMAND, wp, combo as LPARAM);
+        }
+    }
+    InvalidateRect(combo, null_mut(), 0);
+    UpdateWindow(combo);
 }
 
 unsafe fn paint_rounded_combo(hdc: HDC, hwnd: HWND, state: &SettingsState) {
@@ -1412,10 +2125,11 @@ unsafe fn paint_rounded_combo(hdc: HDC, hwnd: HWND, state: &SettingsState) {
     };
     FillRect(mem_dc, &local, state.card_brush);
 
-    let focused = GetFocus() == hwnd;
+    let opened = state.combo_open == Some(hwnd);
+    let focused = GetFocus() == hwnd || opened;
     let hovered = state.combo_hover == Some(hwnd);
     let dpi = state.dpi;
-    let fill_col = if hovered {
+    let fill_col = if hovered || opened {
         blend_color(state.card_col, state.hover_col, 0.5)
     } else {
         state.card_col
@@ -1426,6 +2140,13 @@ unsafe fn paint_rounded_combo(hdc: HDC, hwnd: HWND, state: &SettingsState) {
         blend_color(state.border_col, state.text_col, 0.22)
     } else {
         state.border_col
+    };
+
+    let sel = SendMessageW(hwnd, CB_GETCURSEL, 0, 0);
+    let site_opt = if hwnd == state.screenshot_target_combo && sel >= 0 {
+        state.sites_draft.get(sel as usize)
+    } else {
+        None
     };
 
     let mut g: *mut GpGraphics = null_mut();
@@ -1455,7 +2176,19 @@ unsafe fn paint_rounded_combo(hdc: HDC, hwnd: HWND, state: &SettingsState) {
             }
             GdipDeletePath(path);
         }
-        // 右侧矢量 ⌄ 箭头
+        if let Some(site) = site_opt {
+            let icon_sz = scale(16, dpi);
+            let ix = scale(9, dpi);
+            let iy = (h - icon_sz) / 2;
+            let irc = RECT {
+                left: ix,
+                top: iy,
+                right: ix + icon_sz,
+                bottom: iy + icon_sz,
+            };
+            crate::tab_switcher::draw_site_icon_badge(mem_dc, g, site, &irc, state.small_font);
+        }
+        // 右侧矢量 ⌄ / ⌃ 箭头（展开时翻转向上）
         let pen_w = 1.3 * (dpi as f32 / 96.0);
         let mut apen: *mut GpPen = null_mut();
         if GdipCreatePen1(colorref_to_argb(state.muted_col), pen_w, UnitPixel, &mut apen) == 0
@@ -1468,27 +2201,43 @@ unsafe fn paint_rounded_combo(hdc: HDC, hwnd: HWND, state: &SettingsState) {
             let cy = (h as f32) * 0.5;
             let aw = 3.6 * (dpi as f32 / 96.0);
             let ah = 2.0 * (dpi as f32 / 96.0);
-            let pts = [
-                PointF {
-                    X: cx - aw,
-                    Y: cy - ah,
-                },
-                PointF {
-                    X: cx,
-                    Y: cy + ah,
-                },
-                PointF {
-                    X: cx + aw,
-                    Y: cy - ah,
-                },
-            ];
+            let pts = if opened {
+                [
+                    PointF {
+                        X: cx - aw,
+                        Y: cy + ah,
+                    },
+                    PointF {
+                        X: cx,
+                        Y: cy - ah,
+                    },
+                    PointF {
+                        X: cx + aw,
+                        Y: cy + ah,
+                    },
+                ]
+            } else {
+                [
+                    PointF {
+                        X: cx - aw,
+                        Y: cy - ah,
+                    },
+                    PointF {
+                        X: cx,
+                        Y: cy + ah,
+                    },
+                    PointF {
+                        X: cx + aw,
+                        Y: cy - ah,
+                    },
+                ]
+            };
             GdipDrawLines(g, apen, pts.as_ptr(), pts.len() as i32);
             GdipDeletePen(apen);
         }
         GdipDeleteGraphics(g);
     }
 
-    let sel = SendMessageW(hwnd, CB_GETCURSEL, 0, 0);
     let label = if sel >= 0 {
         let len = SendMessageW(hwnd, CB_GETLBTEXTLEN, sel as usize, 0);
         if len > 0 {
@@ -1505,10 +2254,15 @@ unsafe fn paint_rounded_combo(hdc: HDC, hwnd: HWND, state: &SettingsState) {
     let old_f = SelectObject(mem_dc, state.font);
     SetTextColor(mem_dc, state.text_col);
     let mut wide = to_wide(&label);
+    let text_left = if site_opt.is_some() {
+        scale(31, dpi)
+    } else {
+        scale(10, dpi)
+    };
     let mut trc = RECT {
-        left: scale(10, dpi),
+        left: text_left,
         top: 0,
-        right: (w - scale(24, dpi)).max(scale(10, dpi)),
+        right: (w - scale(24, dpi)).max(text_left),
         bottom: h,
     };
     DrawTextW(
@@ -4313,6 +5067,8 @@ pub fn show_settings_dialog(
             button_procs: Vec::new(),
             combo_procs: Vec::new(),
             combo_hover: None,
+            combo_open: None,
+            combo_closed_at: None,
             toggles: Vec::new(),
             toggle_procs: Vec::new(),
             segs: Vec::new(),
