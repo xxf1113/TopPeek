@@ -72,14 +72,14 @@ var
 begin
   Wnd := FindWindowByClassName('TopHoverPanelController');
   if Wnd <> 0 then
-  begin
     PostMessage(Wnd, $0010, 0, 0);
-    for I := 0 to 19 do
-    begin
-      Sleep(100);
-      if FindWindowByClassName('TopHoverPanelController') = 0 then
-        Exit;
-    end;
+  // 等待主进程彻底退出并释放单实例互斥体（避免窗口关闭后 WebView2 清理期仍占用 TopPeek.exe 文件锁）
+  for I := 0 to 39 do
+  begin
+    if (FindWindowByClassName('TopHoverPanelController') = 0) and
+       (not CheckForMutexes('Local\TopHoverPanel_SingleInstance_v1')) then
+      Exit;
+    Sleep(100);
   end;
 end;
 
@@ -108,9 +108,17 @@ end;
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   DataDir: String;
+  RunVal, ExpectedExe: String;
 begin
   if CurUninstallStep = usUninstall then
-    RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'TopPeek');
+  begin
+    if RegQueryStringValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'TopPeek', RunVal) then
+    begin
+      ExpectedExe := LowerCase(ExpandConstant('{app}\TopPeek.exe'));
+      if Pos(ExpectedExe, LowerCase(RunVal)) > 0 then
+        RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'TopPeek');
+    end;
+  end;
   if (CurUninstallStep = usPostUninstall) and (not UninstallSilent) then
   begin
     DataDir := ExpandConstant('{localappdata}\TopPeek');

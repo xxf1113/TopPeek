@@ -847,6 +847,21 @@ unsafe fn paint_menu(hdc: HDC, data: &MenuWindowData) {
         small: bool,
         center: bool,
     }
+    // ---------- 阶段 0：预测量徽章文字宽度（严禁在 GpGraphics 存活期调用 GDI） ----------
+    let badge_widths: Vec<i32> = data
+        .items
+        .iter()
+        .map(|item| match item {
+            MenuItem::Action {
+                badge: Some(btxt), ..
+            }
+            | MenuItem::Submenu {
+                badge: Some(btxt), ..
+            } => measure_text_width(mem_dc, session.small_font, btxt) + scale(12, dpi),
+            _ => 0,
+        })
+        .collect();
+
     let mut text_tasks: Vec<TextTask> = Vec::new();
 
     // ---------- 阶段 1：纯 GDI+ ----------
@@ -1010,8 +1025,7 @@ unsafe fn paint_menu(hdc: HDC, data: &MenuWindowData) {
                     }
                     let mut text_right = rc.right - scale(10, dpi);
                     if let Some(btxt) = badge {
-                        let bw = measure_text_width(mem_dc, session.small_font, btxt)
-                            + scale(12, dpi);
+                        let bw = badge_widths.get(i).copied().unwrap_or(0);
                         let bh = scale(20, dpi);
                         let br = text_right;
                         let bl = br - bw;
@@ -1084,8 +1098,7 @@ unsafe fn paint_menu(hdc: HDC, data: &MenuWindowData) {
 
                     let mut text_right = rc.right - scale(22, dpi);
                     if let Some(btxt) = badge {
-                        let bw = measure_text_width(mem_dc, session.small_font, btxt)
-                            + scale(12, dpi);
+                        let bw = badge_widths.get(i).copied().unwrap_or(0);
                         let bh = scale(20, dpi);
                         let br = text_right;
                         let bl = br - bw;

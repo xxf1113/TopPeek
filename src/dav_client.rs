@@ -738,14 +738,27 @@ pub fn put_config_backup(
     let fallback_dir = format!("{}{CONFIG_BACKUP_DIR}/", folder.path);
     let target_dir = match ensure_dir(&client, &primary_dir) {
         Ok(()) => primary_dir,
-        Err(err) if err.contains("HTTP 403") && primary_dir != fallback_dir => {
+        Err(err)
+            if (err.contains("HTTP 403")
+                || err.contains("HTTP 404")
+                || err.contains("HTTP 409"))
+                && primary_dir != fallback_dir =>
+        {
             ensure_dir(&client, &fallback_dir)?;
-            fallback_dir
+            fallback_dir.clone()
         }
         Err(err) => return Err(err),
     };
     let remote_path = format!("{target_dir}{file_name}");
-    put_raw(&client, &remote_path, body)?;
+    if let Err(err) = put_raw(&client, &remote_path, body) {
+        if err.contains("HTTP 403") && target_dir != fallback_dir {
+            ensure_dir(&client, &fallback_dir)?;
+            let fb_path = format!("{fallback_dir}{file_name}");
+            put_raw(&client, &fb_path, body)?;
+            return Ok(format_remote_url(&folder, &fb_path));
+        }
+        return Err(err);
+    }
     Ok(format_remote_url(&folder, &remote_path))
 }
 
@@ -768,11 +781,15 @@ pub fn get_config_backup(
     if fallback_dir != primary_dir {
         dir_candidates.push(fallback_dir);
     }
+    let mut last_err: Option<String> = None;
     for dir_path in dir_candidates {
         let encoded_dir = encode_path(&dir_path);
         let xml_bytes = match client.request("PROPFIND", &encoded_dir, 2 * MIB) {
             Ok(bytes) => bytes,
-            Err(err) if err.contains("HTTP 404") => continue,
+            Err(err) if err.contains("HTTP 404") || err.contains("HTTP 403") => {
+                last_err = Some(err);
+                continue;
+            }
             Err(err) => return Err(err),
         };
         let Ok(xml) = String::from_utf8(xml_bytes) else {
@@ -792,6 +809,13 @@ pub fn get_config_backup(
             Ok(bytes) => return Ok((bytes, format_remote_url(&folder, &remote_path))),
             Err(err) if err.contains("HTTP 404") => continue,
             Err(err) => return Err(err),
+        }
+    }
+    if let Some(err) = last_err {
+        if err.contains("HTTP 403") {
+            return Err(format!(
+                "WebDAV 访问 {CONFIG_BACKUP_DIR}/ 被拒绝（{err}），请检查账号目录权限。"
+            ));
         }
     }
     Err(format!(

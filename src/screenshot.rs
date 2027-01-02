@@ -19,10 +19,10 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::Graphics::GdiPlus::{
     CombineModeReplace, FillModeAlternate, FillModeWinding, GdipAddPathArc, GdipClosePathFigure,
-    GdipCreateBitmapFromHBITMAP, GdipCreateFromHDC, GdipCreatePath, GdipCreatePen1,
+    GdipCreateBitmapFromScan0, GdipCreateFromHDC, GdipCreatePath, GdipCreatePen1,
     GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics, GdipDeletePath, GdipDeletePen,
     GdipDisposeImage, GdipDrawArc, GdipDrawLine, GdipDrawLines, GdipDrawPath, GdipDrawRectangleI,
-    GdipFillPath, GdipFillPolygonI, GdipFillRectangleI, GdipResetClip, GdipSaveImageToFile,
+    GdipFillPath, GdipFillPolygonI, GdipFillRectangleI, GdipResetClip, GdipSaveImageToStream,
     GdipSetClipRectI, GdipSetPenEndCap, GdipSetPenLineJoin, GdipSetPenStartCap, GdipSetSmoothingMode,
     GpBitmap, GpBrush, GpGraphics, GpImage, GpPath, GpPen, GpSolidFill, LineCapRound, LineJoinRound,
     Point as GpPoint, PointF as GpPointF, SmoothingModeAntiAlias, UnitPixel,
@@ -41,10 +41,80 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     RegisterClassExW, SetCursor, SetForegroundWindow, SetWindowLongPtrW, ShowWindow, TranslateMessage,
     CREATESTRUCTW, CS_DBLCLKS, GWLP_USERDATA, IDC_CROSS, IDC_HAND, IDC_SIZEALL, IDC_SIZENESW,
     IDC_SIZENWSE, MSG, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN, SW_SHOW, WM_CLOSE, WM_CREATE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN,
-    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT,
-    WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    SM_YVIRTUALSCREEN, SW_SHOW, WM_CAPTURECHANGED, WM_CLOSE, WM_CREATE, WM_DESTROY, WM_ERASEBKGND,
+    WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
+
+#[link(name = "ole32")]
+extern "system" {
+    fn CreateStreamOnHGlobal(
+        hglobal: *mut c_void,
+        fdeleteonrelease: i32,
+        ppstm: *mut *mut c_void,
+    ) -> i32;
+    fn GetHGlobalFromStream(pstm: *mut c_void, phglobal: *mut *mut c_void) -> i32;
+}
+
+unsafe fn encode_bgra_to_png_memory(bits: *const u8, w: i32, h: i32) -> Option<Vec<u8>> {
+    const PIXEL_FORMAT_32BPP_ARGB: i32 = 0x0026_200A;
+    if bits.is_null() || w <= 0 || h <= 0 {
+        return None;
+    }
+    let mut bitmap: *mut GpBitmap = null_mut();
+    let stride = w.checked_mul(4)?;
+    if GdipCreateBitmapFromScan0(w, h, stride, PIXEL_FORMAT_32BPP_ARGB, bits, &mut bitmap) != 0
+        || bitmap.is_null()
+    {
+        return None;
+    }
+    let mut stream: *mut c_void = null_mut();
+    if CreateStreamOnHGlobal(null_mut(), 1, &mut stream) != 0 || stream.is_null() {
+        GdipDisposeImage(bitmap as *mut GpImage);
+        return None;
+    }
+    let status = GdipSaveImageToStream(
+        bitmap as *mut GpImage,
+        stream,
+        &PNG_ENCODER_CLSID,
+        null(),
+    );
+    GdipDisposeImage(bitmap as *mut GpImage);
+
+    let out = if status == 0 {
+        // COM IStream::Seek (vtable index 5) with STREAM_SEEK_CUR (1) returns exact written size.
+        let vtbl = *(stream as *const *const *const c_void);
+        let seek_fn: unsafe extern "system" fn(*mut c_void, i64, u32, *mut u64) -> i32 =
+            std::mem::transmute(*vtbl.add(5));
+        let mut size: u64 = 0;
+        if seek_fn(stream, 0, 1, &mut size) == 0 && size > 0 {
+            let mut hglobal: *mut c_void = null_mut();
+            if GetHGlobalFromStream(stream, &mut hglobal) == 0 && !hglobal.is_null() {
+                let ptr = GlobalLock(hglobal) as *const u8;
+                if !ptr.is_null() {
+                    let bytes = std::slice::from_raw_parts(ptr, size as usize).to_vec();
+                    GlobalUnlock(hglobal);
+                    Some(bytes)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    // COM IUnknown::Release (vtable index 2); fDeleteOnRelease=1 frees the backing HGLOBAL.
+    let vtbl = *(stream as *const *const *const c_void);
+    let release_fn: unsafe extern "system" fn(*mut c_void) -> u32 =
+        std::mem::transmute(*vtbl.add(2));
+    release_fn(stream);
+    out
+}
 
 const OVERLAY_CLASS: &str = "TopPeekScreenshotOverlay";
 const CF_DIB: u32 = 8;
@@ -1150,6 +1220,7 @@ unsafe fn draw_arrow(
     end: POINT,
     offset_x: i32,
     offset_y: i32,
+    dpi: u32,
 ) {
     let sx = (start.x + offset_x) as f32;
     let sy = (start.y + offset_y) as f32;
@@ -1161,16 +1232,19 @@ unsafe fn draw_arrow(
     if len < 0.5 {
         return;
     }
-    GdipDrawLine(g, pen, sx, sy, ex, ey);
+    let ux = dx / len;
+    let uy = dy / len;
+    let max_head = scalef(12.0, dpi).max(8.0);
+    let head_len = max_head.min(len);
+    let base_x = ex - ux * head_len;
+    let base_y = ey - uy * head_len;
+    if len > head_len {
+        GdipDrawLine(g, pen, sx, sy, base_x, base_y);
+    }
     if brush.is_null() {
         return;
     }
-    let ux = dx / len;
-    let uy = dy / len;
-    let head_len = 12.0_f32.min(len);
-    let base_x = ex - ux * head_len;
-    let base_y = ey - uy * head_len;
-    let half = 12.0 * 26.0_f32.to_radians().tan();
+    let half = head_len * 26.0_f32.to_radians().tan();
     let nx = -uy;
     let ny = ux;
     let points = [
@@ -1197,6 +1271,7 @@ unsafe fn draw_annotations(
     offset_x: i32,
     offset_y: i32,
     clip: RECT,
+    dpi: u32,
 ) {
     if annotations.is_empty() && preview.is_none() {
         return;
@@ -1212,8 +1287,9 @@ unsafe fn draw_annotations(
         clip.bottom - clip.top,
         CombineModeReplace,
     );
+    let pen_w = scalef(2.5, dpi).max(2.0);
     let mut pen: *mut GpPen = null_mut();
-    if GdipCreatePen1(ANNOTATION_RED, 2.5, UnitPixel, &mut pen) != 0 || pen.is_null() {
+    if GdipCreatePen1(ANNOTATION_RED, pen_w, UnitPixel, &mut pen) != 0 || pen.is_null() {
         return;
     }
     let mut brush: *mut GpSolidFill = null_mut();
@@ -1240,6 +1316,7 @@ unsafe fn draw_annotations(
                     *end,
                     offset_x,
                     offset_y,
+                    dpi,
                 );
             }
             Annotation::Mosaic { .. } => {}
@@ -1824,10 +1901,12 @@ unsafe fn paint_overlay(hwnd: HWND, state: &OverlayState) {
         let bounds = monitor_rect_for_point(state.vx, state.vy, state.vw, state.vh, client_pt);
         let cx = bounds.left + ((bounds.right - bounds.left) - cap_w) / 2;
         let cy = bounds.top + scale(22, state.dpi);
+        let margin = scale(8, state.dpi);
+        let hint_left = cx.clamp(bounds.left + margin, (bounds.right - cap_w - margin).max(bounds.left + margin));
         let hint_rc = RECT {
-            left: cx.clamp(bounds.left + scale(8, state.dpi), (bounds.right - cap_w - scale(8, state.dpi)).max(bounds.left)),
+            left: hint_left,
             top: cy,
-            right: (cx + cap_w).min(bounds.right - scale(8, state.dpi)),
+            right: (hint_left + cap_w).min(bounds.right - margin),
             bottom: cy + cap_h,
         };
         let mut g: *mut GpGraphics = null_mut();
@@ -1890,7 +1969,7 @@ unsafe fn paint_overlay(hwnd: HWND, state: &OverlayState) {
         let mut g: *mut GpGraphics = null_mut();
         if GdipCreateFromHDC(state.buf_dc, &mut g) == 0 && !g.is_null() {
             GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
-            draw_annotations(g, &state.annotations, preview.as_ref(), 0, 0, sel);
+            draw_annotations(g, &state.annotations, preview.as_ref(), 0, 0, sel, state.dpi);
             if let Some(Annotation::Mosaic { rect }) = preview.as_ref() {
                 let w = rect.right - rect.left;
                 let h = rect.bottom - rect.top;
@@ -1986,22 +2065,32 @@ unsafe fn paint_overlay(hwnd: HWND, state: &OverlayState) {
                 draw_toolbar_background(g, state);
                 draw_toolbar_icons(g, state);
             }
-            draw_size_capsule_background(g, state, sel);
-            if state.phase == Phase::Editing {
-                draw_site_menu_background(g, state);
-            }
             GdipDeleteGraphics(g);
         }
-    }
 
-    if state.phase == Phase::Editing {
-        draw_toolbar_text(state);
-    }
-    if let Some(sel) = current_selection(state) {
+        // 严格按 Z-order 分层绘制（先底后顶，每层 GDI+ 完毕立即释放再绘 GDI 文字），
+        // 避免工具栏/尺寸胶囊文字穿透站点下拉菜单背景。
+        if state.phase == Phase::Editing {
+            draw_toolbar_text(state);
+        }
+
+        let mut g_cap: *mut GpGraphics = null_mut();
+        if GdipCreateFromHDC(state.buf_dc, &mut g_cap) == 0 && !g_cap.is_null() {
+            GdipSetSmoothingMode(g_cap, SmoothingModeAntiAlias);
+            draw_size_capsule_background(g_cap, state, sel);
+            GdipDeleteGraphics(g_cap);
+        }
         draw_size_capsule_text(state, sel);
-    }
-    if state.phase == Phase::Editing {
-        draw_site_menu_text(state);
+
+        if state.phase == Phase::Editing && !matches!(state.site_menu_mode, SiteMenuMode::Closed) {
+            let mut g_menu: *mut GpGraphics = null_mut();
+            if GdipCreateFromHDC(state.buf_dc, &mut g_menu) == 0 && !g_menu.is_null() {
+                GdipSetSmoothingMode(g_menu, SmoothingModeAntiAlias);
+                draw_site_menu_background(g_menu, state);
+                GdipDeleteGraphics(g_menu);
+            }
+            draw_site_menu_text(state);
+        }
     }
 
     BitBlt(hdc, 0, 0, w, h, state.buf_dc, 0, 0, SRCCOPY);
@@ -2133,6 +2222,12 @@ unsafe fn handle_bar_action(hwnd: HWND, state: &mut OverlayState, action: BarAct
                         .site_names
                         .iter()
                         .position(|name| name == target_name)
+                        .or_else(|| {
+                            state
+                                .site_names
+                                .iter()
+                                .position(|name| name.eq_ignore_ascii_case(target_name))
+                        })
                     {
                         state.selected_site_idx = site_idx;
                     }
@@ -2498,6 +2593,14 @@ unsafe extern "system" fn overlay_wnd_proc(
             }
             0
         }
+        WM_CAPTURECHANGED => {
+            if (lparam as HWND) != hwnd {
+                state.drag_mode = DragMode::None;
+                state.drag_start = None;
+                InvalidateRect(hwnd, null_mut(), 0);
+            }
+            0
+        }
         WM_CLOSE => {
             cancel_overlay(hwnd, state);
             0
@@ -2612,6 +2715,7 @@ pub fn capture_region_interactive(
             DeleteDC(desk_dc);
             return None;
         }
+        GdiFlush();
         let desk = DeskSnapshot {
             dc: desk_dc,
             bmp: desk_bmp,
@@ -2655,6 +2759,7 @@ pub fn capture_region_interactive(
         if BitBlt(dim.dc, 0, 0, vw, vh, desk.dc, 0, 0, SRCCOPY) == 0 {
             return None;
         }
+        GdiFlush();
         let dim_len = (vw as usize)
             .saturating_mul(vh as usize)
             .saturating_mul(4);
@@ -2913,15 +3018,21 @@ pub fn capture_region_interactive(
                         right: cw,
                         bottom: ch,
                     },
+                    dpi,
                 );
                 GdipDeleteGraphics(g);
             }
         }
         GdiFlush();
 
+        // 统一将 32bpp 像素 Alpha 置为 0xFF，避免标注区 0xFF 与桌面区 0x00 混杂导致粘贴到 Chromium/Telegram/Office 时底图发黑透明。
         let stride = cw as usize * 4;
         let pixel_len = stride * ch as usize;
-        let pixels = std::slice::from_raw_parts(bits as *const u8, pixel_len);
+        let pixels_mut = std::slice::from_raw_parts_mut(bits as *mut u8, pixel_len);
+        for px in pixels_mut.chunks_exact_mut(4) {
+            px[3] = 0xFF;
+        }
+        let pixels: &[u8] = pixels_mut;
         let mut dib_bytes = Vec::with_capacity(40 + pixel_len);
         push_u32(&mut dib_bytes, 40);
         push_i32(&mut dib_bytes, cw);
@@ -2942,33 +3053,7 @@ pub fn capture_region_interactive(
         let png_bytes = if copy_only {
             Vec::new()
         } else {
-            let tmp_path = std::env::temp_dir().join(format!(
-                "toppeek_shot_{}.png",
-                std::process::id()
-            ));
-            let _ = std::fs::remove_file(&tmp_path);
-            let mut bitmap: *mut GpBitmap = null_mut();
-            let encoded = if GdipCreateBitmapFromHBITMAP(section.bmp, null_mut(), &mut bitmap) == 0
-                && !bitmap.is_null()
-            {
-                let path_wide = wide(&tmp_path.to_string_lossy());
-                let status = GdipSaveImageToFile(
-                    bitmap as *mut GpImage,
-                    path_wide.as_ptr(),
-                    &PNG_ENCODER_CLSID,
-                    null(),
-                );
-                GdipDisposeImage(bitmap as *mut GpImage);
-                if status == 0 {
-                    std::fs::read(&tmp_path).ok()
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
-            let _ = std::fs::remove_file(&tmp_path);
-            encoded?
+            encode_bgra_to_png_memory(bits as *const u8, cw, ch)?
         };
 
         Some(CapturedScreenshot {

@@ -613,7 +613,7 @@ fn capture_via_clipboard() -> Option<String> {
         let data = new_text?;
         let text = String::from_utf16_lossy(&data);
         let trimmed = text.trim();
-        if trimmed.chars().count() >= 2 {
+        if is_meaningful_selection(trimmed) {
             Some(trimmed.to_string())
         } else {
             None
@@ -628,9 +628,17 @@ pub fn capture_selected_text() -> Option<String> {
     capture_via_clipboard()
 }
 
-// ---------------------------------------------------------------------------
-// 光标旁现代圆角解读卡片
-// ---------------------------------------------------------------------------
+fn is_meaningful_selection(trimmed: &str) -> bool {
+    let mut chars = trimmed.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if chars.next().is_some() {
+        return true;
+    }
+    // 允许单个非 ASCII 字符（例如查单个汉字、公式符号），避免误过滤单字解读。
+    !first.is_ascii()
+}
 
 const fn rgb(r: u8, g: u8, b: u8) -> u32 {
     (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
@@ -1315,7 +1323,17 @@ fn send_prompt_by_index(state: &mut CardState, idx: usize) -> bool {
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        if let Some(pos) = state.site_names.iter().position(|n| n == name) {
+        if let Some(pos) = state
+            .site_names
+            .iter()
+            .position(|n| n == name)
+            .or_else(|| {
+                state
+                    .site_names
+                    .iter()
+                    .position(|n| n.eq_ignore_ascii_case(name))
+            })
+        {
             target = pos;
         }
     }
@@ -2048,9 +2066,26 @@ pub fn show_selection_card(
     site_names: &[String],
     default_target_idx: usize,
     default_new_chat: bool,
-    dpi: u32,
+    fallback_dpi: u32,
 ) -> SelectionCardOutcome {
     unsafe {
+        let dpi = {
+            use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+            let mut pt: POINT = std::mem::zeroed();
+            let mut resolved = fallback_dpi.max(96);
+            if GetCursorPos(&mut pt) != 0 {
+                let hmon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+                if !hmon.is_null() {
+                    let mut dx = 0u32;
+                    let mut dy = 0u32;
+                    if GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) == 0 && dx >= 72
+                    {
+                        resolved = dx;
+                    }
+                }
+            }
+            resolved
+        };
         let hinst = GetModuleHandleW(null_mut());
         let cls = to_wide(CARD_CLASS);
         let mut wc: WNDCLASSEXW = std::mem::zeroed();

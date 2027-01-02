@@ -331,24 +331,27 @@ pub fn show_site_dialog(
 
         let hinst = GetModuleHandleW(null_mut());
         let class_name = to_wide("TopHoverPanelSiteDialog");
-
-        let mut wc: WNDCLASSEXW = std::mem::zeroed();
-        wc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
-        wc.lpfnWndProc = Some(site_dialog_proc);
-        wc.hInstance = hinst;
-        wc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
-        wc.hbrBackground = CreateSolidBrush(bg_col);
-        wc.lpszClassName = class_name.as_ptr();
-        RegisterClassExW(&wc);
-
         let hk_cls = to_wide(SITE_HK_BOX_CLASS);
-        let mut hwc: WNDCLASSEXW = std::mem::zeroed();
-        hwc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
-        hwc.lpfnWndProc = Some(site_hotkey_box_proc);
-        hwc.hInstance = hinst;
-        hwc.hCursor = LoadCursorW(null_mut(), IDC_HAND);
-        hwc.lpszClassName = hk_cls.as_ptr();
-        RegisterClassExW(&hwc);
+
+        static DIALOG_CLASSES: std::sync::Once = std::sync::Once::new();
+        DIALOG_CLASSES.call_once(|| {
+            let mut wc: WNDCLASSEXW = std::mem::zeroed();
+            wc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
+            wc.lpfnWndProc = Some(site_dialog_proc);
+            wc.hInstance = hinst;
+            wc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
+            wc.hbrBackground = null_mut();
+            wc.lpszClassName = class_name.as_ptr();
+            RegisterClassExW(&wc);
+
+            let mut hwc: WNDCLASSEXW = std::mem::zeroed();
+            hwc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
+            hwc.lpfnWndProc = Some(site_hotkey_box_proc);
+            hwc.hInstance = hinst;
+            hwc.hCursor = LoadCursorW(null_mut(), IDC_HAND);
+            hwc.lpszClassName = hk_cls.as_ptr();
+            RegisterClassExW(&hwc);
+        });
 
         let want_cw = scale(404, dpi);
         let want_ch = scale(330, dpi);
@@ -444,15 +447,34 @@ pub fn show_site_dialog(
         GetClientRect(dlg, &mut cr);
         let outer_w = want_cw + ((wr.right - wr.left) - (cr.right - cr.left));
         let outer_h = want_ch + ((wr.bottom - wr.top) - (cr.bottom - cr.top));
-        let mon = primary_monitor();
-        let x = anchor_x.clamp(
-            mon.work_left + 8,
-            (mon.work_right - outer_w - 8).max(mon.work_left),
-        );
-        let y = anchor_y.clamp(
-            mon.work_top + 8,
-            (mon.work_bottom - outer_h - 8).max(mon.work_top),
-        );
+        let work = {
+            use windows_sys::Win32::Foundation::POINT;
+            use windows_sys::Win32::Graphics::Gdi::{
+                GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+            };
+            let hmon = MonitorFromPoint(
+                POINT {
+                    x: anchor_x,
+                    y: anchor_y,
+                },
+                MONITOR_DEFAULTTONEAREST,
+            );
+            let mut mi: MONITORINFO = std::mem::zeroed();
+            mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            if !hmon.is_null() && GetMonitorInfoW(hmon, &mut mi) != 0 {
+                mi.rcWork
+            } else {
+                let mon = primary_monitor();
+                RECT {
+                    left: mon.work_left,
+                    top: mon.work_top,
+                    right: mon.work_right,
+                    bottom: mon.work_bottom,
+                }
+            }
+        };
+        let x = anchor_x.clamp(work.left + 8, (work.right - outer_w - 8).max(work.left));
+        let y = anchor_y.clamp(work.top + 8, (work.bottom - outer_h - 8).max(work.top));
         SetWindowPos(
             dlg,
             null_mut(),

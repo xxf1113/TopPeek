@@ -13,17 +13,17 @@ use windows_sys::Win32::Graphics::Dwm::{
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateSolidBrush, DeleteDC,
     DeleteObject, DrawTextW, EndPaint, FillRect, InvalidateRect, SelectObject, SetBkMode,
-    SetTextColor, UpdateWindow, DT_CENTER, DT_END_ELLIPSIS, DT_RIGHT, DT_SINGLELINE, DT_TOP,
-    DT_VCENTER, HDC, HFONT, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
+    SetTextColor, UpdateWindow, DT_CENTER, DT_END_ELLIPSIS, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE,
+    DT_TOP, DT_VCENTER, HDC, HFONT, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
 };
 use windows_sys::Win32::Graphics::GdiPlus::{
     FillModeAlternate, GdipAddPathArc, GdipClosePathFigure, GdipCreateBitmapFromFile,
     GdipCreateBitmapFromScan0, GdipCreateFromHDC, GdipCreatePath, GdipCreatePen1,
-    GdipCreateSolidFill, GdipDeleteBrush,
-    GdipDeleteGraphics, GdipDeletePath, GdipDeletePen, GdipDisposeImage, GdipDrawImageRectI,
-    GdipDrawPath, GdipFillPath, GdipSetInterpolationMode, GdipSetPixelOffsetMode,
-    GdipSetSmoothingMode, GpBitmap, GpBrush, GpGraphics, GpImage, GpPath, GpPen, GpSolidFill,
-    InterpolationModeHighQualityBicubic, PixelOffsetModeHalf, SmoothingModeAntiAlias, UnitPixel,
+    GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics, GdipDeletePath, GdipDeletePen,
+    GdipDisposeImage, GdipDrawImageRectI, GdipDrawPath, GdipFillPath, GdipGetPixelOffsetMode,
+    GdipSetInterpolationMode, GdipSetPixelOffsetMode, GdipSetSmoothingMode, GpBitmap, GpBrush,
+    GpGraphics, GpImage, GpPath, GpPen, GpSolidFill, InterpolationModeHighQualityBicubic,
+    PixelOffsetModeDefault, PixelOffsetModeHalf, SmoothingModeAntiAlias, UnitPixel,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
@@ -64,6 +64,19 @@ static CUSTOM_FAVICON_CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedFavicon>>> = 
 unsafe fn dispose_cached_favicon(entry: CachedFavicon) {
     if entry.bitmap_ptr != 0 {
         GdipDisposeImage(entry.bitmap_ptr as *mut GpImage);
+    }
+}
+
+/// 进程退出执行 `GdiplusShutdown` 前显式释放所有缓存的 `GpBitmap`。
+pub(crate) unsafe fn clear_favicon_cache() {
+    if let Some(cache) = CUSTOM_FAVICON_CACHE.get() {
+        let mut map = match cache.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        for (_, entry) in map.drain() {
+            dispose_cached_favicon(entry);
+        }
     }
 }
 
@@ -303,6 +316,8 @@ pub(crate) unsafe fn draw_custom_favicon(
             && entry.modified_nanos == modified_nanos
             && entry.bitmap_ptr != 0
         {
+            let mut prev_offset = PixelOffsetModeDefault;
+            let _ = GdipGetPixelOffsetMode(graphics, &mut prev_offset);
             GdipSetInterpolationMode(graphics, InterpolationModeHighQualityBicubic);
             GdipSetPixelOffsetMode(graphics, PixelOffsetModeHalf);
             GdipDrawImageRectI(
@@ -313,6 +328,7 @@ pub(crate) unsafe fn draw_custom_favicon(
                 rect.right - rect.left,
                 rect.bottom - rect.top,
             );
+            GdipSetPixelOffsetMode(graphics, prev_offset);
             return true;
         }
     }
@@ -338,6 +354,8 @@ pub(crate) unsafe fn draw_custom_favicon(
             bitmap_ptr: bitmap as usize,
         },
     );
+    let mut prev_offset = PixelOffsetModeDefault;
+    let _ = GdipGetPixelOffsetMode(graphics, &mut prev_offset);
     GdipSetInterpolationMode(graphics, InterpolationModeHighQualityBicubic);
     GdipSetPixelOffsetMode(graphics, PixelOffsetModeHalf);
     GdipDrawImageRectI(
@@ -348,6 +366,7 @@ pub(crate) unsafe fn draw_custom_favicon(
         rect.right - rect.left,
         rect.bottom - rect.top,
     );
+    GdipSetPixelOffsetMode(graphics, prev_offset);
     true
 }
 
@@ -566,6 +585,13 @@ impl TabSwitcher {
             let state = &mut *self.state_ptr;
             if state.theme != theme {
                 state.theme = theme;
+                let border_color = palette_for(theme).border_bgr;
+                let _ = DwmSetWindowAttribute(
+                    self.hwnd,
+                    DWMWA_BORDER_COLOR as u32,
+                    &border_color as *const u32 as *const _,
+                    std::mem::size_of::<u32>() as u32,
+                );
                 if self.is_visible() {
                     InvalidateRect(self.hwnd, null_mut(), 0);
                 }
@@ -856,7 +882,7 @@ unsafe fn paint_switcher_into_dc(dc: HDC, width: i32, height: i32, state: &Switc
             name.as_mut_ptr(),
             -1,
             &mut name_rect,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
         );
         SelectObject(dc, old_name_font);
     }
@@ -895,21 +921,20 @@ pub(crate) unsafe fn draw_site_icon(graphics: *mut GpGraphics, badge: &RECT, ico
     GdipDisposeImage(bitmap as *mut GpImage);
 }
 
-pub(crate) unsafe fn draw_site_icon_badge(
-    hdc: HDC,
+/// 纯 GDI+ 阶段绘制站点图标或圆角首字母徽章底；若需在释放 `GpGraphics` 后绘制首字母文字，返回 `Some(char)`。
+pub(crate) unsafe fn draw_site_icon_badge_gp(
     graphics: *mut GpGraphics,
     site: &SiteEntry,
     rect: &RECT,
-    badge_font: HFONT,
-) {
+) -> Option<char> {
     let icon = site_icon(site);
     if icon != SiteIcon::Initial {
         draw_site_icon(graphics, rect, icon);
-        return;
+        return None;
     }
     if let Some(path) = favicon_cache_path(&site.url) {
         if draw_custom_favicon(graphics, rect, &path) {
-            return;
+            return None;
         }
     }
     let w = (rect.right - rect.left).max(1) as f32;
@@ -932,18 +957,28 @@ pub(crate) unsafe fn draw_site_icon_badge(
         }
         GdipDeletePath(path);
     }
-    let ch = site_initial(site);
-    let mut text = [ch as u16, 0u16];
+    Some(site_initial(site))
+}
+
+/// 纯 GDI 阶段绘制站点首字母（须在 `GdipDeleteGraphics` 之后调用，完整支持非 BMP UTF-16 字符）。
+pub(crate) unsafe fn draw_site_initial_text(
+    hdc: HDC,
+    rect: &RECT,
+    ch: char,
+    badge_font: HFONT,
+) {
+    let mut buf = [0u16; 2];
+    let units = ch.encode_utf16(&mut buf);
     let old_mode = SetBkMode(hdc, TRANSPARENT as i32);
     let old_color = SetTextColor(hdc, 0x00FF_FFFF);
     let old_font = SelectObject(hdc, badge_font);
     let mut text_rc = *rect;
     DrawTextW(
         hdc,
-        text.as_mut_ptr(),
-        1,
+        units.as_ptr(),
+        units.len() as i32,
         &mut text_rc,
-        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
     );
     SelectObject(hdc, old_font);
     SetTextColor(hdc, old_color);

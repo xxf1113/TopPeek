@@ -97,11 +97,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
     GetForegroundWindow, GetMessageW, GetWindowLongPtrW, KillTimer, PeekMessageW, PostMessageW,
     PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetTimer, SetWindowLongPtrW,
-    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WindowFromPoint, CREATESTRUCTW,
+    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, CREATESTRUCTW,
     EVENT_SYSTEM_FOREGROUND, GWLP_USERDATA, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG,
     PM_REMOVE, SW_SHOWNORMAL, WH_KEYBOARD_LL, WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLOSE, WM_COMMAND,
     WM_CREATE, WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONUP,
-    WM_QUIT, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW,
+    WM_QUIT, WM_RBUTTONUP, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW,
 };
 
 const TIMER_POLL: usize = 1;
@@ -251,7 +251,9 @@ unsafe extern "system" fn keyboard_hook_proc(
         let msg = wparam as u32;
         if (kb.flags & LLKHF_INJECTED) == 0 {
             if kb.vkCode == VK_TAB as u32 {
-                if msg == WM_KEYUP && SWALLOWED_TAB_DOWN.swap(false, Ordering::Relaxed) {
+                if (msg == WM_KEYUP || msg == WM_SYSKEYUP)
+                    && SWALLOWED_TAB_DOWN.swap(false, Ordering::Relaxed)
+                {
                     let held = TAB_IS_HELD.swap(false, Ordering::Relaxed);
                     let done = TAB_HOLD_DONE.swap(false, Ordering::Relaxed);
                     if held && !done {
@@ -273,21 +275,19 @@ unsafe extern "system" fn keyboard_hook_proc(
                 if msg == WM_KEYDOWN && ENABLE_TAB_CYCLE.load(Ordering::Relaxed) {
                     let active_edge = ACTIVE_EDGE_HWND.load(Ordering::Relaxed) as HWND;
                     if !active_edge.is_null() {
+                        let ctrl_down = (GetAsyncKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0;
                         let alt_down = (GetAsyncKeyState(VK_MENU as i32) as u16 & 0x8000) != 0;
                         let win_down = (GetAsyncKeyState(VK_LWIN as i32) as u16 & 0x8000) != 0
                             || (GetAsyncKeyState(VK_RWIN as i32) as u16 & 0x8000) != 0;
-                        if !alt_down && !win_down {
+                        if !ctrl_down && !alt_down && !win_down {
                             let fg = GetForegroundWindow();
+                            let tb_hwnd = TABBAR_HWND.load(Ordering::Relaxed) as HWND;
                             let fg_on_panel = !fg.is_null()
                                 && (webview_host::is_panel_foreground(fg, active_edge)
-                                    || is_owned_by_edge(fg, active_edge));
-                            let tb_hwnd = TABBAR_HWND.load(Ordering::Relaxed);
-                            let mut pt: POINT = std::mem::zeroed();
-                            let over_tabbar = tb_hwnd != 0
-                                && GetCursorPos(&mut pt) != 0
-                                && WindowFromPoint(pt) == (tb_hwnd as HWND);
+                                    || is_owned_by_edge(fg, active_edge)
+                                    || (!tb_hwnd.is_null() && fg == tb_hwnd));
 
-                            if fg_on_panel || over_tabbar {
+                            if fg_on_panel {
                                 let ctrl = CONTROLLER_HWND.load(Ordering::Relaxed);
                                 if ctrl != 0 && !TAB_IS_HELD.swap(true, Ordering::Relaxed) {
                                     let shift_down =
@@ -351,16 +351,13 @@ unsafe extern "system" fn keyboard_hook_proc(
                             || (GetAsyncKeyState(VK_RWIN as i32) as u16 & 0x8000) != 0;
                         if !ctrl_down && !alt_down && !shift_down && !win_down {
                             let fg = GetForegroundWindow();
+                            let tb_hwnd = TABBAR_HWND.load(Ordering::Relaxed) as HWND;
                             let fg_is_panel = !fg.is_null()
                                 && (webview_host::is_panel_foreground(fg, active_edge)
-                                    || fg == active_edge);
-                            let tb_hwnd = TABBAR_HWND.load(Ordering::Relaxed);
-                            let mut pt: POINT = std::mem::zeroed();
-                            let over_tabbar = tb_hwnd != 0
-                                && GetCursorPos(&mut pt) != 0
-                                && WindowFromPoint(pt) == (tb_hwnd as HWND);
+                                    || fg == active_edge
+                                    || (!tb_hwnd.is_null() && fg == tb_hwnd));
 
-                            if fg_is_panel || over_tabbar {
+                            if fg_is_panel {
                                 let ctrl = CONTROLLER_HWND.load(Ordering::Relaxed);
                                 if ctrl != 0 {
                                     SWALLOWED_ESC_DOWN.store(true, Ordering::Relaxed);
@@ -370,7 +367,9 @@ unsafe extern "system" fn keyboard_hook_proc(
                             }
                         }
                     }
-                } else if msg == WM_KEYUP && SWALLOWED_ESC_DOWN.swap(false, Ordering::Relaxed) {
+                } else if (msg == WM_KEYUP || msg == WM_SYSKEYUP)
+                    && SWALLOWED_ESC_DOWN.swap(false, Ordering::Relaxed)
+                {
                     return 1;
                 }
             }
@@ -2213,6 +2212,8 @@ impl AppState {
             return;
         }
         self.screenshot_active = true;
+        // 截屏/划词期间存在同步阻塞与模态消息循环，先卸载低级键盘钩子避免触发系统钩子超时。
+        self.uninstall_keyboard_hook();
         self.close_tab_switcher();
         self.reset_tab_hold();
         let site_names: Vec<String> = self
@@ -4056,6 +4057,7 @@ impl AppState {
             }
             self.site_hwnds[self.active_site] = None;
         }
+        self.uninstall_keyboard_hook();
         self.ensure_site_window(self.active_site);
     }
 
@@ -4082,9 +4084,13 @@ impl AppState {
         }
         if matches!(self.panel_state, PanelState::Shown) {
             if let Some(panel_hwnd) = self.active_panel_hwnd() {
-                let fg = unsafe { GetForegroundWindow() };
-                let focused = !fg.is_null() && self.is_panel_fg(fg, panel_hwnd);
-                set_edge_topmost(panel_hwnd, self.pinned && !focused);
+                if self.webview_mode() {
+                    set_edge_topmost(panel_hwnd, true);
+                } else {
+                    let fg = unsafe { GetForegroundWindow() };
+                    let focused = !fg.is_null() && self.is_panel_fg(fg, panel_hwnd);
+                    set_edge_topmost(panel_hwnd, self.pinned && !focused);
+                }
                 if let Some(tb) = &self.tab_bar {
                     tb.bring_to_top();
                 }
@@ -4375,10 +4381,16 @@ impl AppState {
                     return;
                 };
 
+                let popup_open = self.host.as_ref().is_some_and(|h| h.popup_active());
                 let fg = unsafe { GetForegroundWindow() };
                 let edge_focused = !fg.is_null() && self.is_panel_fg(fg, hwnd);
                 if !edge_focused {
                     self.edge_focused_since = None;
+                }
+                if popup_open {
+                    self.focus_lost_since = None;
+                    self.away_since = None;
+                    return;
                 }
                 if edge_focused {
                     let now = Instant::now();
@@ -5450,6 +5462,7 @@ unsafe fn run_app() {
 
     drop(Box::from_raw(state_ptr));
     if gdip_token != 0 {
+        tab_switcher::clear_favicon_cache();
         GdiplusShutdown(gdip_token);
     }
     if !mutex.is_null() {

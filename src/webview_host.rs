@@ -440,8 +440,12 @@ const SCREENSHOT_INJECT_TEMPLATE: &str = r##"(() => {
           } catch (_) {}
         };
         putCaretAtEnd();
-        try { document.execCommand('insertText', false, text); } catch (_) {}
-        if (!(el.textContent || '').includes(text)) {
+        const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+        const wantNorm = norm(text);
+        let inserted = false;
+        try { inserted = !!document.execCommand('insertText', false, text); } catch (_) {}
+        const curNorm = norm(el.innerText || el.textContent || '');
+        if (!inserted && (!wantNorm || !curNorm.includes(wantNorm))) {
           try {
             el.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: text }));
           } catch (_) {}
@@ -602,8 +606,12 @@ const TEXT_INJECT_TEMPLATE: &str = r##"(() => {
             sel.addRange(range);
           }
         } catch (_) {}
-        try { document.execCommand('insertText', false, value); } catch (_) {}
-        if (!(el.textContent || '').includes(value)) {
+        const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+        const wantNorm = norm(value);
+        let inserted = false;
+        try { inserted = !!document.execCommand('insertText', false, value); } catch (_) {}
+        const curNorm = norm(el.innerText || el.textContent || '');
+        if (!inserted && (!wantNorm || !curNorm.includes(wantNorm))) {
           try {
             el.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: value }));
           } catch (_) {}
@@ -2393,6 +2401,9 @@ impl PanelHost {
             let rc_cb = self.core.clone();
             let wv_cb = webview.clone();
             let home_cb = home_url.clone();
+            let png_err = png_bytes.clone();
+            let dib_err = dib_bytes.clone();
+            let prompt_err = prompt.clone();
             let png_cb = png_bytes;
             let dib_cb = dib_bytes;
             let prompt_cb = prompt;
@@ -2462,8 +2473,25 @@ impl PanelHost {
                 if let Some(s) = core.sessions.get_mut(site_idx) {
                     s.nav_completed = false;
                 }
+                core.pending_screenshot = Some(PendingScreenshot {
+                    site_idx,
+                    png_bytes: png_err,
+                    dib_bytes: dib_err.clone(),
+                    prompt: prompt_err,
+                    auto_submit,
+                    created_at: Instant::now(),
+                });
+                core.pending_fallback_dib = None;
                 drop(core);
-                let _ = unsafe { webview.Navigate(&HSTRING::from(home_url.as_str())) };
+                if unsafe { webview.Navigate(&HSTRING::from(home_url.as_str())) }.is_err() {
+                    if let Ok(mut core) = self.core.try_borrow_mut() {
+                        core.pending_screenshot = None;
+                    }
+                    crate::screenshot::write_dib_to_clipboard(&dib_err);
+                    unsafe {
+                        PostMessageW(ctrl_hwnd, WM_APP_HOST_SCREENSHOT_FALLBACK, 0, 0);
+                    }
+                }
             }
             return;
         }
@@ -2535,6 +2563,7 @@ impl PanelHost {
             let rc_cb = self.core.clone();
             let wv_cb = webview.clone();
             let home_cb = home_url.clone();
+            let text_err = text.clone();
             let text_cb = text;
             let trigger_js = HSTRING::from(new_chat_trigger_script(&home_url));
             let handler = ExecuteScriptCompletedHandler::create(Box::new(
@@ -2594,8 +2623,23 @@ impl PanelHost {
                 if let Some(s) = core.sessions.get_mut(site_idx) {
                     s.nav_completed = false;
                 }
+                core.pending_text_prompt = Some(PendingTextPrompt {
+                    site_idx,
+                    text: text_err.clone(),
+                    auto_submit,
+                    created_at: Instant::now(),
+                });
+                core.pending_fallback_text = None;
                 drop(core);
-                let _ = unsafe { webview.Navigate(&HSTRING::from(home_url.as_str())) };
+                if unsafe { webview.Navigate(&HSTRING::from(home_url.as_str())) }.is_err() {
+                    if let Ok(mut core) = self.core.try_borrow_mut() {
+                        core.pending_text_prompt = None;
+                    }
+                    crate::selection::write_text_to_clipboard(&text_err);
+                    unsafe {
+                        PostMessageW(ctrl_hwnd, WM_APP_HOST_TEXT_FALLBACK, 0, 0);
+                    }
+                }
             }
             return;
         }
@@ -3572,6 +3616,11 @@ fn configure_page(
                         || modifier_mask(VK_SHIFT as i32)
                         || modifier_mask(VK_LWIN as i32)
                         || modifier_mask(VK_RWIN as i32)
+                    {
+                        return Ok(());
+                    }
+                    if vk == VK_TAB as u32
+                        && !rc_accel.try_borrow().is_ok_and(|c| c.sessions.len() > 1)
                     {
                         return Ok(());
                     }

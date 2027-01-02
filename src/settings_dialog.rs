@@ -1308,6 +1308,7 @@ unsafe fn paint_dropdown(hdc: HDC, hwnd: HWND, data: &DropdownData) {
         None
     };
 
+    let mut dropdown_initial: Option<(RECT, char)> = None;
     let mut g: *mut GpGraphics = null_mut();
     if GdipCreateFromHDC(mem_dc, &mut g) == 0 && !g.is_null() {
         GdipSetSmoothingMode(g, SmoothingModeHighQuality);
@@ -1345,7 +1346,9 @@ unsafe fn paint_dropdown(hdc: HDC, hwnd: HWND, data: &DropdownData) {
                 right: ix + icon_sz,
                 bottom: iy + icon_sz,
             };
-            crate::tab_switcher::draw_site_icon_badge(mem_dc, g, site, &irc, data.small_font);
+            if let Some(ch) = crate::tab_switcher::draw_site_icon_badge_gp(g, site, &irc) {
+                dropdown_initial = Some((irc, ch));
+            }
         }
         let pen_w = 1.3 * (dpi as f32 / 96.0);
         let mut apen: *mut GpPen = null_mut();
@@ -1405,6 +1408,9 @@ unsafe fn paint_dropdown(hdc: HDC, hwnd: HWND, data: &DropdownData) {
         GdipDeleteGraphics(g);
     }
 
+    if let Some((irc, ch)) = dropdown_initial {
+        crate::tab_switcher::draw_site_initial_text(mem_dc, &irc, ch, data.small_font);
+    }
     let label = data.items.get(sel).map(String::as_str).unwrap_or("");
     SetBkMode(mem_dc, TRANSPARENT as i32);
     let old_f = SelectObject(mem_dc, data.font);
@@ -2483,6 +2489,29 @@ unsafe fn paint_seg_control(hdc: HDC, hwnd: HWND, state: &SettingsState, seg: &S
         state.card_col
     };
 
+    // 阶段 0：预测量每段文字宽度与颜色（避免在 GpGraphics 存活期调用 GDI）
+    let icon_sz = scale(13, dpi) as f32;
+    let icon_gap = scale(5, dpi) as f32;
+    let mut seg_metrics: Vec<(Vec<u16>, i32, u32, bool)> = Vec::with_capacity(seg.items.len());
+    for (i, item) in seg.items.iter().enumerate() {
+        let is_sel = i == seg.selected;
+        let is_hov = seg.hover == Some(i);
+        let fg = if is_sel {
+            state.text_col
+        } else if is_hov {
+            blend_color(state.muted_col, state.text_col, 0.55)
+        } else {
+            state.muted_col
+        };
+        let old_f = SelectObject(mem_dc, if is_sel { state.bold_font } else { state.font });
+        let wide = to_wide(&item.label);
+        let mut sz: SIZE = std::mem::zeroed();
+        GetTextExtentPoint32W(mem_dc, wide.as_ptr(), (wide.len() - 1) as i32, &mut sz);
+        SelectObject(mem_dc, old_f);
+        seg_metrics.push((wide, sz.cx, fg, is_sel));
+    }
+
+    // 阶段 1：纯 GDI+（轨道、滑动选中胶囊、微图标）
     let mut g: *mut GpGraphics = null_mut();
     if GdipCreateFromHDC(mem_dc, &mut g) == 0 && !g.is_null() {
         GdipSetSmoothingMode(g, SmoothingModeHighQuality);
@@ -2524,62 +2553,58 @@ unsafe fn paint_seg_control(hdc: HDC, hwnd: HWND, state: &SettingsState, seg: &S
             GdipDeletePath(sel_p);
         }
 
-        // 绘制每段文字与可选微图标
-        SetBkMode(mem_dc, TRANSPARENT as i32);
-        let icon_sz = scale(13, dpi) as f32;
-        let icon_gap = scale(5, dpi) as f32;
         for (i, item) in seg.items.iter().enumerate() {
-            let is_sel = i == seg.selected;
-            let is_hov = seg.hover == Some(i);
-            let fg = if is_sel {
-                state.text_col
-            } else if is_hov {
-                blend_color(state.muted_col, state.text_col, 0.55)
-            } else {
-                state.muted_col
-            };
-            let old_f = SelectObject(mem_dc, if is_sel { state.bold_font } else { state.font });
-            SetTextColor(mem_dc, fg);
-            let mut wide = to_wide(&item.label);
-            let mut sz: SIZE = std::mem::zeroed();
-            GetTextExtentPoint32W(mem_dc, wide.as_ptr(), (wide.len() - 1) as i32, &mut sz);
-            let x0 = pad as f32 + i as f32 * seg_w;
             if let Some(icon) = item.icon {
-                let total_w = icon_sz + icon_gap + sz.cx as f32;
+                let (_, text_w, fg, _) = &seg_metrics[i];
+                let x0 = pad as f32 + i as f32 * seg_w;
+                let total_w = icon_sz + icon_gap + *text_w as f32;
                 let start_x = x0 + (seg_w - total_w) * 0.5;
                 let icon_y = (h as f32 - icon_sz) * 0.5;
-                draw_seg_icon(g, icon, start_x, icon_y, icon_sz, dpi, fg);
-                let mut trc = RECT {
-                    left: (start_x + icon_sz + icon_gap).round() as i32,
-                    top: 0,
-                    right: (x0 + seg_w).round() as i32,
-                    bottom: h,
-                };
-                DrawTextW(
-                    mem_dc,
-                    wide.as_mut_ptr(),
-                    -1,
-                    &mut trc,
-                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-                );
-            } else {
-                let mut trc = RECT {
-                    left: x0.round() as i32,
-                    top: 0,
-                    right: (x0 + seg_w).round() as i32,
-                    bottom: h,
-                };
-                DrawTextW(
-                    mem_dc,
-                    wide.as_mut_ptr(),
-                    -1,
-                    &mut trc,
-                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-                );
+                draw_seg_icon(g, icon, start_x, icon_y, icon_sz, dpi, *fg);
             }
-            SelectObject(mem_dc, old_f);
         }
         GdipDeleteGraphics(g);
+    }
+
+    // 阶段 2：纯 GDI 绘制分段文字
+    SetBkMode(mem_dc, TRANSPARENT as i32);
+    for (i, item) in seg.items.iter().enumerate() {
+        let (wide, text_w, fg, is_sel) = &mut seg_metrics[i];
+        let old_f = SelectObject(mem_dc, if *is_sel { state.bold_font } else { state.font });
+        SetTextColor(mem_dc, *fg);
+        let x0 = pad as f32 + i as f32 * seg_w;
+        if item.icon.is_some() {
+            let total_w = icon_sz + icon_gap + *text_w as f32;
+            let start_x = x0 + (seg_w - total_w) * 0.5;
+            let mut trc = RECT {
+                left: (start_x + icon_sz + icon_gap).round() as i32,
+                top: 0,
+                right: (x0 + seg_w).round() as i32,
+                bottom: h,
+            };
+            DrawTextW(
+                mem_dc,
+                wide.as_mut_ptr(),
+                -1,
+                &mut trc,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+        } else {
+            let mut trc = RECT {
+                left: x0.round() as i32,
+                top: 0,
+                right: (x0 + seg_w).round() as i32,
+                bottom: h,
+            };
+            DrawTextW(
+                mem_dc,
+                wide.as_mut_ptr(),
+                -1,
+                &mut trc,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+        }
+        SelectObject(mem_dc, old_f);
     }
 
     BitBlt(hdc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY);
@@ -2700,6 +2725,7 @@ unsafe fn paint_combo_popup(hdc: HDC, hwnd: HWND, st: &ComboPopupState) {
     let check_w = scale(24, dpi);
 
     // 阶段 1：纯 GDI+（行背景、站点图标、选中对勾、滚动条、细边框）
+    let mut popup_initials: Vec<(RECT, char)> = Vec::new();
     let mut g: *mut GpGraphics = null_mut();
     if GdipCreateFromHDC(mem_dc, &mut g) == 0 && !g.is_null() {
         GdipSetSmoothingMode(g, SmoothingModeHighQuality);
@@ -2753,13 +2779,11 @@ unsafe fn paint_combo_popup(hdc: HDC, hwnd: HWND, st: &ComboPopupState) {
                             right: ix + icon_sz,
                             bottom: iy + icon_sz,
                         };
-                        crate::tab_switcher::draw_site_icon_badge(
-                            mem_dc,
-                            g,
-                            site,
-                            &irc,
-                            st.small_font,
-                        );
+                        if let Some(ch) =
+                            crate::tab_switcher::draw_site_icon_badge_gp(g, site, &irc)
+                        {
+                            popup_initials.push((irc, ch));
+                        }
                     }
                 }
             }
@@ -2824,7 +2848,10 @@ unsafe fn paint_combo_popup(hdc: HDC, hwnd: HWND, st: &ComboPopupState) {
         GdipDeleteGraphics(g);
     }
 
-    // 阶段 2：纯 GDI 绘制行文本（确保不在 GpGraphics 存活期调用 GDI）
+    // 阶段 2：纯 GDI 绘制行文本与站点首字母（确保不在 GpGraphics 存活期调用 GDI）
+    for (irc, ch) in popup_initials {
+        crate::tab_switcher::draw_site_initial_text(mem_dc, &irc, ch, st.small_font);
+    }
     SetBkMode(mem_dc, TRANSPARENT as i32);
     let old_f = SelectObject(mem_dc, st.font);
     SetTextColor(mem_dc, st.text_col);
@@ -3781,6 +3808,31 @@ unsafe fn paint_site_card_item(state: &SettingsState, dis: &DRAWITEMSTRUCT) {
             1.0
         };
 
+        let (edit_rc, top_rc, del_rc) = site_card_action_rects(&local_rc, dpi);
+        let text_left_min = card.left + scale(120, dpi);
+        // 阶段 0：预测量胶囊文字宽度（避免在 GpGraphics 存活期调用 GDI GetTextExtentPoint32W）
+        let pre_hk: Option<(Vec<u16>, i32)> = site.hotkey.as_ref().map(|hk| {
+            let hk_w = to_wide(&hk.display);
+            let mut sz: SIZE = std::mem::zeroed();
+            let old_f = SelectObject(mem_dc, state.small_font);
+            GetTextExtentPoint32W(mem_dc, hk_w.as_ptr(), (hk_w.len() - 1) as i32, &mut sz);
+            SelectObject(mem_dc, old_f);
+            (hk_w, sz.cx + scale(14, dpi))
+        });
+        let pre_nofocus: Option<(Vec<u16>, i32)> = (!site.auto_focus).then(|| {
+            let badge_w = to_wide("不聚焦");
+            let mut sz: SIZE = std::mem::zeroed();
+            let old_f = SelectObject(mem_dc, state.small_font);
+            GetTextExtentPoint32W(
+                mem_dc,
+                badge_w.as_ptr(),
+                (badge_w.len() - 1) as i32,
+                &mut sz,
+            );
+            SelectObject(mem_dc, old_f);
+            (badge_w, sz.cx + scale(12, dpi))
+        });
+
         let mut g: *mut GpGraphics = null_mut();
         if GdipCreateFromHDC(mem_dc, &mut g) == 0 && !g.is_null() {
             GdipSetSmoothingMode(g, SmoothingModeHighQuality);
@@ -3829,6 +3881,7 @@ unsafe fn paint_site_card_item(state: &SettingsState, dis: &DRAWITEMSTRUCT) {
                 GdipDeleteBrush(dot_fill as *mut GpBrush);
             }
 
+            let mut card_initial: Option<(RECT, char)> = None;
             // 站点真实图标 / 自定义 Favicon / 彩色首字母徽章（22×22 DIP）
             let icon_sz = scale(22, dpi);
             let icon_x = card.left + scale(28, dpi);
@@ -3839,16 +3892,11 @@ unsafe fn paint_site_card_item(state: &SettingsState, dis: &DRAWITEMSTRUCT) {
                 right: icon_x + icon_sz,
                 bottom: icon_y + icon_sz,
             };
-            crate::tab_switcher::draw_site_icon_badge(
-                mem_dc,
-                g,
-                site,
-                &icon_rc,
-                state.small_font,
-            );
+            if let Some(ch) = crate::tab_switcher::draw_site_icon_badge_gp(g, site, &icon_rc) {
+                card_initial = Some((icon_rc, ch));
+            }
 
             // 右侧 3 个行内操作按钮
-            let (edit_rc, top_rc, del_rc) = site_card_action_rects(&local_rc, dpi);
             let can_top = idx > 0;
             let can_del = state.sites_draft.len() > 1;
             let btn_r = scale(6, dpi) as f32;
@@ -3913,21 +3961,9 @@ unsafe fn paint_site_card_item(state: &SettingsState, dis: &DRAWITEMSTRUCT) {
             // 快捷键胶囊 kbd 与「不聚焦」徽章：先仅用 GDI+ 画底色和边框，释放 GpGraphics 后再用 GDI DrawTextW 画文字
             let mut text_right = edit_rc.left - scale(10, dpi);
             let mut pill_anchor_right = edit_rc.left - scale(8, dpi);
-            let text_left_min = card.left + scale(120, dpi);
             let mut hk_draw: Option<(RECT, Vec<u16>)> = None;
             let mut nofocus_draw: Option<(RECT, Vec<u16>)> = None;
-            if let Some(hk) = &site.hotkey {
-                let hk_w = to_wide(&hk.display);
-                let mut sz: SIZE = std::mem::zeroed();
-                let old_f = SelectObject(mem_dc, state.small_font);
-                GetTextExtentPoint32W(
-                    mem_dc,
-                    hk_w.as_ptr(),
-                    (hk_w.len() - 1) as i32,
-                    &mut sz,
-                );
-                SelectObject(mem_dc, old_f);
-                let pill_w = sz.cx + scale(14, dpi);
+            if let Some((hk_w, pill_w)) = pre_hk {
                 let pill_h = scale(22, dpi);
                 let pill_right = pill_anchor_right;
                 let pill_left = pill_right - pill_w;
@@ -3978,18 +4014,7 @@ unsafe fn paint_site_card_item(state: &SettingsState, dis: &DRAWITEMSTRUCT) {
                 }
             }
 
-            if !site.auto_focus {
-                let badge_w = to_wide("不聚焦");
-                let mut sz: SIZE = std::mem::zeroed();
-                let old_f = SelectObject(mem_dc, state.small_font);
-                GetTextExtentPoint32W(
-                    mem_dc,
-                    badge_w.as_ptr(),
-                    (badge_w.len() - 1) as i32,
-                    &mut sz,
-                );
-                SelectObject(mem_dc, old_f);
-                let pill_w = sz.cx + scale(12, dpi);
+            if let Some((badge_w, pill_w)) = pre_nofocus {
                 let pill_h = scale(22, dpi);
                 let pill_right = pill_anchor_right;
                 let pill_left = pill_right - pill_w;
@@ -4042,6 +4067,9 @@ unsafe fn paint_site_card_item(state: &SettingsState, dis: &DRAWITEMSTRUCT) {
             GdipDeleteGraphics(g);
 
             // 统一在释放 GpGraphics 后使用原生 GDI 绘制文字，避免 GDI+/GDI 混绘未定义行为
+            if let Some((irc, ch)) = card_initial {
+                crate::tab_switcher::draw_site_initial_text(mem_dc, &irc, ch, state.small_font);
+            }
             if hk_draw.is_some() || nofocus_draw.is_some() {
                 SetBkMode(mem_dc, TRANSPARENT as i32);
                 let old_font = SelectObject(mem_dc, state.small_font);
@@ -8980,10 +9008,60 @@ unsafe fn handle_import_config(hwnd: HWND, state_ptr: *mut SettingsState) {
     );
 }
 
+unsafe fn run_on_worker_pumping<T: Send + 'static>(
+    hwnd: HWND,
+    job: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    if std::thread::Builder::new()
+        .name("dav-config-io".into())
+        .spawn(move || {
+            let _ = tx.send(job());
+        })
+        .is_err()
+    {
+        return None;
+    }
+    let mut msg: MSG = std::mem::zeroed();
+    loop {
+        match rx.try_recv() {
+            Ok(val) => return Some(val),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => return None,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+        while windows_sys::Win32::UI::WindowsAndMessaging::PeekMessageW(
+            &mut msg,
+            null_mut(),
+            0,
+            0,
+            windows_sys::Win32::UI::WindowsAndMessaging::PM_REMOVE,
+        ) != 0
+        {
+            if msg.message == windows_sys::Win32::UI::WindowsAndMessaging::WM_QUIT {
+                PostQuitMessage(msg.wParam as i32);
+                return None;
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(hwnd) == 0 {
+            return None;
+        }
+        windows_sys::Win32::System::Threading::Sleep(15);
+    }
+}
+
 unsafe fn handle_dav_backup_config(hwnd: HWND, cfg_path: &Path, is_dark: bool, dpi: u32) {
+    let cfg_path_owned = cfg_path.to_path_buf();
     EnableWindow(hwnd, 0);
-    let res = dav_sync::backup_config(cfg_path);
+    let res = run_on_worker_pumping(hwnd, move || dav_sync::backup_config(&cfg_path_owned));
+    if windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(hwnd) == 0 {
+        return;
+    }
     EnableWindow(hwnd, 1);
+    let Some(res) = res else {
+        return;
+    };
     match res {
         Ok(ok) => {
             if let Some((url, size_opt)) = parse_dav_backup_success(&ok) {
@@ -9044,8 +9122,14 @@ unsafe fn handle_dav_backup_config(hwnd: HWND, cfg_path: &Path, is_dark: bool, d
 unsafe fn handle_dav_restore_config(hwnd: HWND, state_ptr: *mut SettingsState) {
     let (is_dark, dpi) = ((*state_ptr).is_dark, (*state_ptr).dpi);
     EnableWindow(hwnd, 0);
-    let res = dav_sync::download_config_backup();
+    let res = run_on_worker_pumping(hwnd, dav_sync::download_config_backup);
+    if windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(hwnd) == 0 {
+        return;
+    }
     EnableWindow(hwnd, 1);
+    let Some(res) = res else {
+        return;
+    };
     let (text, remote_url) = match res {
         Ok(pair) => pair,
         Err(err) => {
@@ -12262,40 +12346,16 @@ unsafe extern "system" fn settings_dialog_proc(
             FillRect(hdc, &footer_line, border_brush);
             DeleteObject(border_brush);
 
-            // 声明式分组圆角卡片（SectionCard）与底部提示栏（CalloutBox）。
-            let mut g: *mut GpGraphics = null_mut();
-            let has_g = GdipCreateFromHDC(hdc, &mut g) == 0 && !g.is_null();
-            if has_g {
-                GdipSetSmoothingMode(g, SmoothingModeHighQuality);
-            }
+            // 声明式分组圆角卡片（SectionCard）与底部提示栏（CalloutBox）：
+            // 严格拆分阶段 1（纯 GDI+ 卡片与图标）→ GdipDeleteGraphics → 阶段 2（纯 GDI 标题、分割线、文案与静态标签）。
             let card_r = scale(8, state.dpi) as f32;
-            let div_col = blend_color(state.card_col, state.border_col, 0.55);
-            let div_brush = CreateSolidBrush(div_col);
-            let inset_x = scale(14, state.dpi);
-
-            for card in &state.section_cards {
-                if card.page != state.page {
-                    continue;
-                }
-                // 分组标题
-                SelectObject(hdc, state.small_font);
-                SetTextColor(hdc, state.muted_col);
-                let mut t_rc = RECT {
-                    left: card.rect.left + scale(2, state.dpi),
-                    top: card.rect.top - scale(20, state.dpi),
-                    right: card.rect.right,
-                    bottom: card.rect.top - scale(2, state.dpi),
-                };
-                let mut tw = to_wide(&card.title);
-                DrawTextW(
-                    hdc,
-                    tw.as_mut_ptr(),
-                    -1,
-                    &mut t_rc,
-                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-                );
-                // 8 DIP 圆角卡片底与 1px 描边
-                if has_g {
+            let mut g: *mut GpGraphics = null_mut();
+            if GdipCreateFromHDC(hdc, &mut g) == 0 && !g.is_null() {
+                GdipSetSmoothingMode(g, SmoothingModeHighQuality);
+                for card in &state.section_cards {
+                    if card.page != state.page {
+                        continue;
+                    }
                     let mut cp: *mut GpPath = null_mut();
                     if GdipCreatePath(FillModeAlternate, &mut cp) == 0 && !cp.is_null() {
                         add_round_rect_path(
@@ -12328,26 +12388,11 @@ unsafe extern "system" fn settings_dialog_proc(
                         GdipDeletePath(cp);
                     }
                 }
-                // 卡片内部分割线（左右各内缩 14 DIP）
-                for &dy in &card.dividers {
-                    let sep = RECT {
-                        left: card.rect.left + inset_x,
-                        top: dy,
-                        right: card.rect.right - inset_x,
-                        bottom: dy + 1,
-                    };
-                    FillRect(hdc, &sep, div_brush);
-                }
-            }
-            DeleteObject(div_brush);
-
-            // CalloutBox 提示栏
-            for box_item in &state.callout_boxes {
-                if box_item.page != state.page {
-                    continue;
-                }
-                let br = &box_item.rect;
-                if has_g {
+                for box_item in &state.callout_boxes {
+                    if box_item.page != state.page {
+                        continue;
+                    }
+                    let br = &box_item.rect;
                     let mut bp: *mut GpPath = null_mut();
                     if GdipCreatePath(FillModeAlternate, &mut bp) == 0 && !bp.is_null() {
                         add_round_rect_path(
@@ -12404,6 +12449,52 @@ unsafe extern "system" fn settings_dialog_proc(
                         GdipDeletePen(ipen);
                     }
                 }
+                GdipDeleteGraphics(g);
+            }
+
+            // 阶段 2：纯 GDI（分组标题、卡片内部分割线、CalloutBox 文案、静态标签）
+            let div_col = blend_color(state.card_col, state.border_col, 0.55);
+            let div_brush = CreateSolidBrush(div_col);
+            let inset_x = scale(14, state.dpi);
+            SetBkMode(hdc, TRANSPARENT as i32);
+            let old_paint_font = SelectObject(hdc, state.small_font);
+            for card in &state.section_cards {
+                if card.page != state.page {
+                    continue;
+                }
+                SelectObject(hdc, state.small_font);
+                SetTextColor(hdc, state.muted_col);
+                let mut t_rc = RECT {
+                    left: card.rect.left + scale(2, state.dpi),
+                    top: card.rect.top - scale(20, state.dpi),
+                    right: card.rect.right,
+                    bottom: card.rect.top - scale(2, state.dpi),
+                };
+                let mut tw = to_wide(&card.title);
+                DrawTextW(
+                    hdc,
+                    tw.as_mut_ptr(),
+                    -1,
+                    &mut t_rc,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                );
+                for &dy in &card.dividers {
+                    let sep = RECT {
+                        left: card.rect.left + inset_x,
+                        top: dy,
+                        right: card.rect.right - inset_x,
+                        bottom: dy + 1,
+                    };
+                    FillRect(hdc, &sep, div_brush);
+                }
+            }
+            DeleteObject(div_brush);
+
+            for box_item in &state.callout_boxes {
+                if box_item.page != state.page {
+                    continue;
+                }
+                let br = &box_item.rect;
                 SelectObject(hdc, state.small_font);
                 SetTextColor(hdc, state.muted_col);
                 let mut trc = RECT {
@@ -12421,12 +12512,8 @@ unsafe extern "system" fn settings_dialog_proc(
                     DT_LEFT | DT_WORDBREAK | DT_NOPREFIX,
                 );
             }
-            if has_g {
-                GdipDeleteGraphics(g);
-            }
 
             // 批量绘制当前页只读静态标签（替代十余个 STATIC 子窗口，大幅缩短开窗耗时）。
-            SetBkMode(hdc, TRANSPARENT as i32);
             for lbl in &state.static_labels {
                 if lbl.page != state.page {
                     continue;
@@ -12456,6 +12543,7 @@ unsafe extern "system" fn settings_dialog_proc(
                 };
                 DrawTextW(hdc, wide.as_mut_ptr(), -1, &mut lrc, flags);
             }
+            SelectObject(hdc, old_paint_font);
 
             // 当前页可见 EDIT 的 1px 圆角边框（6 DIP 圆角）：默认 border_col，聚焦时 accent_col。
             let edit_radius = scale(12, state.dpi);

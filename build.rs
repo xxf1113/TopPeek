@@ -71,13 +71,27 @@ fn main() {
     println!("cargo:rustc-link-arg={}", path.display());
 }
 
+fn parse_version_quad(version: &str) -> (u16, u16, u16, u16) {
+    let core = version.split(['-', '+']).next().unwrap_or(version);
+    let mut parts = core.split('.').map(|part| {
+        part.bytes()
+            .take_while(u8::is_ascii_digit)
+            .fold(0u16, |acc, d| {
+                acc.saturating_mul(10).saturating_add(u16::from(d - b'0'))
+            })
+    });
+    let mut next = || parts.next().unwrap_or(0);
+    (next(), next(), next(), next())
+}
+
 /// Application manifest: ComCtl32 v6（Win11 现代控件视觉样式）+ `PerMonitorV2` DPI 感知
 /// + Win10/11 兼容性 ID。MSVC（`.res`）与 GNU（`.o`）两条路径都把它当普通资源带上。
 fn manifest_xml(version: &str) -> String {
+    let (maj, min, pat, bld) = parse_version_quad(version);
     format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity type="win32" name="TopPeek" version="{version}.0" processorArchitecture="*" />
+  <assemblyIdentity type="win32" name="TopPeek" version="{maj}.{min}.{pat}.{bld}" processorArchitecture="*" />
   <dependency>
     <dependentAssembly>
       <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*" />
@@ -115,7 +129,8 @@ fn parse_ico(ico: &[u8]) -> Option<Vec<Frame>> {
         let entry = ico.get(6 + 16 * i..6 + 16 * (i + 1))?;
         let size = u32::from_le_bytes(entry[8..12].try_into().ok()?) as usize;
         let offset = u32::from_le_bytes(entry[12..16].try_into().ok()?) as usize;
-        let data = ico.get(offset..offset + size)?.to_vec();
+        let end = offset.checked_add(size)?;
+        let data = ico.get(offset..end)?.to_vec();
         frames.push(Frame {
             width: entry[0],
             height: entry[1],
@@ -204,13 +219,7 @@ fn version_string(key: &str, value: &str) -> Vec<u8> {
 }
 
 fn fixed_file_info(version: &str) -> Vec<u8> {
-    let mut parts = version.split('.').map(|part| {
-        part.bytes()
-            .take_while(u8::is_ascii_digit)
-            .fold(0u16, |acc, d| acc * 10 + u16::from(d - b'0'))
-    });
-    let mut next = || parts.next().unwrap_or(0);
-    let (major, minor, patch, build) = (next(), next(), next(), next());
+    let (major, minor, patch, build) = parse_version_quad(version);
     let high = u32::from(major) << 16 | u32::from(minor);
     let low = u32::from(patch) << 16 | u32::from(build);
     let fields: [u32; 13] = [
