@@ -28,15 +28,15 @@ use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
-    CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC,
+    BeginPaint, BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW,
+    CreatePen, CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC,
     GetMonitorInfoW, GetStockObject, GetTextExtentPoint32W, InvalidateRect, MonitorFromRect,
     RedrawWindow, ReleaseDC, RoundRect, SelectObject, SetBkColor, SetBkMode, SetTextColor,
     UpdateWindow, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CALCRECT, DT_CENTER,
     DT_EDITCONTROL, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK,
-    FF_SWISS, FW_BOLD, FW_NORMAL, HBRUSH, HDC, HFONT, MONITORINFO, MONITOR_DEFAULTTONEAREST,
-    NULL_BRUSH, NULL_PEN, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, RDW_ALLCHILDREN, RDW_ERASE,
-    RDW_INVALIDATE, RDW_UPDATENOW, SRCCOPY, TRANSPARENT,
+    FF_SWISS, FW_BOLD, FW_NORMAL, HBITMAP, HBRUSH, HDC, HFONT, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST, NULL_BRUSH, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID,
+    RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE, RDW_UPDATENOW, SRCCOPY, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::UI::Controls::Dialogs::{
@@ -60,25 +60,25 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsDialogMessageW, IsWindowVisible,
     KillTimer, LoadCursorW, PostQuitMessage, RegisterClassExW, SendMessageW, SetCursor,
     SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
-    ShowWindow, TranslateMessage, BM_CLICK, BN_CLICKED, BS_OWNERDRAW, CBN_SELCHANGE,
-    CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCOUNT, CB_GETCURSEL, CB_GETLBTEXT, CB_GETLBTEXTLEN,
-    CB_RESETCONTENT, CB_SETCURSEL, CREATESTRUCTW, CS_DROPSHADOW, DLGC_WANTALLKEYS, EC_LEFTMARGIN,
-    EC_RIGHTMARGIN, EN_CHANGE, EN_KILLFOCUS, EN_SETFOCUS, ES_AUTOHSCROLL, ES_AUTOVSCROLL,
-    ES_MULTILINE, ES_NUMBER, ES_WANTRETURN, GWL_STYLE, GWLP_USERDATA, GWLP_WNDPROC, IDCANCEL,
-    IDC_ARROW, IDC_HAND, IDC_SIZENS, IDOK, LB_ADDSTRING, LB_DELETESTRING, LB_GETCOUNT,
-    LB_GETCURSEL, LB_GETITEMHEIGHT, LB_GETITEMRECT, LB_GETTOPINDEX, LB_INSERTSTRING,
+    ShowWindow, SystemParametersInfoW, TranslateMessage, BM_CLICK, BN_CLICKED, BS_OWNERDRAW,
+    CBN_SELCHANGE, CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCOUNT, CB_GETCURSEL, CB_GETLBTEXT,
+    CB_GETLBTEXTLEN, CB_RESETCONTENT, CB_SETCURSEL, CREATESTRUCTW, CS_DROPSHADOW, DLGC_WANTALLKEYS,
+    EC_LEFTMARGIN, EC_RIGHTMARGIN, EN_CHANGE, EN_KILLFOCUS, EN_SETFOCUS, ES_AUTOHSCROLL,
+    ES_AUTOVSCROLL, ES_MULTILINE, ES_NUMBER, ES_WANTRETURN, GWL_EXSTYLE, GWL_STYLE, GWLP_USERDATA,
+    GWLP_WNDPROC, IDCANCEL, IDC_ARROW, IDC_HAND, IDC_SIZENS, IDOK, LB_ADDSTRING, LB_DELETESTRING,
+    LB_GETCOUNT, LB_GETCURSEL, LB_GETITEMHEIGHT, LB_GETITEMRECT, LB_GETTOPINDEX, LB_INSERTSTRING,
     LB_RESETCONTENT, LB_SETCURSEL, LB_SETITEMHEIGHT, LB_SETTOPINDEX, LBN_DBLCLK, LBN_SELCHANGE,
     LBS_HASSTRINGS, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, LBS_OWNERDRAWFIXED, LWA_ALPHA, MSG,
-    SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNORMAL, WA_INACTIVE, WM_ACTIVATE,
-    WM_APP, WM_CANCELMODE,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW,
+    SW_SHOWNOACTIVATE, SW_SHOWNORMAL, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CANCELMODE,
     WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_CTLCOLORBTN, WM_CTLCOLORDLG,
     WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DRAWITEM, WM_ERASEBKGND,
     WM_GETDLGCODE, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MEASUREITEM, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN,
+    WM_LBUTTONUP, WM_MEASUREITEM, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_PAINT, WM_RBUTTONDOWN,
     WM_SETCURSOR, WM_SETFOCUS, WM_SETREDRAW, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP,
     WM_TIMER, WNDCLASSEXW, WNDPROC, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_DLGMODALFRAME,
-    WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
-    WS_VSCROLL,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
 /// 设置窗口返回的完整配置草稿（保存时由 main.rs 写回 config.ini 并热生效）。
@@ -140,9 +140,19 @@ const NAV_TITLES: [&str; 5] = [
 ];
 const DAV_MINUTES: [u32; 5] = [0, 15, 30, 60, 120];
 const TIMER_DAV_STATUS: usize = 1;
-const TIMER_NAV_ANIM: usize = 2;
+const TIMER_UI_ANIM: usize = 2;
+const TIMER_SUBDLG_FADE: usize = 99;
 const NAV_ANIM_MS: f32 = 180.0;
 const SEG_ANIM_MS: f32 = 150.0;
+const TOGGLE_ANIM_MS: f32 = 150.0;
+const BTN_HOVER_MS: f32 = 90.0;
+const PAGE_FADE_MS: f32 = 105.0;
+const DLG_OPEN_MS: f32 = 120.0;
+const HOTZONE_ANIM_MS: f32 = 200.0;
+const SITE_FLASH_MS: f32 = 360.0;
+const HOTKEY_PULSE_MS: f32 = 1200.0;
+const SPI_GETCLIENTAREAANIMATION: u32 = 0x1042;
+const PAGE_FADE_CLASS: &str = "TopPeekPageFadeOverlay";
 
 const ID_RESTORE_DEFAULT: i32 = 301;
 const ID_CLEAR_HOTKEY: i32 = 302;
@@ -224,12 +234,131 @@ struct CalloutBox {
     text: String,
 }
 
+/// 检查 Windows 系统是否开启客户区动画（尊重“减少动画”无障碍偏好）。
+fn system_animations_enabled() -> bool {
+    let mut enabled: i32 = 1;
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            &mut enabled as *mut i32 as *mut _,
+            0,
+        )
+    };
+    ok == 0 || enabled != 0
+}
+
+#[derive(Default)]
+struct WindowFadeIn {
+    start: Option<std::time::Instant>,
+    target_x: i32,
+    target_y: i32,
+    offset_y: i32,
+}
+
+unsafe fn begin_window_fade_in(
+    hwnd: HWND,
+    target_x: i32,
+    target_y: i32,
+    dpi: u32,
+    animations_enabled: bool,
+) -> WindowFadeIn {
+    if !animations_enabled || hwnd.is_null() {
+        return WindowFadeIn {
+            start: None,
+            target_x,
+            target_y,
+            offset_y: 0,
+        };
+    }
+    let offset_y = scale(6, dpi);
+    let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | (WS_EX_LAYERED as isize));
+    SetLayeredWindowAttributes(hwnd, 0, 12, LWA_ALPHA);
+    SetWindowPos(
+        hwnd,
+        null_mut(),
+        target_x,
+        target_y + offset_y,
+        0,
+        0,
+        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+    );
+    WindowFadeIn {
+        start: Some(std::time::Instant::now()),
+        target_x,
+        target_y,
+        offset_y,
+    }
+}
+
+/// 推进窗口开场淡入 + 上浮；返回 `true` 表示仍在播放动画。
+unsafe fn step_window_fade_in(hwnd: HWND, fade: &mut WindowFadeIn) -> bool {
+    let Some(start) = fade.start else {
+        return false;
+    };
+    let elapsed = start.elapsed().as_secs_f32() * 1000.0;
+    let t = (elapsed / DLG_OPEN_MS).clamp(0.0, 1.0);
+    let eased = 1.0 - (1.0 - t).powi(3);
+    let cur_y = fade.target_y + ((fade.offset_y as f32) * (1.0 - eased)).round() as i32;
+    if t >= 1.0 {
+        fade.start = None;
+        SetWindowPos(
+            hwnd,
+            null_mut(),
+            fade.target_x,
+            fade.target_y,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+        SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        if (ex & (WS_EX_LAYERED as isize)) != 0 {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & !(WS_EX_LAYERED as isize));
+            SetWindowPos(
+                hwnd,
+                null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+        false
+    } else {
+        let alpha = (12.0 + 243.0 * eased).round().clamp(12.0, 255.0) as u8;
+        SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
+        SetWindowPos(
+            hwnd,
+            null_mut(),
+            fade.target_x,
+            cur_y,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+        true
+    }
+}
+
+struct OwnerButton {
+    hwnd: HWND,
+    kind: ButtonKind,
+    icon: Option<BtnIcon>,
+    hover_t: f32,
+}
+
 struct ToggleEntry {
     hwnd: HWND,
     checked: bool,
     subtitle: Option<String>,
     label_left: bool,
     hover: bool,
+    anim_from: f32,
+    anim_cur: f32,
+    anim_start: Option<std::time::Instant>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -343,7 +472,7 @@ struct SettingsState {
     section_cards: Vec<SectionCard>,
     callout_boxes: Vec<CalloutBox>,
     edits: Vec<(HWND, RECT, usize)>,
-    buttons: Vec<(HWND, ButtonKind, Option<BtnIcon>)>,
+    buttons: Vec<OwnerButton>,
     button_hover: Option<HWND>,
     button_procs: Vec<(HWND, isize)>,
     combo_procs: Vec<(HWND, isize)>,
@@ -353,6 +482,15 @@ struct SettingsState {
     toggles: Vec<ToggleEntry>,
     toggle_procs: Vec<(HWND, isize)>,
     segs: Vec<SegControl>,
+    animations_enabled: bool,
+    ui_anim_running: bool,
+    ui_anim_last_tick: Option<std::time::Instant>,
+    dlg_fade: WindowFadeIn,
+    page_fade_hwnd: HWND,
+    page_fade_bmp: HBITMAP,
+    page_fade_w: i32,
+    page_fade_h: i32,
+    page_fade_start: Option<std::time::Instant>,
     set_window_theme: Option<SetWindowThemeFn>,
     mon: MonitorInfo,
     geom: PanelGeometry,
@@ -396,9 +534,15 @@ struct SettingsState {
     site_hover_row: Option<usize>,
     site_hover_btn: Option<SiteCardAction>,
     site_tracking_leave: bool,
+    site_flash_row: Option<usize>,
+    site_flash_start: Option<std::time::Instant>,
+    site_flash_t: f32,
     // 分页：触发与动画
     hotzone_summary: HWND,
     hotzone_preview_hover: bool,
+    hotzone_anim_from: (f32, f32),
+    hotzone_anim_cur: (f32, f32),
+    hotzone_anim_start: Option<std::time::Instant>,
     show_delay_edit: HWND,
     hide_delay_edit: HWND,
     anim_style_combo: HWND,
@@ -444,6 +588,7 @@ struct SettingsState {
     hot_zone: (f32, f32, i32),
     orig_height_pct: i32,
     recording_target: Option<HotkeyTarget>,
+    recording_pulse_start: Option<std::time::Instant>,
     validate: Box<dyn FnMut(&HotkeySpec) -> bool>,
     imported_config: bool,
     done: bool,
@@ -459,9 +604,198 @@ unsafe fn set_error(state: &SettingsState, text: &str) {
     InvalidateRect(state.err_label, null_mut(), 1);
 }
 
+unsafe fn ensure_ui_anim_timer(state: &mut SettingsState) {
+    if !state.ui_anim_running && !state.dlg.is_null() {
+        state.ui_anim_running = true;
+        state.ui_anim_last_tick = Some(std::time::Instant::now());
+        SetTimer(state.dlg, TIMER_UI_ANIM, 10, None);
+    }
+}
+
+unsafe fn trigger_site_flash(state: &mut SettingsState, row: usize) {
+    if !state.animations_enabled {
+        state.site_flash_row = None;
+        state.site_flash_start = None;
+        state.site_flash_t = 0.0;
+        return;
+    }
+    state.site_flash_row = Some(row);
+    state.site_flash_start = Some(std::time::Instant::now());
+    state.site_flash_t = 1.0;
+    ensure_ui_anim_timer(state);
+    if !state.site_list.is_null() {
+        invalidate_site_row(state.site_list, Some(row));
+    }
+}
+
+unsafe fn ensure_page_fade_class() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let hinst = GetModuleHandleW(null_mut());
+        let cls = to_wide(PAGE_FADE_CLASS);
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: 0,
+            lpfnWndProc: Some(page_fade_wnd_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: hinst,
+            hIcon: null_mut(),
+            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+            hbrBackground: null_mut(),
+            lpszMenuName: null_mut(),
+            lpszClassName: cls.as_ptr(),
+            hIconSm: null_mut(),
+        };
+        RegisterClassExW(&wc);
+    });
+}
+
+unsafe extern "system" fn page_fade_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_ERASEBKGND => 1,
+        WM_PAINT => {
+            let mut ps: PAINTSTRUCT = std::mem::zeroed();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            let state_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const SettingsState;
+            if !state_ptr.is_null() {
+                let st = &*state_ptr;
+                if !st.page_fade_bmp.is_null() && st.page_fade_w > 0 && st.page_fade_h > 0 {
+                    let mem_dc = CreateCompatibleDC(hdc);
+                    if !mem_dc.is_null() {
+                        let old = SelectObject(mem_dc, st.page_fade_bmp);
+                        BitBlt(hdc, 0, 0, st.page_fade_w, st.page_fade_h, mem_dc, 0, 0, SRCCOPY);
+                        SelectObject(mem_dc, old);
+                        DeleteDC(mem_dc);
+                    }
+                }
+            }
+            EndPaint(hwnd, &mut ps);
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+unsafe fn stop_page_crossfade(state: &mut SettingsState) {
+    state.page_fade_start = None;
+    if !state.page_fade_hwnd.is_null() {
+        ShowWindow(state.page_fade_hwnd, SW_HIDE);
+    }
+    if !state.page_fade_bmp.is_null() {
+        DeleteObject(state.page_fade_bmp);
+        state.page_fade_bmp = null_mut();
+    }
+    state.page_fade_w = 0;
+    state.page_fade_h = 0;
+}
+
+unsafe fn start_page_crossfade(state_ptr: *mut SettingsState) {
+    let state = &mut *state_ptr;
+    if !state.animations_enabled || state.dlg.is_null() {
+        return;
+    }
+    stop_page_crossfade(state);
+    let pane_l = state.sidebar_w + 1;
+    let pane_t = 0;
+    let pane_w = (state.client_w - pane_l).max(0);
+    let pane_h = state.card.bottom.max(0);
+    if pane_w <= 4 || pane_h <= 4 {
+        return;
+    }
+    let dlg_dc = GetDC(state.dlg);
+    if dlg_dc.is_null() {
+        return;
+    }
+    let mem_dc = CreateCompatibleDC(dlg_dc);
+    let bmp = CreateCompatibleBitmap(dlg_dc, pane_w, pane_h);
+    if mem_dc.is_null() || bmp.is_null() {
+        if !bmp.is_null() {
+            DeleteObject(bmp);
+        }
+        if !mem_dc.is_null() {
+            DeleteDC(mem_dc);
+        }
+        ReleaseDC(state.dlg, dlg_dc);
+        return;
+    }
+    let old = SelectObject(mem_dc, bmp);
+    let ok = BitBlt(mem_dc, 0, 0, pane_w, pane_h, dlg_dc, pane_l, pane_t, SRCCOPY);
+    SelectObject(mem_dc, old);
+    DeleteDC(mem_dc);
+    ReleaseDC(state.dlg, dlg_dc);
+    if ok == 0 {
+        DeleteObject(bmp);
+        return;
+    }
+
+    ensure_page_fade_class();
+    if state.page_fade_hwnd.is_null() {
+        let hinst = GetModuleHandleW(null_mut());
+        let overlay = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            to_wide(PAGE_FADE_CLASS).as_ptr(),
+            null_mut(),
+            WS_POPUP,
+            0,
+            0,
+            pane_w,
+            pane_h,
+            state.dlg,
+            null_mut(),
+            hinst,
+            null_mut(),
+        );
+        if overlay.is_null() {
+            DeleteObject(bmp);
+            return;
+        }
+        SetWindowLongPtrW(overlay, GWLP_USERDATA, state_ptr as isize);
+        state.page_fade_hwnd = overlay;
+    }
+
+    state.page_fade_bmp = bmp;
+    state.page_fade_w = pane_w;
+    state.page_fade_h = pane_h;
+    state.page_fade_start = Some(std::time::Instant::now());
+
+    let mut pt = POINT {
+        x: pane_l,
+        y: pane_t,
+    };
+    ClientToScreen(state.dlg, &mut pt);
+    SetLayeredWindowAttributes(state.page_fade_hwnd, 0, 228, LWA_ALPHA);
+    SetWindowPos(
+        state.page_fade_hwnd,
+        null_mut(),
+        pt.x,
+        pt.y,
+        pane_w,
+        pane_h,
+        SWP_NOZORDER | SWP_NOACTIVATE,
+    );
+    ShowWindow(state.page_fade_hwnd, SW_SHOWNOACTIVATE);
+    InvalidateRect(state.page_fade_hwnd, null_mut(), 0);
+    UpdateWindow(state.page_fade_hwnd);
+    ensure_ui_anim_timer(state);
+}
+
 unsafe fn begin_recording(state: &mut SettingsState, target: HotkeyTarget) {
     state.recording_target = Some(target);
+    state.recording_pulse_start = if state.animations_enabled {
+        Some(std::time::Instant::now())
+    } else {
+        None
+    };
     set_error(state, "");
+    if state.animations_enabled {
+        ensure_ui_anim_timer(state);
+    }
     let hwnd = match target {
         HotkeyTarget::Toggle => state.hotkey_box,
         HotkeyTarget::Screenshot => state.screenshot_hotkey_box,
@@ -472,6 +806,7 @@ unsafe fn begin_recording(state: &mut SettingsState, target: HotkeyTarget) {
 }
 
 unsafe fn end_recording(state: &mut SettingsState) {
+    state.recording_pulse_start = None;
     if let Some(target) = state.recording_target.take() {
         let hwnd = match target {
             HotkeyTarget::Toggle => state.hotkey_box,
@@ -706,12 +1041,16 @@ unsafe fn mk_toggle(
             toggle_subclass_proc as *const () as isize,
         );
         state.toggle_procs.push((hwnd, old));
+        let init_v = if checked { 1.0 } else { 0.0 };
         state.toggles.push(ToggleEntry {
             hwnd,
             checked,
             subtitle: subtitle.map(str::to_owned),
             label_left,
             hover: false,
+            anim_from: init_v,
+            anim_cur: init_v,
+            anim_start: None,
         });
     }
     hwnd
@@ -804,35 +1143,37 @@ unsafe fn paint_toggle_switch(state: &SettingsState, dis: &DRAWITEMSTRUCT, entry
         0
     };
     let track_y = (h - track_h) / 2;
-    let track_bg = if entry.checked {
-        if entry.hover {
-            if state.is_dark {
-                blend_color(state.accent_col, rgb(255, 255, 255), 0.18)
-            } else {
-                rgb(55, 55, 55)
-            }
+    let t = entry.anim_cur.clamp(0.0, 1.0);
+    let on_bg = if entry.hover {
+        if state.is_dark {
+            blend_color(state.accent_col, rgb(255, 255, 255), 0.18)
         } else {
-            state.accent_col
+            rgb(55, 55, 55)
         }
-    } else if entry.hover {
+    } else {
+        state.accent_col
+    };
+    let off_bg = if entry.hover {
         blend_color(state.border_col, state.muted_col, 0.25)
     } else {
         state.border_col
     };
+    let track_bg = blend_color(off_bg, on_bg, t);
+
     let thumb_d = scale(16, dpi);
     let inset = scale(2, dpi);
-    let thumb_x = if entry.checked {
-        track_x + track_w - inset - thumb_d
+    let travel_sin = if entry.anim_start.is_some() {
+        (t * std::f32::consts::PI).sin().max(0.0)
     } else {
-        track_x + inset
+        0.0
     };
-    let thumb_y = track_y + (track_h - thumb_d) / 2;
+    let thumb_w = thumb_d as f32 + (scale(4, dpi) as f32) * travel_sin;
+    let thumb_h = (thumb_d as f32 - (scale(1, dpi) as f32) * 0.5 * travel_sin).max(4.0);
+    let avail_travel = ((track_w - inset * 2) as f32 - thumb_w).max(0.0);
+    let thumb_x = (track_x + inset) as f32 + avail_travel * t;
+    let thumb_y = track_y as f32 + ((track_h as f32) - thumb_h) * 0.5;
     let thumb_col = if state.is_dark {
-        if entry.checked {
-            rgb(22, 23, 26)
-        } else {
-            rgb(218, 222, 230)
-        }
+        blend_color(rgb(218, 222, 230), rgb(22, 23, 26), t)
     } else {
         rgb(255, 255, 255)
     };
@@ -857,17 +1198,15 @@ unsafe fn paint_toggle_switch(state: &SettingsState, dis: &DRAWITEMSTRUCT, entry
             }
             GdipDeletePath(path);
         }
-        let mut kf: *mut GpSolidFill = null_mut();
-        if GdipCreateSolidFill(colorref_to_argb(thumb_col), &mut kf) == 0 && !kf.is_null() {
-            GdipFillEllipse(
-                g,
-                kf as *mut GpBrush,
-                thumb_x as f32,
-                thumb_y as f32,
-                thumb_d as f32,
-                thumb_d as f32,
-            );
-            GdipDeleteBrush(kf as *mut GpBrush);
+        let mut kpath: *mut GpPath = null_mut();
+        if GdipCreatePath(FillModeAlternate, &mut kpath) == 0 && !kpath.is_null() {
+            add_round_rect_path(kpath, thumb_x, thumb_y, thumb_w, thumb_h, thumb_h * 0.5);
+            let mut kf: *mut GpSolidFill = null_mut();
+            if GdipCreateSolidFill(colorref_to_argb(thumb_col), &mut kf) == 0 && !kf.is_null() {
+                GdipFillPath(g, kf as *mut GpBrush, kpath);
+                GdipDeleteBrush(kf as *mut GpBrush);
+            }
+            GdipDeletePath(kpath);
         }
         if (dis.itemState & ODS_FOCUS) != 0 {
             let mut fpath: *mut GpPath = null_mut();
@@ -1095,6 +1434,7 @@ unsafe fn paint_hotzone_preview(hdc: HDC, hwnd: HWND, state: &SettingsState) {
     let dpi = state.dpi;
     let hovered = state.hotzone_preview_hover;
     let (start_pct, end_pct, px_h) = state.hot_zone;
+    let (anim_s, anim_e) = state.hotzone_anim_cur;
 
     let accent_blue = if state.is_dark {
         rgb(104, 158, 255)
@@ -1183,9 +1523,9 @@ unsafe fn paint_hotzone_preview(hdc: HDC, hwnd: HWND, state: &SettingsState) {
             GdipDeletePath(trk_p);
         }
 
-        // 当前热区高亮段
-        let s_frac = (start_pct / 100.0).clamp(0.0, 1.0);
-        let e_frac = (end_pct / 100.0).clamp(s_frac, 1.0);
+        // 当前热区高亮段（随 hotzone_anim_cur 平滑滑移）
+        let s_frac = (anim_s / 100.0).clamp(0.0, 1.0);
+        let e_frac = (anim_e / 100.0).clamp(s_frac, 1.0);
         let min_seg = scale(6, dpi) as f32;
         let raw_w = (e_frac - s_frac) * track_w as f32;
         let seg_w = raw_w.max(min_seg).min(track_w as f32);
@@ -1371,9 +1711,15 @@ unsafe extern "system" fn seg_control_proc(
             if let Some(hit) = hit_segment(x, rc.right - rc.left, seg.items.len(), state.dpi) {
                 if seg.selected != hit {
                     seg.selected = hit;
-                    seg.anim_from = seg.anim_cur;
-                    seg.anim_start = Some(std::time::Instant::now());
-                    SetTimer(hwnd, 1, 10, None);
+                    if state.animations_enabled {
+                        seg.anim_from = seg.anim_cur;
+                        seg.anim_start = Some(std::time::Instant::now());
+                        SetTimer(hwnd, 1, 10, None);
+                    } else {
+                        seg.anim_from = hit as f32;
+                        seg.anim_cur = hit as f32;
+                        seg.anim_start = None;
+                    }
                     InvalidateRect(hwnd, null_mut(), 0);
                 }
             }
@@ -1724,6 +2070,7 @@ const COMBO_POPUP_ANIM_MS: f32 = 140.0;
 struct ComboPopupState {
     items: Vec<String>,
     sites: Option<Vec<SiteEntry>>,
+    sites_offset: usize,
     selected: usize,
     hover: Option<usize>,
     scroll_top: usize,
@@ -1871,16 +2218,24 @@ unsafe fn paint_combo_popup(hdc: HDC, hwnd: HWND, st: &ComboPopupState) {
                 }
             }
             if let Some(sites) = &st.sites {
-                if let Some(site) = sites.get(idx) {
-                    let ix = row_l + scale(8, dpi);
-                    let iy = top + (st.item_h - icon_sz) / 2;
-                    let irc = RECT {
-                        left: ix,
-                        top: iy,
-                        right: ix + icon_sz,
-                        bottom: iy + icon_sz,
-                    };
-                    crate::tab_switcher::draw_site_icon_badge(mem_dc, g, site, &irc, st.small_font);
+                if idx >= st.sites_offset {
+                    if let Some(site) = sites.get(idx - st.sites_offset) {
+                        let ix = row_l + scale(8, dpi);
+                        let iy = top + (st.item_h - icon_sz) / 2;
+                        let irc = RECT {
+                            left: ix,
+                            top: iy,
+                            right: ix + icon_sz,
+                            bottom: iy + icon_sz,
+                        };
+                        crate::tab_switcher::draw_site_icon_badge(
+                            mem_dc,
+                            g,
+                            site,
+                            &irc,
+                            st.small_font,
+                        );
+                    }
                 }
             }
             if is_sel {
@@ -1963,9 +2318,15 @@ unsafe fn paint_combo_popup(hdc: HDC, hwnd: HWND, st: &ComboPopupState) {
         if top >= h {
             break;
         }
+        let item_has_icon = has_sites && idx >= st.sites_offset;
+        let row_text_l = if item_has_icon {
+            text_l
+        } else {
+            row_l + scale(10, dpi)
+        };
         let mut wide = to_wide(&st.items[idx]);
         let mut trc = RECT {
-            left: text_l,
+            left: row_text_l,
             top,
             right: text_r,
             bottom: top + st.item_h,
@@ -2158,14 +2519,31 @@ unsafe extern "system" fn combo_popup_wnd_proc(
     }
 }
 
-unsafe fn open_combo_popup(state_ptr: *mut SettingsState, combo: HWND) {
-    let state = &mut *state_ptr;
-    if state.combo_open.is_some() {
-        return;
-    }
+struct ComboPopupTheme {
+    is_dark: bool,
+    dpi: u32,
+    font: HFONT,
+    small_font: HFONT,
+    card_brush: HBRUSH,
+    text_col: u32,
+    muted_col: u32,
+    border_col: u32,
+    accent_col: u32,
+    hover_col: u32,
+    sel_col: u32,
+}
+
+unsafe fn show_combo_popup_standalone(
+    owner: HWND,
+    combo: HWND,
+    sites: Option<Vec<SiteEntry>>,
+    sites_offset: usize,
+    theme: ComboPopupTheme,
+    animations_enabled: bool,
+) -> (Option<usize>, bool) {
     let count = SendMessageW(combo, CB_GETCOUNT, 0, 0);
     if count <= 0 {
-        return;
+        return (None, false);
     }
     let mut items = Vec::with_capacity(count as usize);
     for i in 0..count {
@@ -2181,17 +2559,12 @@ unsafe fn open_combo_popup(state_ptr: *mut SettingsState, combo: HWND) {
     let selected = SendMessageW(combo, CB_GETCURSEL, 0, 0)
         .max(0)
         .min(count - 1) as usize;
-    let sites = if combo == state.screenshot_target_combo {
-        Some(state.sites_draft.clone())
-    } else {
-        None
-    };
 
     let mut anchor: RECT = std::mem::zeroed();
     if GetWindowRect(combo, &mut anchor) == 0 {
-        return;
+        return (None, false);
     }
-    let dpi = state.dpi;
+    let dpi = theme.dpi;
     let item_h = scale(32, dpi);
     let pad_x = scale(5, dpi);
     let pad_y = scale(5, dpi);
@@ -2200,11 +2573,10 @@ unsafe fn open_combo_popup(state_ptr: *mut SettingsState, combo: HWND) {
     let target_h = pad_y * 2 + (max_visible as i32) * item_h;
     let anchor_w = (anchor.right - anchor.left).max(scale(80, dpi));
 
-    // 按最长文本 + 图标 + 对勾余量自适应扩展下拉宽度（上限 +72 DIP）
     let mut desired_w = anchor_w;
     let hdc = GetDC(combo);
     if !hdc.is_null() {
-        let old_f = SelectObject(hdc, state.font);
+        let old_f = SelectObject(hdc, theme.font);
         let extra = pad_x * 2
             + if sites.is_some() {
                 scale(31, dpi)
@@ -2261,11 +2633,15 @@ unsafe fn open_combo_popup(state_ptr: *mut SettingsState, combo: HWND) {
     } else {
         0
     };
-    let start_h = ((target_h as f32) * 0.58)
-        .round()
-        .max((item_h + pad_y * 2) as f32)
-        .min(target_h as f32) as i32;
-    let slide = scale(7, dpi);
+    let start_h = if animations_enabled {
+        ((target_h as f32) * 0.58)
+            .round()
+            .max((item_h + pad_y * 2) as f32)
+            .min(target_h as f32) as i32
+    } else {
+        target_h
+    };
+    let slide = if animations_enabled { scale(7, dpi) } else { 0 };
     let init_y = if open_upward {
         (target_y + target_h) - start_h + slide
     } else {
@@ -2276,6 +2652,7 @@ unsafe fn open_combo_popup(state_ptr: *mut SettingsState, combo: HWND) {
     let mut popup_state = Box::new(ComboPopupState {
         items,
         sites,
+        sites_offset,
         selected,
         hover: Some(selected),
         scroll_top,
@@ -2284,22 +2661,26 @@ unsafe fn open_combo_popup(state_ptr: *mut SettingsState, combo: HWND) {
         pad_x,
         pad_y,
         dpi,
-        font: state.font,
-        small_font: state.small_font,
-        card_brush: state.card_brush,
-        text_col: state.text_col,
-        muted_col: state.muted_col,
-        border_col: state.border_col,
-        accent_col: state.accent_col,
-        hover_col: state.hover_col,
-        sel_col: state.sel_col,
+        font: theme.font,
+        small_font: theme.small_font,
+        card_brush: theme.card_brush,
+        text_col: theme.text_col,
+        muted_col: theme.muted_col,
+        border_col: theme.border_col,
+        accent_col: theme.accent_col,
+        hover_col: theme.hover_col,
+        sel_col: theme.sel_col,
         popup_x,
         target_y,
         popup_w,
         target_h,
         start_h,
         open_upward,
-        anim_start: Some(std::time::Instant::now()),
+        anim_start: if animations_enabled {
+            Some(std::time::Instant::now())
+        } else {
+            None
+        },
         tracking_leave: false,
         chosen: None,
         done: false,
@@ -2315,16 +2696,16 @@ unsafe fn open_combo_popup(state_ptr: *mut SettingsState, combo: HWND) {
         init_y,
         popup_w,
         start_h,
-        state.dlg,
+        owner,
         null_mut(),
         hinst,
         popup_ptr as *const _,
     );
     if popup.is_null() {
-        return;
+        return (None, false);
     }
 
-    let dark: i32 = if state.is_dark { 1 } else { 0 };
+    let dark: i32 = i32::from(theme.is_dark);
     let _ = DwmSetWindowAttribute(
         popup,
         DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
@@ -2338,7 +2719,7 @@ unsafe fn open_combo_popup(state_ptr: *mut SettingsState, combo: HWND) {
         &corner as *const _ as *const _,
         std::mem::size_of::<u32>() as u32,
     );
-    let border = state.border_col;
+    let border = theme.border_col;
     let _ = DwmSetWindowAttribute(
         popup,
         DWMWA_BORDER_COLOR as u32,
@@ -2346,13 +2727,14 @@ unsafe fn open_combo_popup(state_ptr: *mut SettingsState, combo: HWND) {
         std::mem::size_of::<u32>() as u32,
     );
 
-    state.combo_open = Some(combo);
-    InvalidateRect(combo, null_mut(), 0);
-    UpdateWindow(combo);
-
-    SetLayeredWindowAttributes(popup, 0, 24, LWA_ALPHA);
-    ShowWindow(popup, SW_SHOW);
-    SetTimer(popup, TIMER_COMBO_POPUP_ANIM, 10, None);
+    if animations_enabled {
+        SetLayeredWindowAttributes(popup, 0, 24, LWA_ALPHA);
+        ShowWindow(popup, SW_SHOW);
+        SetTimer(popup, TIMER_COMBO_POPUP_ANIM, 10, None);
+    } else {
+        SetLayeredWindowAttributes(popup, 0, 255, LWA_ALPHA);
+        ShowWindow(popup, SW_SHOW);
+    }
 
     let mut msg: MSG = std::mem::zeroed();
     while !popup_state.done {
@@ -2369,22 +2751,63 @@ unsafe fn open_combo_popup(state_ptr: *mut SettingsState, combo: HWND) {
 
     let chosen = popup_state.chosen;
     DestroyWindow(popup);
-    state.combo_open = None;
 
-    if chosen.is_none() {
+    let clicked_anchor = if chosen.is_none() {
         let mut cur_pt = POINT { x: 0, y: 0 };
-        if GetCursorPos(&mut cur_pt) != 0
+        GetCursorPos(&mut cur_pt) != 0
             && cur_pt.x >= anchor.left
             && cur_pt.x <= anchor.right
             && cur_pt.y >= anchor.top
             && cur_pt.y <= anchor.bottom
-        {
-            state.combo_closed_at = Some((combo, std::time::Instant::now()));
-        }
+    } else {
+        false
+    };
+    (chosen, clicked_anchor)
+}
+
+unsafe fn open_combo_popup(state_ptr: *mut SettingsState, combo: HWND) {
+    let state = &mut *state_ptr;
+    if state.combo_open.is_some() {
+        return;
+    }
+    let sites = if combo == state.screenshot_target_combo {
+        Some(state.sites_draft.clone())
+    } else {
+        None
+    };
+    let theme = ComboPopupTheme {
+        is_dark: state.is_dark,
+        dpi: state.dpi,
+        font: state.font,
+        small_font: state.small_font,
+        card_brush: state.card_brush,
+        text_col: state.text_col,
+        muted_col: state.muted_col,
+        border_col: state.border_col,
+        accent_col: state.accent_col,
+        hover_col: state.hover_col,
+        sel_col: state.sel_col,
+    };
+    let owner = state.dlg;
+    let animations = state.animations_enabled;
+
+    state.combo_open = Some(combo);
+    InvalidateRect(combo, null_mut(), 0);
+    UpdateWindow(combo);
+
+    let (chosen, clicked_anchor) =
+        show_combo_popup_standalone(owner, combo, sites, 0, theme, animations);
+    state.combo_open = None;
+
+    if clicked_anchor {
+        state.combo_closed_at = Some((combo, std::time::Instant::now()));
+    } else {
+        state.combo_closed_at = None;
     }
 
     if let Some(new_idx) = chosen {
-        if new_idx != selected {
+        let cur = SendMessageW(combo, CB_GETCURSEL, 0, 0);
+        if cur != new_idx as isize {
             SendMessageW(combo, CB_SETCURSEL, new_idx, 0);
             let ctrl_id = GetDlgCtrlID(combo) as usize;
             let wp = ((CBN_SELCHANGE as usize) << 16) | (ctrl_id & 0xFFFF);
@@ -2678,7 +3101,12 @@ unsafe fn register_button_icon(
         button_subclass_proc as *const () as isize,
     );
     state.button_procs.push((hwnd, old));
-    state.buttons.push((hwnd, kind, icon));
+    state.buttons.push(OwnerButton {
+        hwnd,
+        kind,
+        icon,
+        hover_t: 0.0,
+    });
 }
 
 unsafe extern "system" fn button_subclass_proc(
@@ -2701,12 +3129,27 @@ unsafe extern "system" fn button_subclass_proc(
                 tme.dwFlags = TME_LEAVE;
                 tme.hwndTrack = hwnd;
                 TrackMouseEvent(&mut tme);
-                InvalidateRect(hwnd, null_mut(), 0);
+                if state.animations_enabled {
+                    ensure_ui_anim_timer(state);
+                } else {
+                    for b in &mut state.buttons {
+                        let want = if b.hwnd == hwnd { 1.0 } else { 0.0 };
+                        if (b.hover_t - want).abs() > 0.001 {
+                            b.hover_t = want;
+                            InvalidateRect(b.hwnd, null_mut(), 0);
+                        }
+                    }
+                }
             }
         }
         WM_MOUSELEAVE if state.button_hover == Some(hwnd) => {
             state.button_hover = None;
-            InvalidateRect(hwnd, null_mut(), 0);
+            if state.animations_enabled {
+                ensure_ui_anim_timer(state);
+            } else if let Some(b) = state.buttons.iter_mut().find(|b| b.hwnd == hwnd) {
+                b.hover_t = 0.0;
+                InvalidateRect(hwnd, null_mut(), 0);
+            }
         }
         _ => {}
     }
@@ -2744,6 +3187,10 @@ unsafe fn switch_page(state_ptr: *mut SettingsState, page: usize) {
     let page = page.min(NAV_TITLES.len() - 1);
     let dlg = (*state_ptr).dlg;
     let was_visible = !dlg.is_null() && IsWindowVisible(dlg) != 0;
+    let page_changed = (*state_ptr).page != page;
+    if was_visible && page_changed {
+        start_page_crossfade(state_ptr);
+    }
     if was_visible {
         SendMessageW(dlg, WM_SETREDRAW, 0, 0);
     }
@@ -2753,7 +3200,7 @@ unsafe fn switch_page(state_ptr: *mut SettingsState, page: usize) {
     if state.recording_target.is_some() {
         end_recording(state);
     }
-    if state.page != page {
+    if page_changed {
         set_error(state, "");
         if page == DAV_PAGE {
             refresh_dav_status(state.dav_status);
@@ -2764,14 +3211,13 @@ unsafe fn switch_page(state_ptr: *mut SettingsState, page: usize) {
     }
     let (_, _, stride) = nav_item_metrics(state.dpi);
     let target_y = (page as i32 * stride) as f32;
-    let page_changed = state.page != page;
-    if was_visible && page_changed {
+    if was_visible && page_changed && state.animations_enabled {
         state.nav_anim_from_y = state.nav_anim_cur_y;
         state.nav_anim_to_y = target_y;
         state.nav_anim_start = Some(std::time::Instant::now());
         state.nav_anim_stretch = 0.0;
-        SetTimer(dlg, TIMER_NAV_ANIM, 10, None);
-    } else if !was_visible {
+        ensure_ui_anim_timer(state);
+    } else if !was_visible || !state.animations_enabled {
         state.nav_anim_from_y = target_y;
         state.nav_anim_to_y = target_y;
         state.nav_anim_cur_y = target_y;
@@ -2987,23 +3433,53 @@ unsafe fn paint_site_card_item(state: &SettingsState, dis: &DRAWITEMSTRUCT) {
         let dpi = state.dpi;
         let selected = (dis.itemState & ODS_SELECTED) != 0;
         let hovered = state.site_hover_row == Some(idx);
+        let is_drag_src = state.site_drag_active && state.site_drag_from == Some(idx);
+        let flash_t = if state.site_flash_row == Some(idx) {
+            state.site_flash_t.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         let card = site_card_rect(&local_rc, dpi);
         let card_r = scale(8, dpi) as f32;
 
-        let card_bg = if selected {
+        let flash_bg = if state.is_dark {
+            rgb(40, 60, 96)
+        } else {
+            rgb(228, 239, 255)
+        };
+        let flash_border = if state.is_dark {
+            rgb(104, 158, 255)
+        } else {
+            rgb(64, 122, 235)
+        };
+        let base_bg = if is_drag_src {
+            blend_color(state.card_col, state.bg_col, 0.65)
+        } else if selected {
             blend_color(state.card_col, state.sel_col, if state.is_dark { 0.45 } else { 0.55 })
         } else if hovered {
             blend_color(state.card_col, state.hover_col, if state.is_dark { 0.55 } else { 0.65 })
         } else {
             state.card_col
         };
-        let border_col = if selected {
+        let card_bg = if flash_t > 0.001 {
+            blend_color(base_bg, flash_bg, flash_t * 0.85)
+        } else {
+            base_bg
+        };
+        let base_border = if is_drag_src {
+            blend_color(state.border_col, state.muted_col, 0.25)
+        } else if selected {
             state.accent_col
         } else {
             state.border_col
         };
-        let border_w = if selected {
-            1.2 * (dpi as f32 / 96.0)
+        let border_col = if flash_t > 0.001 {
+            blend_color(base_border, flash_border, flash_t)
+        } else {
+            base_border
+        };
+        let border_w = if selected || flash_t > 0.05 {
+            1.25 * (dpi as f32 / 96.0)
         } else {
             1.0
         };
@@ -3362,21 +3838,50 @@ unsafe fn site_list_draw_drop_indicator(hwnd: HWND, state: &SettingsState) {
     let (item_h, _, gap) = site_card_metrics(state.dpi);
     let top_idx = SendMessageW(hwnd, LB_GETTOPINDEX, 0, 0).max(0) as isize;
     let raw_y = ((slot as isize - top_idx) * item_h as isize) as i32;
-    let line_h = scale(2, state.dpi).max(2);
-    let y = (raw_y - gap / 2).clamp(0, (rc.bottom - line_h).max(0));
+    let dot_d = scale(6, state.dpi).max(5) as f32;
+    let y = (raw_y - gap / 2).clamp(
+        (dot_d * 0.5).ceil() as i32,
+        (rc.bottom - (dot_d * 0.5).ceil() as i32).max(2),
+    ) as f32;
     let hdc = GetDC(hwnd);
     if hdc.is_null() {
         return;
     }
-    let brush = CreateSolidBrush(state.accent_col);
-    let bar = RECT {
-        left: rc.left + scale(4, state.dpi),
-        top: y,
-        right: (rc.right - scale(4, state.dpi)).max(rc.left + scale(4, state.dpi) + 1),
-        bottom: y + line_h,
+    let line_col = if state.is_dark {
+        rgb(104, 158, 255)
+    } else {
+        rgb(52, 110, 230)
     };
-    FillRect(hdc, &bar, brush);
-    DeleteObject(brush);
+    let mut g: *mut GpGraphics = null_mut();
+    if GdipCreateFromHDC(hdc, &mut g) == 0 && !g.is_null() {
+        GdipSetSmoothingMode(g, SmoothingModeHighQuality);
+        let x1 = (rc.left + scale(6, state.dpi)) as f32;
+        let x2 = (rc.right - scale(6, state.dpi)).max(rc.left + scale(12, state.dpi)) as f32;
+        let pen_w = (2.2 * (state.dpi as f32 / 96.0)).max(2.0);
+        let mut pen: *mut GpPen = null_mut();
+        if GdipCreatePen1(colorref_to_argb(line_col), pen_w, UnitPixel, &mut pen) == 0
+            && !pen.is_null()
+        {
+            GdipSetPenStartCap(pen, LineCapRound);
+            GdipSetPenEndCap(pen, LineCapRound);
+            GdipDrawLine(g, pen, x1 + dot_d * 0.5, y, x2 - dot_d * 0.5, y);
+            GdipDeletePen(pen);
+        }
+        let mut fill: *mut GpSolidFill = null_mut();
+        if GdipCreateSolidFill(colorref_to_argb(line_col), &mut fill) == 0 && !fill.is_null() {
+            GdipFillEllipse(g, fill as *mut GpBrush, x1, y - dot_d * 0.5, dot_d, dot_d);
+            GdipFillEllipse(
+                g,
+                fill as *mut GpBrush,
+                x2 - dot_d,
+                y - dot_d * 0.5,
+                dot_d,
+                dot_d,
+            );
+            GdipDeleteBrush(fill as *mut GpBrush);
+        }
+        GdipDeleteGraphics(g);
+    }
     ReleaseDC(hwnd, hdc);
 }
 
@@ -3462,6 +3967,7 @@ unsafe extern "system" fn site_list_subclass_proc(
                                     }
                                     refresh_sites_list(state_ptr, Some(0));
                                     sync_screenshot_target_combo(state_ptr, None);
+                                    trigger_site_flash(&mut *state_ptr, 0);
                                 }
                             }
                             SiteCardAction::Delete => {
@@ -3638,6 +4144,7 @@ unsafe extern "system" fn site_list_subclass_proc(
                 if let Some(dst) = moved {
                     refresh_sites_list(state_ptr, Some(dst));
                     sync_screenshot_target_combo(state_ptr, None);
+                    trigger_site_flash(&mut *state_ptr, dst);
                 } else {
                     InvalidateRect(hwnd, null_mut(), 1);
                 }
@@ -5376,6 +5883,15 @@ pub fn show_settings_dialog(
             toggles: Vec::new(),
             toggle_procs: Vec::new(),
             segs: Vec::new(),
+            animations_enabled: system_animations_enabled(),
+            ui_anim_running: false,
+            ui_anim_last_tick: None,
+            dlg_fade: WindowFadeIn::default(),
+            page_fade_hwnd: null_mut(),
+            page_fade_bmp: null_mut(),
+            page_fade_w: 0,
+            page_fade_h: 0,
+            page_fade_start: None,
             set_window_theme,
             mon: *mon,
             geom: *geom,
@@ -5423,8 +5939,14 @@ pub fn show_settings_dialog(
             site_hover_row: None,
             site_hover_btn: None,
             site_tracking_leave: false,
+            site_flash_row: None,
+            site_flash_start: None,
+            site_flash_t: 0.0,
             hotzone_summary: null_mut(),
             hotzone_preview_hover: false,
+            hotzone_anim_from: (hot_zone.0, hot_zone.1),
+            hotzone_anim_cur: (hot_zone.0, hot_zone.1),
+            hotzone_anim_start: None,
             show_delay_edit: null_mut(),
             hide_delay_edit: null_mut(),
             anim_style_combo: null_mut(),
@@ -5465,6 +5987,7 @@ pub fn show_settings_dialog(
             hot_zone,
             orig_height_pct,
             recording_target: None,
+            recording_pulse_start: None,
             validate,
             imported_config: false,
             done: false,
@@ -5700,6 +6223,13 @@ pub fn show_settings_dialog(
         ensure_page_built(state_ptr, PAGE_APPEARANCE);
         switch_page(state_ptr, PAGE_APPEARANCE);
 
+        {
+            let st = &mut *state_ptr;
+            st.dlg_fade = begin_window_fade_in(dlg, x, y, dpi, st.animations_enabled);
+            if st.dlg_fade.start.is_some() {
+                ensure_ui_anim_timer(st);
+            }
+        }
         ShowWindow(dlg, SW_SHOW);
         UpdateWindow(dlg);
         force_foreground_window(dlg);
@@ -5740,7 +6270,7 @@ pub fn show_settings_dialog(
                     SendMessageW(recording_box, msg.message, msg.wParam, msg.lParam);
                 } else if enter && msg.hwnd == state.site_list {
                     SendMessageW(msg.hwnd, WM_KEYDOWN, msg.wParam, msg.lParam);
-                } else if enter && state.buttons.iter().any(|&(h, _, _)| h == msg.hwnd) {
+                } else if enter && state.buttons.iter().any(|b| b.hwnd == msg.hwnd) {
                     // BS_OWNERDRAW 不提供默认按钮行为，回车应激活当前按钮而非一律保存。
                     SendMessageW(msg.hwnd, BM_CLICK, 0, 0);
                 } else if enter && state.edits.iter().any(|&(h, _, _)| h == msg.hwnd) {
@@ -5757,6 +6287,14 @@ pub fn show_settings_dialog(
 
         let imported = (*state_ptr).imported_config;
         let result = (*state_ptr).result.take();
+        {
+            let st = &mut *state_ptr;
+            stop_page_crossfade(st);
+            if !st.page_fade_hwnd.is_null() {
+                DestroyWindow(st.page_fade_hwnd);
+                st.page_fade_hwnd = null_mut();
+            }
+        }
         DestroyWindow(dlg);
         DeleteObject(font);
         DeleteObject(bold_font);
@@ -6211,46 +6749,172 @@ unsafe fn paint_hotkey_box(
 ) {
     let mut rc: RECT = std::mem::zeroed();
     GetClientRect(hwnd, &mut rc);
-    FillRect(hdc, &rc, state.input_brush);
+    let w = (rc.right - rc.left).max(1);
+    let h = (rc.bottom - rc.top).max(1);
+    let mem_dc = CreateCompatibleDC(hdc);
+    let bmp = CreateCompatibleBitmap(hdc, w, h);
+    if mem_dc.is_null() || bmp.is_null() {
+        if !bmp.is_null() {
+            DeleteObject(bmp);
+        }
+        if !mem_dc.is_null() {
+            DeleteDC(mem_dc);
+        }
+        return;
+    }
+    let old_bmp = SelectObject(mem_dc, bmp);
+    let local = RECT {
+        left: 0,
+        top: 0,
+        right: w,
+        bottom: h,
+    };
+    FillRect(mem_dc, &local, state.card_brush);
 
+    let dpi = state.dpi;
     let active = state.recording_target == Some(target);
-    let border = if active {
+    let focused = GetFocus() == hwnd;
+    let pulse = if active {
+        if let Some(start) = state.recording_pulse_start {
+            let phase = (start.elapsed().as_secs_f32() * 1000.0 / HOTKEY_PULSE_MS)
+                * std::f32::consts::TAU;
+            0.5 - 0.5 * phase.cos()
+        } else {
+            1.0
+        }
+    } else {
+        0.0
+    };
+    let pulse_blue = if state.is_dark {
+        rgb(104, 158, 255)
+    } else {
+        rgb(52, 110, 230)
+    };
+    let fill_col = if active {
+        if state.is_dark {
+            blend_color(state.card_col, rgb(34, 48, 74), 0.55 + 0.35 * pulse)
+        } else {
+            blend_color(state.card_col, rgb(235, 243, 255), 0.55 + 0.45 * pulse)
+        }
+    } else {
+        state.card_col
+    };
+    let border_col = if active {
+        blend_color(state.border_col, pulse_blue, 0.55 + 0.45 * pulse)
+    } else if focused {
         state.accent_col
     } else {
         state.border_col
     };
-    let border_brush = CreateSolidBrush(border);
-    windows_sys::Win32::Graphics::Gdi::FrameRect(hdc, &rc, border_brush);
-    DeleteObject(border_brush);
+    let border_w = if active {
+        (1.35 * (dpi as f32 / 96.0)).max(1.2)
+    } else {
+        1.0
+    };
 
-    SetBkMode(hdc, TRANSPARENT as i32);
-    SelectObject(hdc, state.font);
+    // 阶段 1：纯 GDI+ 圆角框与录制态呼吸圆点
+    let mut g: *mut GpGraphics = null_mut();
+    if GdipCreateFromHDC(mem_dc, &mut g) == 0 && !g.is_null() {
+        GdipSetSmoothingMode(g, SmoothingModeHighQuality);
+        let mut path: *mut GpPath = null_mut();
+        if GdipCreatePath(FillModeAlternate, &mut path) == 0 && !path.is_null() {
+            add_round_rect_path(
+                path,
+                0.5,
+                0.5,
+                (w - 1).max(1) as f32,
+                (h - 1).max(1) as f32,
+                scale(6, dpi) as f32,
+            );
+            let mut fb: *mut GpSolidFill = null_mut();
+            if GdipCreateSolidFill(colorref_to_argb(fill_col), &mut fb) == 0 && !fb.is_null() {
+                GdipFillPath(g, fb as *mut GpBrush, path);
+                GdipDeleteBrush(fb as *mut GpBrush);
+            }
+            let mut pen: *mut GpPen = null_mut();
+            if GdipCreatePen1(colorref_to_argb(border_col), border_w, UnitPixel, &mut pen) == 0
+                && !pen.is_null()
+            {
+                GdipDrawPath(g, pen, path);
+                GdipDeletePen(pen);
+            }
+            GdipDeletePath(path);
+        }
+        if active {
+            let dot_d = scale(7, dpi) as f32;
+            let halo_d = dot_d + (scale(5, dpi) as f32) * (0.4 + 0.6 * pulse);
+            let cx = scale(14, dpi) as f32;
+            let cy = (h as f32) * 0.5;
+            let halo_col = blend_color(fill_col, pulse_blue, 0.16 + 0.24 * pulse);
+            let mut hb: *mut GpSolidFill = null_mut();
+            if GdipCreateSolidFill(colorref_to_argb(halo_col), &mut hb) == 0 && !hb.is_null() {
+                GdipFillEllipse(
+                    g,
+                    hb as *mut GpBrush,
+                    cx - halo_d * 0.5,
+                    cy - halo_d * 0.5,
+                    halo_d,
+                    halo_d,
+                );
+                GdipDeleteBrush(hb as *mut GpBrush);
+            }
+            let dot_col = blend_color(pulse_blue, rgb(255, 255, 255), 0.15 * pulse);
+            let mut db: *mut GpSolidFill = null_mut();
+            if GdipCreateSolidFill(colorref_to_argb(dot_col), &mut db) == 0 && !db.is_null() {
+                GdipFillEllipse(
+                    g,
+                    db as *mut GpBrush,
+                    cx - dot_d * 0.5,
+                    cy - dot_d * 0.5,
+                    dot_d,
+                    dot_d,
+                );
+                GdipDeleteBrush(db as *mut GpBrush);
+            }
+        }
+        GdipDeleteGraphics(g);
+    }
+
+    // 阶段 2：纯 GDI 文案
+    SetBkMode(mem_dc, TRANSPARENT as i32);
+    let old_font = SelectObject(mem_dc, state.font);
     let draft = match target {
         HotkeyTarget::Toggle => &state.hotkey_draft,
         HotkeyTarget::Screenshot => &state.screenshot_hotkey_draft,
     };
     let (text, color) = if active {
-        ("请按下组合键...".to_string(), state.muted_col)
+        ("请按下组合键...".to_string(), pulse_blue)
     } else if let Some(hk) = draft {
         (hk.display.clone(), state.text_col)
     } else {
         ("未设置（已禁用）".to_string(), state.muted_col)
     };
-    SetTextColor(hdc, color);
+    SetTextColor(mem_dc, color);
     let mut wide = to_wide(&text);
+    let left_pad = if active {
+        scale(25, dpi)
+    } else {
+        scale(10, dpi)
+    };
     let mut text_rect = RECT {
-        left: rc.left + scale(10, state.dpi),
-        top: rc.top,
-        right: rc.right - scale(8, state.dpi),
-        bottom: rc.bottom,
+        left: left_pad,
+        top: 0,
+        right: (w - scale(8, dpi)).max(left_pad + 4),
+        bottom: h,
     };
     DrawTextW(
-        hdc,
+        mem_dc,
         wide.as_mut_ptr(),
         -1,
         &mut text_rect,
-        DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX,
+        DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX,
     );
+    SelectObject(mem_dc, old_font);
+
+    BitBlt(hdc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY);
+    SelectObject(mem_dc, old_bmp);
+    DeleteObject(bmp);
+    DeleteDC(mem_dc);
 }
 
 /// 读取全部控件生成草稿（校验通过后调用）。
@@ -6547,20 +7211,40 @@ unsafe fn draw_btn_icon(
     GdipDeletePen(pen);
 }
 
-/// 自绘按钮：Primary 高对比实心，Secondary 描边，Ghost 无边框文字；圆角 6 DIP。
+/// 自绘按钮：双缓冲 GDI+ 抗锯齿圆角（6 DIP），支持 90ms 悬停色淡变与按下 1px 微沉手感。
 unsafe fn paint_owner_button(state: &SettingsState, dis: &DRAWITEMSTRUCT) {
-    let hdc = dis.hDC;
     let rc = dis.rcItem;
+    let w = (rc.right - rc.left).max(1);
+    let h = (rc.bottom - rc.top).max(1);
+    let mem_dc = CreateCompatibleDC(dis.hDC);
+    let bmp = CreateCompatibleBitmap(dis.hDC, w, h);
+    if mem_dc.is_null() || bmp.is_null() {
+        if !bmp.is_null() {
+            DeleteObject(bmp);
+        }
+        if !mem_dc.is_null() {
+            DeleteDC(mem_dc);
+        }
+        return;
+    }
+    let old_bmp = SelectObject(mem_dc, bmp);
+    let local = RECT {
+        left: 0,
+        top: 0,
+        right: w,
+        bottom: h,
+    };
+    FillRect(mem_dc, &local, state.card_brush);
+
     let pressed = (dis.itemState & ODS_SELECTED) != 0;
     let disabled = (dis.itemState & ODS_DISABLED) != 0;
     let focused = (dis.itemState & ODS_FOCUS) != 0;
-    let hovered = state.button_hover == Some(dis.hwndItem);
-    let (kind, icon) = state
+    let (kind, icon, hover_t) = state
         .buttons
         .iter()
-        .find(|(h, _, _)| *h == dis.hwndItem)
-        .map(|(_, k, ic)| (*k, *ic))
-        .unwrap_or((ButtonKind::Secondary, None));
+        .find(|b| b.hwnd == dis.hwndItem)
+        .map(|b| (b.kind, b.icon, b.hover_t.clamp(0.0, 1.0)))
+        .unwrap_or((ButtonKind::Secondary, None, 0.0));
     let white = rgb(255, 255, 255);
     let (bg, fg, border): (u32, u32, Option<u32>) = match kind {
         ButtonKind::Primary => {
@@ -6577,14 +7261,13 @@ unsafe fn paint_owner_button(state: &SettingsState, dis: &DRAWITEMSTRUCT) {
                 } else {
                     rgb(15, 15, 15)
                 }
-            } else if hovered {
-                if state.is_dark {
+            } else {
+                let hov = if state.is_dark {
                     blend_color(state.accent_col, white, 0.25)
                 } else {
                     rgb(55, 55, 55)
-                }
-            } else {
-                state.accent_col
+                };
+                blend_color(state.accent_col, hov, hover_t)
             };
             (base, fg, None)
         }
@@ -6596,128 +7279,153 @@ unsafe fn paint_owner_button(state: &SettingsState, dis: &DRAWITEMSTRUCT) {
                     Some(state.border_col),
                 )
             } else if pressed {
-                (state.sel_col, state.text_col, Some(state.border_col))
-            } else if hovered {
-                (state.hover_col, state.text_col, Some(state.border_col))
+                (
+                    state.sel_col,
+                    state.text_col,
+                    Some(blend_color(state.border_col, state.muted_col, 0.35)),
+                )
             } else {
-                (state.card_col, state.text_col, Some(state.border_col))
+                let hov_border = blend_color(state.border_col, state.muted_col, 0.28);
+                (
+                    blend_color(state.card_col, state.hover_col, hover_t),
+                    state.text_col,
+                    Some(blend_color(state.border_col, hov_border, hover_t)),
+                )
             }
         }
         ButtonKind::Ghost => {
             let is_cancel = GetDlgCtrlID(dis.hwndItem) == IDCANCEL;
             let fg = if disabled {
                 blend_color(state.muted_col, state.card_col, 0.45)
-            } else if is_cancel || hovered || pressed {
+            } else if is_cancel || pressed {
                 state.text_col
             } else {
-                state.muted_col
+                blend_color(state.muted_col, state.text_col, hover_t)
             };
             let bg = if pressed {
                 state.sel_col
-            } else if hovered {
-                state.hover_col
             } else {
-                state.card_col
+                blend_color(state.card_col, state.hover_col, hover_t)
             };
             (bg, fg, None)
         }
     };
-
-    FillRect(hdc, &rc, state.card_brush);
-
-    let radius = scale(12, state.dpi);
-    let fill = CreateSolidBrush(bg);
-    let old_pen = SelectObject(hdc, GetStockObject(NULL_PEN));
-    let old_brush = SelectObject(hdc, fill);
-    RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, radius, radius);
-    SelectObject(hdc, old_brush);
-    SelectObject(hdc, old_pen);
-    DeleteObject(fill);
 
     let stroke_col = if focused && kind != ButtonKind::Primary {
         Some(state.accent_col)
     } else {
         border
     };
-    if let Some(border_col) = stroke_col {
-        let pen = CreatePen(PS_SOLID, 1, border_col);
-        let old_pen = SelectObject(hdc, pen);
-        let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
-        RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, radius, radius);
-        SelectObject(hdc, old_brush);
-        SelectObject(hdc, old_pen);
-        DeleteObject(pen);
+    let text = get_text(dis.hwndItem);
+    let press_dy = if pressed && !disabled { 1 } else { 0 };
+    let dpi = state.dpi;
+    let radius = scale(6, dpi) as f32;
+    let bw = w as f32;
+    let bh = h as f32;
+
+    // 先测量文本宽度以便在 GDI+ 阶段确定图标坐标（避免 GpGraphics 存活期调 GDI）
+    let mut wide = to_wide(&text);
+    let mut text_sz = SIZE { cx: 0, cy: 0 };
+    if icon.is_some() && !text.is_empty() {
+        let old_f = SelectObject(mem_dc, state.font);
+        GetTextExtentPoint32W(mem_dc, wide.as_ptr(), (wide.len() - 1) as i32, &mut text_sz);
+        SelectObject(mem_dc, old_f);
     }
 
-    let text = get_text(dis.hwndItem);
-    let old_mode = SetBkMode(hdc, TRANSPARENT as i32);
-    let old_font = SelectObject(hdc, state.font);
-    let old_color = SetTextColor(hdc, fg);
-    let bw = (rc.right - rc.left) as f32;
-    let bh = (rc.bottom - rc.top) as f32;
-    if let Some(ic) = icon {
-        let icon_sz = if text.is_empty() {
-            scale(14, state.dpi) as f32
-        } else {
-            scale(13, state.dpi) as f32
-        };
-        let icon_y = rc.top as f32 + (bh - icon_sz) * 0.5;
-        let mut g: *mut GpGraphics = null_mut();
-        let has_g = GdipCreateFromHDC(hdc, &mut g) == 0 && !g.is_null();
-        if has_g {
-            GdipSetSmoothingMode(g, SmoothingModeHighQuality);
+    let mut text_left_override: Option<i32> = None;
+
+    // 阶段 1：纯 GDI+ 抗锯齿圆角背景、描边与矢量图标
+    let mut g: *mut GpGraphics = null_mut();
+    if GdipCreateFromHDC(mem_dc, &mut g) == 0 && !g.is_null() {
+        GdipSetSmoothingMode(g, SmoothingModeHighQuality);
+        let mut path: *mut GpPath = null_mut();
+        if GdipCreatePath(FillModeAlternate, &mut path) == 0 && !path.is_null() {
+            add_round_rect_path(
+                path,
+                0.5,
+                0.5,
+                (w - 1).max(1) as f32,
+                (h - 1).max(1) as f32,
+                radius,
+            );
+            let mut fill_b: *mut GpSolidFill = null_mut();
+            if GdipCreateSolidFill(colorref_to_argb(bg), &mut fill_b) == 0 && !fill_b.is_null() {
+                GdipFillPath(g, fill_b as *mut GpBrush, path);
+                GdipDeleteBrush(fill_b as *mut GpBrush);
+            }
+            if let Some(border_col) = stroke_col {
+                let mut pen: *mut GpPen = null_mut();
+                if GdipCreatePen1(colorref_to_argb(border_col), 1.0, UnitPixel, &mut pen) == 0
+                    && !pen.is_null()
+                {
+                    GdipDrawPath(g, pen, path);
+                    GdipDeletePen(pen);
+                }
+            }
+            GdipDeletePath(path);
         }
-        if text.is_empty() {
-            let icon_x = rc.left as f32 + (bw - icon_sz) * 0.5;
-            if has_g {
-                draw_btn_icon(g, ic, icon_x, icon_y, icon_sz, state.dpi, fg);
+        if let Some(ic) = icon {
+            let icon_sz = if text.is_empty() {
+                scale(14, dpi) as f32
+            } else {
+                scale(13, dpi) as f32
+            };
+            let icon_y = (bh - icon_sz) * 0.5 + press_dy as f32;
+            if text.is_empty() {
+                let icon_x = (bw - icon_sz) * 0.5;
+                draw_btn_icon(g, ic, icon_x, icon_y, icon_sz, dpi, fg);
+            } else {
+                let gap = scale(5, dpi) as f32;
+                let total_w = icon_sz + gap + text_sz.cx as f32;
+                let start_x = (bw - total_w) * 0.5;
+                draw_btn_icon(g, ic, start_x, icon_y, icon_sz, dpi, fg);
+                text_left_override = Some((start_x + icon_sz + gap).round() as i32);
             }
-        } else {
-            let mut wide = to_wide(&text);
-            let mut sz: SIZE = std::mem::zeroed();
-            GetTextExtentPoint32W(hdc, wide.as_ptr(), (wide.len() - 1) as i32, &mut sz);
-            let gap = scale(5, state.dpi) as f32;
-            let total_w = icon_sz + gap + sz.cx as f32;
-            let start_x = rc.left as f32 + (bw - total_w) * 0.5;
-            if has_g {
-                draw_btn_icon(g, ic, start_x, icon_y, icon_sz, state.dpi, fg);
-            }
+        }
+        GdipDeleteGraphics(g);
+    }
+
+    // 阶段 2：纯 GDI 文案
+    if !text.is_empty() {
+        SetBkMode(mem_dc, TRANSPARENT as i32);
+        let old_font = SelectObject(mem_dc, state.font);
+        SetTextColor(mem_dc, fg);
+        if let Some(left_x) = text_left_override {
             let mut text_rect = RECT {
-                left: (start_x + icon_sz + gap).round() as i32,
-                top: rc.top,
-                right: rc.right - scale(4, state.dpi),
-                bottom: rc.bottom,
+                left: left_x,
+                top: press_dy,
+                right: w - scale(4, dpi),
+                bottom: h + press_dy,
             };
             DrawTextW(
-                hdc,
+                mem_dc,
                 wide.as_mut_ptr(),
                 -1,
                 &mut text_rect,
                 DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
             );
+        } else {
+            let mut text_rect = RECT {
+                left: scale(6, dpi),
+                top: press_dy,
+                right: w - scale(6, dpi),
+                bottom: h + press_dy,
+            };
+            DrawTextW(
+                mem_dc,
+                wide.as_mut_ptr(),
+                -1,
+                &mut text_rect,
+                DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+            );
         }
-        if has_g {
-            GdipDeleteGraphics(g);
-        }
-    } else {
-        let mut wide = to_wide(&text);
-        let mut text_rect = RECT {
-            left: rc.left + scale(6, state.dpi),
-            top: rc.top,
-            right: rc.right - scale(6, state.dpi),
-            bottom: rc.bottom,
-        };
-        DrawTextW(
-            hdc,
-            wide.as_mut_ptr(),
-            -1,
-            &mut text_rect,
-            DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
-        );
+        SelectObject(mem_dc, old_font);
     }
-    SetTextColor(hdc, old_color);
-    SelectObject(hdc, old_font);
-    SetBkMode(hdc, old_mode);
+
+    BitBlt(dis.hDC, rc.left, rc.top, w, h, mem_dc, 0, 0, SRCCOPY);
+    SelectObject(mem_dc, old_bmp);
+    DeleteObject(bmp);
+    DeleteDC(mem_dc);
 }
 
 /// 「可视化调节...」：先拷出 mon / geom / hot_zone 并结束对 state 的 &mut 借用，
@@ -6740,7 +7448,17 @@ unsafe fn handle_edit_hotzone(hwnd: HWND, state_ptr: *mut SettingsState) {
     if let Some(res) = edited {
         let (s, e, px) = normalize_hot_zone(res.start_pct, res.end_pct, res.hot_zone_px);
         let state = &mut *state_ptr;
+        let (old_s, old_e) = state.hotzone_anim_cur;
         state.hot_zone = (s, e, px);
+        if state.animations_enabled && ((s - old_s).abs() > 0.1 || (e - old_e).abs() > 0.1) {
+            state.hotzone_anim_from = (old_s, old_e);
+            state.hotzone_anim_start = Some(std::time::Instant::now());
+            ensure_ui_anim_timer(state);
+        } else {
+            state.hotzone_anim_from = (s, e);
+            state.hotzone_anim_cur = (s, e);
+            state.hotzone_anim_start = None;
+        }
         if !state.hotzone_summary.is_null() {
             InvalidateRect(state.hotzone_summary, null_mut(), 0);
         }
@@ -7633,14 +8351,23 @@ unsafe fn show_modern_dialog(owner: HWND, spec: ModernDialogSpec<'_>) -> bool {
         std::mem::size_of::<u32>() as u32,
     );
 
+    let animations_enabled = system_animations_enabled();
     if !owner.is_null() {
         EnableWindow(owner, 0);
     }
-    SetLayeredWindowAttributes(hwnd, 0, 36, LWA_ALPHA);
-    ShowWindow(hwnd, SW_SHOW);
-    UpdateWindow(hwnd);
-    force_foreground_window(hwnd);
-    SetTimer(hwnd, TIMER_MODERN_DIALOG_FADE, 10, None);
+    if animations_enabled {
+        SetLayeredWindowAttributes(hwnd, 0, 36, LWA_ALPHA);
+        ShowWindow(hwnd, SW_SHOW);
+        UpdateWindow(hwnd);
+        force_foreground_window(hwnd);
+        SetTimer(hwnd, TIMER_MODERN_DIALOG_FADE, 10, None);
+    } else {
+        state.fade_start = None;
+        SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+        ShowWindow(hwnd, SW_SHOW);
+        UpdateWindow(hwnd);
+        force_foreground_window(hwnd);
+    }
 
     let mut msg: MSG = std::mem::zeroed();
     while !state.done {
@@ -8225,12 +8952,20 @@ struct SubDlgHoverTag {
 }
 
 struct SubDlgComboTag {
+    owner: HWND,
     old_proc: isize,
     hovered: bool,
     tracking: bool,
+    open: bool,
+    closed_at: Option<std::time::Instant>,
     dpi: u32,
     font: HFONT,
+    small_font: HFONT,
+    card_brush: HBRUSH,
     pal: SubDlgPalette,
+    sites: Option<Vec<SiteEntry>>,
+    sites_offset: usize,
+    animations_enabled: bool,
 }
 
 unsafe fn subdlg_draw_round_box(
@@ -8340,6 +9075,60 @@ unsafe fn subdlg_btn_hovered(hwnd: HWND) -> bool {
     !tag_ptr.is_null() && (*tag_ptr).hovered
 }
 
+unsafe fn subdlg_open_combo_popup(hwnd: HWND, tag: &mut SubDlgComboTag) {
+    if tag.open {
+        return;
+    }
+    let p = crate::ui_theme::ui_palette(if tag.pal.is_dark {
+        Theme::Dark
+    } else {
+        Theme::Light
+    });
+    let theme = ComboPopupTheme {
+        is_dark: tag.pal.is_dark,
+        dpi: tag.dpi,
+        font: tag.font,
+        small_font: tag.small_font,
+        card_brush: tag.card_brush,
+        text_col: tag.pal.text,
+        muted_col: tag.pal.muted,
+        border_col: tag.pal.border,
+        accent_col: tag.pal.accent,
+        hover_col: tag.pal.hover,
+        sel_col: p.selected,
+    };
+    tag.open = true;
+    InvalidateRect(hwnd, null_mut(), 0);
+    UpdateWindow(hwnd);
+
+    let (chosen, clicked_anchor) = show_combo_popup_standalone(
+        tag.owner,
+        hwnd,
+        tag.sites.clone(),
+        tag.sites_offset,
+        theme,
+        tag.animations_enabled,
+    );
+    tag.open = false;
+    tag.closed_at = if clicked_anchor {
+        Some(std::time::Instant::now())
+    } else {
+        None
+    };
+
+    if let Some(new_idx) = chosen {
+        let cur = SendMessageW(hwnd, CB_GETCURSEL, 0, 0);
+        if cur != new_idx as isize {
+            SendMessageW(hwnd, CB_SETCURSEL, new_idx, 0);
+            let ctrl_id = GetDlgCtrlID(hwnd) as usize;
+            let wp = ((CBN_SELCHANGE as usize) << 16) | (ctrl_id & 0xFFFF);
+            SendMessageW(tag.owner, WM_COMMAND, wp, hwnd as LPARAM);
+        }
+    }
+    InvalidateRect(hwnd, null_mut(), 0);
+    UpdateWindow(hwnd);
+}
+
 unsafe extern "system" fn subdlg_combo_proc(
     hwnd: HWND,
     msg: u32,
@@ -8353,6 +9142,33 @@ unsafe extern "system" fn subdlg_combo_proc(
     let tag = &mut *tag_ptr;
     let old_proc = tag.old_proc;
     match msg {
+        WM_SETCURSOR => {
+            SetCursor(LoadCursorW(null_mut(), IDC_HAND));
+            return 1;
+        }
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+            SetFocus(hwnd);
+            if let Some(at) = tag.closed_at.take() {
+                if at.elapsed().as_millis() < 220 {
+                    return 0;
+                }
+            }
+            subdlg_open_combo_popup(hwnd, tag);
+            return 0;
+        }
+        WM_KEYDOWN => {
+            let vk = wparam as u32;
+            if matches!(
+                vk,
+                x if x == VK_SPACE as u32
+                    || x == VK_DOWN as u32
+                    || x == VK_UP as u32
+                    || x == VK_F4 as u32
+            ) {
+                subdlg_open_combo_popup(hwnd, tag);
+                return 0;
+            }
+        }
         WM_MOUSEMOVE => {
             if !tag.tracking {
                 let mut tme = TRACKMOUSEEVENT {
@@ -8400,26 +9216,61 @@ unsafe extern "system" fn subdlg_combo_proc(
                     DeleteObject(bg_brush);
 
                     let focused = GetFocus() == hwnd;
-                    let fill = if tag.hovered {
+                    let fill = if tag.hovered || tag.open {
                         blend_color(tag.pal.input_bg, tag.pal.hover, 0.45)
                     } else {
                         tag.pal.input_bg
                     };
-                    let border = if focused {
+                    let border = if focused || tag.open {
                         tag.pal.accent
                     } else if tag.hovered {
                         blend_color(tag.pal.border, tag.pal.muted, 0.35)
                     } else {
                         tag.pal.border
                     };
+                    let sel = SendMessageW(hwnd, CB_GETCURSEL, 0, 0);
+                    let sel_site = if sel >= 0 {
+                        let uidx = sel as usize;
+                        if uidx >= tag.sites_offset {
+                            tag.sites
+                                .as_ref()
+                                .and_then(|v| v.get(uidx - tag.sites_offset))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
                     let radius = scale(6, tag.dpi) as f32;
                     let mut g: *mut GpGraphics = null_mut();
                     if GdipCreateFromHDC(mem_dc, &mut g) == 0 && !g.is_null() {
                         GdipSetSmoothingMode(g, SmoothingModeHighQuality);
                         subdlg_draw_round_box(g, &local_rc, radius, Some(fill), Some(border));
+                        if let Some(site) = sel_site {
+                            let icon_sz = scale(16, tag.dpi);
+                            let ix = scale(8, tag.dpi);
+                            let iy = (h - icon_sz) / 2;
+                            let irc = RECT {
+                                left: ix,
+                                top: iy,
+                                right: ix + icon_sz,
+                                bottom: iy + icon_sz,
+                            };
+                            crate::tab_switcher::draw_site_icon_badge(
+                                mem_dc,
+                                g,
+                                site,
+                                &irc,
+                                tag.small_font,
+                            );
+                        }
                         let mut pen: *mut GpPen = null_mut();
                         if GdipCreatePen1(
-                            colorref_to_argb(tag.pal.muted),
+                            colorref_to_argb(if tag.open {
+                                tag.pal.accent
+                            } else {
+                                tag.pal.muted
+                            }),
                             1.3 * (tag.dpi as f32 / 96.0),
                             UnitPixel,
                             &mut pen,
@@ -8432,27 +9283,43 @@ unsafe extern "system" fn subdlg_combo_proc(
                             let cx = (w - scale(14, tag.dpi)) as f32;
                             let cy = (h as f32) * 0.5;
                             let arm = scale(4, tag.dpi) as f32;
-                            let pts = [
-                                PointF {
-                                    X: cx - arm,
-                                    Y: cy - arm * 0.45,
-                                },
-                                PointF {
-                                    X: cx,
-                                    Y: cy + arm * 0.55,
-                                },
-                                PointF {
-                                    X: cx + arm,
-                                    Y: cy - arm * 0.45,
-                                },
-                            ];
+                            let pts = if tag.open {
+                                [
+                                    PointF {
+                                        X: cx - arm,
+                                        Y: cy + arm * 0.45,
+                                    },
+                                    PointF {
+                                        X: cx,
+                                        Y: cy - arm * 0.55,
+                                    },
+                                    PointF {
+                                        X: cx + arm,
+                                        Y: cy + arm * 0.45,
+                                    },
+                                ]
+                            } else {
+                                [
+                                    PointF {
+                                        X: cx - arm,
+                                        Y: cy - arm * 0.45,
+                                    },
+                                    PointF {
+                                        X: cx,
+                                        Y: cy + arm * 0.55,
+                                    },
+                                    PointF {
+                                        X: cx + arm,
+                                        Y: cy - arm * 0.45,
+                                    },
+                                ]
+                            };
                             GdipDrawLines(g, pen, pts.as_ptr(), pts.len() as i32);
                             GdipDeletePen(pen);
                         }
                         GdipDeleteGraphics(g);
                     }
 
-                    let sel = SendMessageW(hwnd, CB_GETCURSEL, 0, 0);
                     let mut label = String::new();
                     if sel >= 0 {
                         let len = SendMessageW(hwnd, CB_GETLBTEXTLEN, sel as usize, 0);
@@ -8472,11 +9339,16 @@ unsafe extern "system" fn subdlg_combo_proc(
                     SetBkMode(mem_dc, TRANSPARENT as i32);
                     let old_font = SelectObject(mem_dc, tag.font);
                     SetTextColor(mem_dc, tag.pal.text);
+                    let text_l = if sel_site.is_some() {
+                        scale(30, tag.dpi)
+                    } else {
+                        scale(10, tag.dpi)
+                    };
                     let mut wide = to_wide(&label);
                     let mut text_rc = RECT {
-                        left: scale(10, tag.dpi),
+                        left: text_l,
                         top: 0,
-                        right: (w - scale(26, tag.dpi)).max(scale(10, tag.dpi)),
+                        right: (w - scale(26, tag.dpi)).max(text_l),
                         bottom: h,
                     };
                     DrawTextW(
@@ -8801,6 +9673,7 @@ struct PromptManagerState {
     btn_tags: Vec<*mut SubDlgHoverTag>,
     combo_tag: *mut SubDlgComboTag,
     new_chat_combo_tag: *mut SubDlgComboTag,
+    fade: WindowFadeIn,
     done: bool,
     result: Option<Vec<ScreenshotPrompt>>,
 }
@@ -9058,6 +9931,12 @@ unsafe extern "system" fn prompt_manager_proc(
     }
     let state = &mut *state_ptr;
     match msg {
+        WM_TIMER if wparam == TIMER_SUBDLG_FADE => {
+            if !step_window_fade_in(hwnd, &mut state.fade) {
+                KillTimer(hwnd, TIMER_SUBDLG_FADE);
+            }
+            0
+        }
         WM_ERASEBKGND => 1,
         WM_MEASUREITEM => {
             let mis = &mut *(lparam as *mut MEASUREITEMSTRUCT);
@@ -9401,10 +10280,12 @@ unsafe extern "system" fn prompt_manager_proc(
 unsafe fn show_prompt_manager_dialog(
     owner: HWND,
     initial: &[ScreenshotPrompt],
-    site_names: &[String],
+    sites: &[SiteEntry],
     dark_mode: bool,
     dpi: u32,
 ) -> Option<Vec<ScreenshotPrompt>> {
+    let site_names: Vec<String> = sites.iter().map(|s| s.name.clone()).collect();
+    let animations_enabled = system_animations_enabled();
     let pal = subdlg_palette(dark_mode);
     let sidebar_brush = CreateSolidBrush(pal.sidebar_bg);
     let card_brush = CreateSolidBrush(pal.card_bg);
@@ -9439,13 +10320,14 @@ unsafe fn show_prompt_manager_dialog(
         target_combo: null_mut(),
         new_chat_combo: null_mut(),
         text_edit: null_mut(),
-        site_names: site_names.to_vec(),
+        site_names,
         prompts: initial.to_vec(),
         selected: if initial.is_empty() { None } else { Some(0) },
         syncing: true,
         btn_tags: Vec::new(),
         combo_tag: null_mut(),
         new_chat_combo_tag: null_mut(),
+        fade: WindowFadeIn::default(),
         done: false,
         result: None,
     });
@@ -9696,12 +10578,20 @@ unsafe fn show_prompt_manager_dialog(
         }
         let old_proc = GetWindowLongPtrW(target_combo, GWLP_WNDPROC);
         let ctag = Box::into_raw(Box::new(SubDlgComboTag {
+            owner: hwnd,
             old_proc,
             hovered: false,
             tracking: false,
+            open: false,
+            closed_at: None,
             dpi,
             font: st.font,
+            small_font: st.small_font,
+            card_brush: st.card_brush,
             pal,
+            sites: Some(sites.to_vec()),
+            sites_offset: 1,
+            animations_enabled,
         }));
         SetWindowLongPtrW(target_combo, GWLP_USERDATA, ctag as isize);
         SetWindowLongPtrW(
@@ -9740,12 +10630,20 @@ unsafe fn show_prompt_manager_dialog(
         }
         let old_proc = GetWindowLongPtrW(new_chat_combo, GWLP_WNDPROC);
         let ctag = Box::into_raw(Box::new(SubDlgComboTag {
+            owner: hwnd,
             old_proc,
             hovered: false,
             tracking: false,
+            open: false,
+            closed_at: None,
             dpi,
             font: st.font,
+            small_font: st.small_font,
+            card_brush: st.card_brush,
             pal,
+            sites: None,
+            sites_offset: 0,
+            animations_enabled,
         }));
         SetWindowLongPtrW(new_chat_combo, GWLP_USERDATA, ctag as isize);
         SetWindowLongPtrW(
@@ -9876,6 +10774,10 @@ unsafe fn show_prompt_manager_dialog(
     pm_refresh_list(st);
     pm_load_selected(st);
     st.syncing = false;
+    st.fade = begin_window_fade_in(hwnd, x, y, dpi, animations_enabled);
+    if st.fade.start.is_some() {
+        SetTimer(hwnd, TIMER_SUBDLG_FADE, 10, None);
+    }
     ShowWindow(hwnd, SW_SHOW);
     InvalidateRect(hwnd, null_mut(), 1);
     UpdateWindow(hwnd);
@@ -9955,6 +10857,9 @@ struct SiteHotkeysState {
     hotkeys: Vec<Option<HotkeySpec>>,
     selected: Option<usize>,
     recording: bool,
+    pulse_start: Option<std::time::Instant>,
+    animations_enabled: bool,
+    fade: WindowFadeIn,
     toggle_hotkey: Option<HotkeySpec>,
     screenshot_hotkey: Option<HotkeySpec>,
     btn_tags: Vec<*mut SubDlgHoverTag>,
@@ -10006,6 +10911,10 @@ unsafe fn sh_update_list_row(state: &SiteHotkeysState, idx: usize) {
 
 unsafe fn sh_load_selected(state: &mut SiteHotkeysState) {
     state.recording = false;
+    state.pulse_start = None;
+    if !state.hotkey_box.is_null() {
+        KillTimer(state.hotkey_box, 1);
+    }
     if let Some(idx) = state.selected {
         if let Some(name) = state.site_names.get(idx) {
             SetWindowTextW(state.site_label, to_wide(name).as_ptr());
@@ -10032,6 +10941,14 @@ unsafe extern "system" fn sh_hotkey_box_proc(
     let state = &mut *state_ptr;
     match msg {
         WM_ERASEBKGND => 1,
+        WM_TIMER => {
+            if state.recording && state.pulse_start.is_some() {
+                InvalidateRect(hwnd, null_mut(), 0);
+            } else {
+                KillTimer(hwnd, 1);
+            }
+            0
+        }
         WM_PAINT => {
             let mut ps: PAINTSTRUCT = std::mem::zeroed();
             let hdc = BeginPaint(hwnd, &mut ps);
@@ -10053,12 +10970,34 @@ unsafe extern "system" fn sh_hotkey_box_proc(
                     FillRect(mem_dc, &local_rc, state.card_brush);
 
                     let focused = GetFocus() == hwnd;
+                    let pulse = if state.recording {
+                        if let Some(start) = state.pulse_start {
+                            let phase = (start.elapsed().as_secs_f32() * 1000.0 / HOTKEY_PULSE_MS)
+                                * std::f32::consts::TAU;
+                            0.5 - 0.5 * phase.cos()
+                        } else {
+                            1.0
+                        }
+                    } else {
+                        0.0
+                    };
+                    let pulse_blue = if state.pal.is_dark {
+                        rgb(104, 158, 255)
+                    } else {
+                        rgb(52, 110, 230)
+                    };
                     let fill = if state.recording {
-                        state.pal.hover
+                        if state.pal.is_dark {
+                            blend_color(state.pal.input_bg, rgb(34, 48, 74), 0.55 + 0.35 * pulse)
+                        } else {
+                            blend_color(state.pal.input_bg, rgb(235, 243, 255), 0.55 + 0.45 * pulse)
+                        }
                     } else {
                         state.pal.input_bg
                     };
-                    let border = if state.recording || focused {
+                    let border = if state.recording {
+                        blend_color(state.pal.border, pulse_blue, 0.55 + 0.45 * pulse)
+                    } else if focused {
                         state.pal.accent
                     } else {
                         state.pal.border
@@ -10068,6 +11007,42 @@ unsafe extern "system" fn sh_hotkey_box_proc(
                     if GdipCreateFromHDC(mem_dc, &mut g) == 0 && !g.is_null() {
                         GdipSetSmoothingMode(g, SmoothingModeHighQuality);
                         subdlg_draw_round_box(g, &local_rc, radius, Some(fill), Some(border));
+                        if state.recording {
+                            let dot_d = scale(7, state.dpi) as f32;
+                            let halo_d = dot_d + (scale(5, state.dpi) as f32) * (0.4 + 0.6 * pulse);
+                            let cx = scale(14, state.dpi) as f32;
+                            let cy = (h as f32) * 0.5;
+                            let halo_col = blend_color(fill, pulse_blue, 0.16 + 0.24 * pulse);
+                            let mut hb: *mut GpSolidFill = null_mut();
+                            if GdipCreateSolidFill(colorref_to_argb(halo_col), &mut hb) == 0
+                                && !hb.is_null()
+                            {
+                                GdipFillEllipse(
+                                    g,
+                                    hb as *mut GpBrush,
+                                    cx - halo_d * 0.5,
+                                    cy - halo_d * 0.5,
+                                    halo_d,
+                                    halo_d,
+                                );
+                                GdipDeleteBrush(hb as *mut GpBrush);
+                            }
+                            let dot_col = blend_color(pulse_blue, rgb(255, 255, 255), 0.15 * pulse);
+                            let mut db: *mut GpSolidFill = null_mut();
+                            if GdipCreateSolidFill(colorref_to_argb(dot_col), &mut db) == 0
+                                && !db.is_null()
+                            {
+                                GdipFillEllipse(
+                                    g,
+                                    db as *mut GpBrush,
+                                    cx - dot_d * 0.5,
+                                    cy - dot_d * 0.5,
+                                    dot_d,
+                                    dot_d,
+                                );
+                                GdipDeleteBrush(db as *mut GpBrush);
+                            }
+                        }
                         GdipDeleteGraphics(g);
                     }
 
@@ -10078,7 +11053,7 @@ unsafe extern "system" fn sh_hotkey_box_proc(
                         .and_then(|idx| state.hotkeys.get(idx))
                         .and_then(|h| h.as_ref());
                     let (text, color) = if state.recording {
-                        ("请按下组合键...".to_string(), state.pal.accent)
+                        ("请按下组合键...".to_string(), pulse_blue)
                     } else if let Some(hk) = cur_hk {
                         (hk.display.clone(), state.pal.text)
                     } else {
@@ -10086,10 +11061,15 @@ unsafe extern "system" fn sh_hotkey_box_proc(
                     };
                     SetTextColor(mem_dc, color);
                     let mut wide = to_wide(&text);
+                    let left_pad = if state.recording {
+                        scale(25, state.dpi)
+                    } else {
+                        scale(10, state.dpi)
+                    };
                     let mut text_rect = RECT {
-                        left: scale(10, state.dpi),
+                        left: left_pad,
                         top: 0,
-                        right: w - scale(10, state.dpi),
+                        right: (w - scale(10, state.dpi)).max(left_pad + 4),
                         bottom: h,
                     };
                     DrawTextW(
@@ -10097,7 +11077,7 @@ unsafe extern "system" fn sh_hotkey_box_proc(
                         wide.as_mut_ptr(),
                         -1,
                         &mut text_rect,
-                        DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX,
+                        DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX,
                     );
                     SelectObject(mem_dc, old_font);
 
@@ -10117,6 +11097,10 @@ unsafe extern "system" fn sh_hotkey_box_proc(
             }
             SetFocus(hwnd);
             state.recording = true;
+            if state.animations_enabled {
+                state.pulse_start = Some(std::time::Instant::now());
+                SetTimer(hwnd, 1, 16, None);
+            }
             sh_set_error(state, "");
             InvalidateRect(hwnd, null_mut(), 0);
             0
@@ -10128,6 +11112,8 @@ unsafe extern "system" fn sh_hotkey_box_proc(
         WM_KILLFOCUS => {
             if state.recording {
                 state.recording = false;
+                state.pulse_start = None;
+                KillTimer(hwnd, 1);
             }
             InvalidateRect(hwnd, null_mut(), 0);
             0
@@ -10226,6 +11212,12 @@ unsafe extern "system" fn site_hotkeys_proc(
     }
     let state = &mut *state_ptr;
     match msg {
+        WM_TIMER if wparam == TIMER_SUBDLG_FADE => {
+            if !step_window_fade_in(hwnd, &mut state.fade) {
+                KillTimer(hwnd, TIMER_SUBDLG_FADE);
+            }
+            0
+        }
         WM_ERASEBKGND => 1,
         WM_MEASUREITEM => {
             let mis = &mut *(lparam as *mut MEASUREITEMSTRUCT);
@@ -10511,6 +11503,7 @@ unsafe fn show_site_hotkeys_dialog(
     } else {
         None
     };
+    let animations_enabled = system_animations_enabled();
     let mut hotkeys = initial_hotkeys.to_vec();
     hotkeys.resize(site_names.len(), None);
     let list_item_h = scale(42, dpi);
@@ -10539,6 +11532,9 @@ unsafe fn show_site_hotkeys_dialog(
             Some(0)
         },
         recording: false,
+        pulse_start: None,
+        animations_enabled,
+        fade: WindowFadeIn::default(),
         toggle_hotkey: toggle_hotkey.cloned(),
         screenshot_hotkey: screenshot_hotkey.cloned(),
         btn_tags: Vec::new(),
@@ -10783,6 +11779,10 @@ unsafe fn show_site_hotkeys_dialog(
 
     sh_refresh_list(st);
     sh_load_selected(st);
+    st.fade = begin_window_fade_in(hwnd, x, y, dpi, animations_enabled);
+    if st.fade.start.is_some() {
+        SetTimer(hwnd, TIMER_SUBDLG_FADE, 10, None);
+    }
     ShowWindow(hwnd, SW_SHOW);
     InvalidateRect(hwnd, null_mut(), 1);
     UpdateWindow(hwnd);
@@ -10884,23 +11884,18 @@ unsafe extern "system" fn settings_dialog_proc(
             return 0;
         }
         if id == ID_MANAGE_SHOT_PROMPTS {
-            let (initial, site_names, dark_mode, dpi) = {
+            let (initial, sites, dark_mode, dpi) = {
                 let state = &mut *state_ptr;
                 end_recording(state);
-                let names = state
-                    .sites_draft
-                    .iter()
-                    .map(|s| s.name.clone())
-                    .collect::<Vec<_>>();
                 (
                     state.screenshot_prompts_draft.clone(),
-                    names,
+                    state.sites_draft.clone(),
                     state.is_dark,
                     state.dpi,
                 )
             };
             EnableWindow(hwnd, 0);
-            let updated = show_prompt_manager_dialog(hwnd, &initial, &site_names, dark_mode, dpi);
+            let updated = show_prompt_manager_dialog(hwnd, &initial, &sites, dark_mode, dpi);
             EnableWindow(hwnd, 1);
             if let Some(items) = updated {
                 (*state_ptr).screenshot_prompts_draft = items;
@@ -11061,27 +12056,156 @@ unsafe extern "system" fn settings_dialog_proc(
             refresh_dav_status(state.dav_status);
             0
         }
-        WM_TIMER if wparam == TIMER_NAV_ANIM => {
-            let done = match state.nav_anim_start {
-                Some(start) => {
-                    let elapsed = start.elapsed().as_secs_f32() * 1000.0;
-                    let t = (elapsed / NAV_ANIM_MS).clamp(0.0, 1.0);
-                    let eased = 1.0 - (1.0 - t).powi(3);
-                    state.nav_anim_cur_y = state.nav_anim_from_y
-                        + (state.nav_anim_to_y - state.nav_anim_from_y) * eased;
-                    state.nav_anim_stretch = (t * std::f32::consts::PI).sin().max(0.0);
-                    t >= 1.0
-                }
-                None => true,
-            };
-            if done {
-                state.nav_anim_cur_y = state.nav_anim_to_y;
-                state.nav_anim_stretch = 0.0;
-                state.nav_anim_start = None;
-                KillTimer(hwnd, TIMER_NAV_ANIM);
+        WM_TIMER if wparam == TIMER_UI_ANIM => {
+            let now = std::time::Instant::now();
+            let dt_ms = state
+                .ui_anim_last_tick
+                .map(|prev| (now.duration_since(prev).as_secs_f32() * 1000.0).clamp(1.0, 50.0))
+                .unwrap_or(16.0);
+            state.ui_anim_last_tick = Some(now);
+            let mut any_active = false;
+
+            // 1) 主窗口开场淡入 + 上浮
+            if step_window_fade_in(hwnd, &mut state.dlg_fade) {
+                any_active = true;
             }
-            if !state.nav_panel.is_null() {
-                InvalidateRect(state.nav_panel, null_mut(), 0);
+
+            // 2) 侧边栏选中胶囊平滑滑动 + 强调竖条中段微拉伸
+            if let Some(start) = state.nav_anim_start {
+                let elapsed = start.elapsed().as_secs_f32() * 1000.0;
+                let t = (elapsed / NAV_ANIM_MS).clamp(0.0, 1.0);
+                let eased = 1.0 - (1.0 - t).powi(3);
+                state.nav_anim_cur_y = state.nav_anim_from_y
+                    + (state.nav_anim_to_y - state.nav_anim_from_y) * eased;
+                state.nav_anim_stretch = (t * std::f32::consts::PI).sin().max(0.0);
+                if t >= 1.0 {
+                    state.nav_anim_cur_y = state.nav_anim_to_y;
+                    state.nav_anim_stretch = 0.0;
+                    state.nav_anim_start = None;
+                } else {
+                    any_active = true;
+                }
+                if !state.nav_panel.is_null() {
+                    InvalidateRect(state.nav_panel, null_mut(), 0);
+                }
+            }
+
+            // 3) 右侧切页交叉淡出遮罩
+            if let Some(start) = state.page_fade_start {
+                let elapsed = start.elapsed().as_secs_f32() * 1000.0;
+                let t = (elapsed / PAGE_FADE_MS).clamp(0.0, 1.0);
+                if t >= 1.0 || state.page_fade_hwnd.is_null() {
+                    stop_page_crossfade(state);
+                } else {
+                    let eased = 1.0 - (1.0 - t).powi(3);
+                    let alpha = ((1.0 - eased) * 228.0).round().clamp(0.0, 255.0) as u8;
+                    SetLayeredWindowAttributes(state.page_fade_hwnd, 0, alpha, LWA_ALPHA);
+                    any_active = true;
+                }
+            }
+
+            // 4) 所有胶囊开关弹性滑动
+            for entry in &mut state.toggles {
+                if let Some(start) = entry.anim_start {
+                    let target = if entry.checked { 1.0 } else { 0.0 };
+                    let elapsed = start.elapsed().as_secs_f32() * 1000.0;
+                    let t = (elapsed / TOGGLE_ANIM_MS).clamp(0.0, 1.0);
+                    let eased = 1.0 - (1.0 - t).powi(3);
+                    entry.anim_cur = entry.anim_from + (target - entry.anim_from) * eased;
+                    if t >= 1.0 {
+                        entry.anim_cur = target;
+                        entry.anim_start = None;
+                    } else {
+                        any_active = true;
+                    }
+                    InvalidateRect(entry.hwnd, null_mut(), 0);
+                }
+            }
+
+            // 5) 按钮悬停颜色 90ms 平滑淡变
+            let step_hover = dt_ms / BTN_HOVER_MS;
+            for b in &mut state.buttons {
+                let want = if state.button_hover == Some(b.hwnd) {
+                    1.0
+                } else {
+                    0.0
+                };
+                if (b.hover_t - want).abs() > 0.001 {
+                    if b.hover_t < want {
+                        b.hover_t = (b.hover_t + step_hover).min(1.0);
+                    } else {
+                        b.hover_t = (b.hover_t - step_hover).max(0.0);
+                    }
+                    if (b.hover_t - want).abs() > 0.001 {
+                        any_active = true;
+                    }
+                    if IsWindowVisible(b.hwnd) != 0 {
+                        InvalidateRect(b.hwnd, null_mut(), 0);
+                    }
+                }
+            }
+
+            // 6) 快捷键录制态呼吸脉冲
+            if let Some(target) = state.recording_target {
+                if state.recording_pulse_start.is_some() {
+                    let box_hwnd = match target {
+                        HotkeyTarget::Toggle => state.hotkey_box,
+                        HotkeyTarget::Screenshot => state.screenshot_hotkey_box,
+                    };
+                    if !box_hwnd.is_null() && IsWindowVisible(box_hwnd) != 0 {
+                        InvalidateRect(box_hwnd, null_mut(), 0);
+                        any_active = true;
+                    }
+                }
+            }
+
+            // 7) 站点卡片落位/置顶高亮闪回
+            if let Some(start) = state.site_flash_start {
+                let elapsed = start.elapsed().as_secs_f32() * 1000.0;
+                let t = (elapsed / SITE_FLASH_MS).clamp(0.0, 1.0);
+                let row = state.site_flash_row;
+                if t >= 1.0 {
+                    state.site_flash_start = None;
+                    state.site_flash_row = None;
+                    state.site_flash_t = 0.0;
+                } else {
+                    state.site_flash_t = (1.0 - t).powi(2);
+                    any_active = true;
+                }
+                if !state.site_list.is_null() {
+                    invalidate_site_row(state.site_list, row);
+                }
+            }
+
+            // 8) 触发热区微缩蓝条平滑滑移
+            if let Some(start) = state.hotzone_anim_start {
+                let elapsed = start.elapsed().as_secs_f32() * 1000.0;
+                let t = (elapsed / HOTZONE_ANIM_MS).clamp(0.0, 1.0);
+                let eased = 1.0 - (1.0 - t).powi(3);
+                let (fs, fe) = state.hotzone_anim_from;
+                let (ts, te, _) = state.hot_zone;
+                state.hotzone_anim_cur = (fs + (ts - fs) * eased, fe + (te - fe) * eased);
+                if t >= 1.0 {
+                    state.hotzone_anim_cur = (ts, te);
+                    state.hotzone_anim_start = None;
+                } else {
+                    any_active = true;
+                }
+                if !state.hotzone_summary.is_null() && IsWindowVisible(state.hotzone_summary) != 0 {
+                    InvalidateRect(state.hotzone_summary, null_mut(), 0);
+                }
+            }
+
+            if !any_active {
+                state.ui_anim_running = false;
+                state.ui_anim_last_tick = None;
+                KillTimer(hwnd, TIMER_UI_ANIM);
+            }
+            0
+        }
+        WM_MOVE => {
+            if state.page_fade_start.is_some() {
+                stop_page_crossfade(state);
             }
             0
         }
@@ -11439,8 +12563,20 @@ unsafe extern "system" fn settings_dialog_proc(
             }
             let ctrl = lparam as HWND;
             if notify == BN_CLICKED {
-                if let Some(entry) = state.toggles.iter_mut().find(|t| t.hwnd == ctrl) {
+                if let Some(idx) = state.toggles.iter().position(|t| t.hwnd == ctrl) {
+                    let animations = state.animations_enabled;
+                    let entry = &mut state.toggles[idx];
                     entry.checked = !entry.checked;
+                    if animations {
+                        entry.anim_from = entry.anim_cur;
+                        entry.anim_start = Some(std::time::Instant::now());
+                        ensure_ui_anim_timer(state);
+                    } else {
+                        let v = if entry.checked { 1.0 } else { 0.0 };
+                        entry.anim_from = v;
+                        entry.anim_cur = v;
+                        entry.anim_start = None;
+                    }
                     InvalidateRect(ctrl, null_mut(), 0);
                     return 0;
                 }
@@ -11450,12 +12586,12 @@ unsafe extern "system" fn settings_dialog_proc(
                 let ch = if state.dav_pw_visible { 0 } else { '●' as usize };
                 SendMessageW(state.dav_password, EM_SETPASSWORDCHAR, ch, 0);
                 InvalidateRect(state.dav_password, null_mut(), 1);
-                if let Some((_, _, icon)) = state
+                if let Some(btn) = state
                     .buttons
                     .iter_mut()
-                    .find(|(h, _, _)| *h == state.dav_pw_eye_btn)
+                    .find(|b| b.hwnd == state.dav_pw_eye_btn)
                 {
-                    *icon = Some(if state.dav_pw_visible {
+                    btn.icon = Some(if state.dav_pw_visible {
                         BtnIcon::EyeOff
                     } else {
                         BtnIcon::Eye
@@ -11612,13 +12748,17 @@ unsafe extern "system" fn settings_dialog_proc(
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_CLOSE => {
-            KillTimer(hwnd, TIMER_NAV_ANIM);
+            stop_page_crossfade(state);
+            KillTimer(hwnd, TIMER_UI_ANIM);
+            state.ui_anim_running = false;
             state.result = None;
             state.done = true;
             0
         }
         WM_DESTROY => {
-            KillTimer(hwnd, TIMER_NAV_ANIM);
+            stop_page_crossfade(state);
+            KillTimer(hwnd, TIMER_UI_ANIM);
+            state.ui_anim_running = false;
             0
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
