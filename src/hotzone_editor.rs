@@ -1,4 +1,4 @@
-use crate::config::{format_pct_value, normalize_hot_zone};
+use crate::config::{format_pct_value, normalize_hot_zone, Theme};
 use crate::focus::force_foreground_window;
 use crate::monitor::{MonitorInfo, PanelGeometry};
 use crate::tabbar::to_wide;
@@ -9,10 +9,17 @@ use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreatePen, CreateSolidBrush,
-    DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, InvalidateRect, LineTo, MoveToEx,
-    RoundRect, SelectObject, SetBkMode, SetTextColor, UpdateWindow, DT_CENTER, DT_LEFT,
-    DT_SINGLELINE, DT_VCENTER, HDC, HFONT, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
+    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateSolidBrush, DeleteDC,
+    DeleteObject, DrawTextW, EndPaint, FillRect, InvalidateRect, SelectObject, SetBkMode,
+    SetTextColor, UpdateWindow, DT_CENTER, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HFONT,
+    PAINTSTRUCT, SRCCOPY, TRANSPARENT,
+};
+use windows_sys::Win32::Graphics::GdiPlus::{
+    FillModeAlternate, GdipAddPathArc, GdipClosePathFigure, GdipCreateFromHDC, GdipCreatePath,
+    GdipCreatePen1, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics, GdipDeletePath,
+    GdipDeletePen, GdipDrawLine, GdipDrawPath, GdipFillPath, GdipFillRectangle,
+    GdipSetSmoothingMode, GpBrush, GpGraphics, GpPath, GpPen, GpSolidFill,
+    SmoothingModeHighQuality, UnitPixel,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
@@ -73,6 +80,7 @@ struct ControlRect {
 struct EditorState {
     mon_w: i32,
     dpi: u32,
+    theme: Theme,
     track_h: i32,
     toolbar_h: i32,
     panel_left_rel: i32,
@@ -95,25 +103,118 @@ const fn rgb(r: u8, g: u8, b: u8) -> u32 {
     (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
 }
 
-const COL_TRACK_BG: u32 = rgb(20, 22, 27);
-const COL_TOOLBAR_BG: u32 = rgb(24, 26, 31);
-const COL_BORDER: u32 = rgb(52, 58, 70);
-const COL_TICK_MINOR: u32 = rgb(55, 62, 74);
-const COL_TICK_MAJOR: u32 = rgb(88, 97, 114);
-const COL_PANEL_REF: u32 = rgb(148, 163, 184);
-const COL_ZONE_FILL: u32 = rgb(30, 64, 175);
-const COL_ZONE_HOVER: u32 = rgb(37, 99, 235);
-const COL_HOT_BAND: u32 = rgb(56, 189, 248);
-const COL_HOT_EDGE: u32 = rgb(224, 242, 254);
-const COL_HANDLE_FILL: u32 = rgb(248, 250, 252);
-const COL_BTN_BG: u32 = rgb(38, 43, 52);
-const COL_BTN_HOVER: u32 = rgb(55, 63, 77);
-const COL_BTN_ACTIVE: u32 = rgb(37, 99, 235);
-const COL_BTN_PRIMARY: u32 = rgb(37, 99, 235);
-const COL_BTN_PRIMARY_HOVER: u32 = rgb(59, 130, 246);
-const COL_TEXT_BRIGHT: u32 = rgb(248, 250, 252);
-const COL_TEXT_MUTED: u32 = rgb(156, 163, 175);
-const COL_TEXT_VALUE: u32 = rgb(125, 211, 252);
+const fn colorref_to_argb(c: u32) -> u32 {
+    let r = c & 0xFF;
+    let g = (c >> 8) & 0xFF;
+    let b = (c >> 16) & 0xFF;
+    0xFF00_0000 | (r << 16) | (g << 8) | b
+}
+
+#[derive(Clone, Copy)]
+struct HotZonePalette {
+    track_bg: u32,
+    toolbar_bg: u32,
+    border: u32,
+    tick_minor: u32,
+    tick_major: u32,
+    panel_ref: u32,
+    zone_fill: u32,
+    zone_hover: u32,
+    zone_border: u32,
+    hot_band: u32,
+    hot_edge: u32,
+    handle_fill: u32,
+    handle_border: u32,
+    handle_grip: u32,
+    info_pill_bg: u32,
+    info_pill_border: u32,
+    info_text: u32,
+    btn_bg: u32,
+    btn_hover: u32,
+    btn_border: u32,
+    btn_active_bg: u32,
+    btn_active_border: u32,
+    btn_active_text: u32,
+    btn_primary_bg: u32,
+    btn_primary_hover: u32,
+    btn_primary_text: u32,
+    val_box_bg: u32,
+    text_primary: u32,
+    text_muted: u32,
+    text_value: u32,
+    window_alpha: u8,
+}
+
+fn palette_for(theme: Theme) -> HotZonePalette {
+    match theme {
+        Theme::Light => HotZonePalette {
+            track_bg: rgb(243, 245, 248),
+            toolbar_bg: rgb(255, 255, 255),
+            border: rgb(226, 228, 233),
+            tick_minor: rgb(212, 216, 224),
+            tick_major: rgb(174, 181, 194),
+            panel_ref: rgb(148, 163, 184),
+            zone_fill: rgb(220, 235, 254),
+            zone_hover: rgb(198, 224, 254),
+            zone_border: rgb(96, 165, 250),
+            hot_band: rgb(37, 99, 235),
+            hot_edge: rgb(29, 78, 216),
+            handle_fill: rgb(255, 255, 255),
+            handle_border: rgb(37, 99, 235),
+            handle_grip: rgb(147, 197, 253),
+            info_pill_bg: rgb(255, 255, 255),
+            info_pill_border: rgb(191, 219, 254),
+            info_text: rgb(25, 25, 25),
+            btn_bg: rgb(247, 247, 245),
+            btn_hover: rgb(238, 238, 235),
+            btn_border: rgb(224, 224, 220),
+            btn_active_bg: rgb(232, 240, 254),
+            btn_active_border: rgb(59, 130, 246),
+            btn_active_text: rgb(26, 115, 232),
+            btn_primary_bg: rgb(25, 25, 25),
+            btn_primary_hover: rgb(48, 48, 48),
+            btn_primary_text: rgb(255, 255, 255),
+            val_box_bg: rgb(244, 246, 250),
+            text_primary: rgb(25, 25, 25),
+            text_muted: rgb(96, 96, 92),
+            text_value: rgb(26, 115, 232),
+            window_alpha: 246,
+        },
+        Theme::Dark => HotZonePalette {
+            track_bg: rgb(22, 23, 26),
+            toolbar_bg: rgb(28, 30, 34),
+            border: rgb(46, 49, 56),
+            tick_minor: rgb(50, 54, 64),
+            tick_major: rgb(82, 89, 104),
+            panel_ref: rgb(100, 116, 139),
+            zone_fill: rgb(30, 55, 104),
+            zone_hover: rgb(37, 68, 132),
+            zone_border: rgb(96, 165, 250),
+            hot_band: rgb(56, 189, 248),
+            hot_edge: rgb(186, 230, 253),
+            handle_fill: rgb(240, 241, 244),
+            handle_border: rgb(96, 165, 250),
+            handle_grip: rgb(100, 116, 139),
+            info_pill_bg: rgb(22, 26, 36),
+            info_pill_border: rgb(62, 102, 174),
+            info_text: rgb(240, 241, 244),
+            btn_bg: rgb(36, 39, 46),
+            btn_hover: rgb(48, 52, 62),
+            btn_border: rgb(56, 60, 70),
+            btn_active_bg: rgb(35, 48, 70),
+            btn_active_border: rgb(96, 165, 250),
+            btn_active_text: rgb(147, 197, 253),
+            btn_primary_bg: rgb(238, 240, 244),
+            btn_primary_hover: rgb(255, 255, 255),
+            btn_primary_text: rgb(20, 21, 24),
+            val_box_bg: rgb(36, 39, 46),
+            text_primary: rgb(240, 241, 244),
+            text_muted: rgb(156, 161, 172),
+            text_value: rgb(125, 211, 252),
+            window_alpha: 238,
+        },
+    }
+}
 
 fn scale(px: i32, dpi: u32) -> i32 {
     ((px as f64) * (dpi as f64 / 96.0)).round() as i32
@@ -402,6 +503,7 @@ pub fn show_hotzone_editor(
     initial_start_pct: f32,
     initial_end_pct: f32,
     initial_hot_zone_px: i32,
+    theme: Theme,
 ) -> Option<HotZoneResult> {
     unsafe {
         let hinst = GetModuleHandleW(null_mut());
@@ -418,7 +520,7 @@ pub fn show_hotzone_editor(
         let dpi = mon.dpi;
         let mon_w = mon.width().max(400);
         let track_h = scale(56, dpi).max(54);
-        let toolbar_h = scale(46, dpi);
+        let toolbar_h = scale(48, dpi);
         let win_h = track_h + toolbar_h;
 
         let (start_pct, end_pct, hot_zone_px) =
@@ -428,6 +530,7 @@ pub fn show_hotzone_editor(
         let mut state = Box::new(EditorState {
             mon_w,
             dpi,
+            theme,
             track_h,
             toolbar_h,
             panel_left_rel: (geom.vis_x - mon.left).clamp(0, mon_w),
@@ -468,7 +571,8 @@ pub fn show_hotzone_editor(
             return None;
         }
 
-        SetLayeredWindowAttributes(hwnd, 0, 232, LWA_ALPHA);
+        let pal = palette_for(theme);
+        SetLayeredWindowAttributes(hwnd, 0, pal.window_alpha, LWA_ALPHA);
         let corner_pref: i32 = DWMWCP_DONOTROUND;
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -766,16 +870,83 @@ unsafe fn create_ui_font(dpi: u32, size_dip: i32, bold: bool) -> HFONT {
     crate::ui_theme::create_ui_font(dpi, size_dip, bold)
 }
 
-unsafe fn draw_round_rect(hdc: HDC, r: &RECT, fill_col: u32, border_col: u32, radius: i32) {
-    let brush = CreateSolidBrush(fill_col);
-    let pen = CreatePen(PS_SOLID, 1, border_col);
-    let old_b = SelectObject(hdc, brush);
-    let old_p = SelectObject(hdc, pen);
-    RoundRect(hdc, r.left, r.top, r.right, r.bottom, radius, radius);
-    SelectObject(hdc, old_p);
-    SelectObject(hdc, old_b);
-    DeleteObject(pen);
-    DeleteObject(brush);
+unsafe fn add_round_rect_path(path: *mut GpPath, x: f32, y: f32, w: f32, h: f32, r: f32) {
+    let d = (r * 2.0).min(w).min(h).max(0.0);
+    if d <= 0.01 {
+        GdipAddPathArc(path, x, y, 0.1, 0.1, 180.0, 90.0);
+        GdipAddPathArc(path, x + w - 0.1, y, 0.1, 0.1, 270.0, 90.0);
+        GdipAddPathArc(path, x + w - 0.1, y + h - 0.1, 0.1, 0.1, 0.0, 90.0);
+        GdipAddPathArc(path, x, y + h - 0.1, 0.1, 0.1, 90.0, 90.0);
+        GdipClosePathFigure(path);
+        return;
+    }
+    GdipAddPathArc(path, x, y, d, d, 180.0, 90.0);
+    GdipAddPathArc(path, x + w - d, y, d, d, 270.0, 90.0);
+    GdipAddPathArc(path, x + w - d, y + h - d, d, d, 0.0, 90.0);
+    GdipAddPathArc(path, x, y + h - d, d, d, 90.0, 90.0);
+    GdipClosePathFigure(path);
+}
+
+unsafe fn gdip_round_rect(
+    g: *mut GpGraphics,
+    r: &RECT,
+    fill_col: u32,
+    border_col: Option<u32>,
+    radius: f32,
+) {
+    let w = (r.right - r.left).max(1) as f32;
+    let h = (r.bottom - r.top).max(1) as f32;
+    let mut path: *mut GpPath = null_mut();
+    if GdipCreatePath(FillModeAlternate, &mut path) != 0 || path.is_null() {
+        return;
+    }
+    add_round_rect_path(
+        path,
+        r.left as f32 + 0.5,
+        r.top as f32 + 0.5,
+        (w - 1.0).max(1.0),
+        (h - 1.0).max(1.0),
+        radius,
+    );
+    let mut fill: *mut GpSolidFill = null_mut();
+    if GdipCreateSolidFill(colorref_to_argb(fill_col), &mut fill) == 0 && !fill.is_null() {
+        GdipFillPath(g, fill as *mut GpBrush, path);
+        GdipDeleteBrush(fill as *mut GpBrush);
+    }
+    if let Some(bc) = border_col {
+        let mut pen: *mut GpPen = null_mut();
+        if GdipCreatePen1(colorref_to_argb(bc), 1.0, UnitPixel, &mut pen) == 0 && !pen.is_null() {
+            GdipDrawPath(g, pen, path);
+            GdipDeletePen(pen);
+        }
+    }
+    GdipDeletePath(path);
+}
+
+unsafe fn gdip_fill_rect(g: *mut GpGraphics, r: &RECT, fill_col: u32) {
+    if r.right <= r.left || r.bottom <= r.top {
+        return;
+    }
+    let mut fill: *mut GpSolidFill = null_mut();
+    if GdipCreateSolidFill(colorref_to_argb(fill_col), &mut fill) == 0 && !fill.is_null() {
+        GdipFillRectangle(
+            g,
+            fill as *mut GpBrush,
+            r.left as f32,
+            r.top as f32,
+            (r.right - r.left) as f32,
+            (r.bottom - r.top) as f32,
+        );
+        GdipDeleteBrush(fill as *mut GpBrush);
+    }
+}
+
+unsafe fn gdip_line(g: *mut GpGraphics, x1: f32, y1: f32, x2: f32, y2: f32, col: u32) {
+    let mut pen: *mut GpPen = null_mut();
+    if GdipCreatePen1(colorref_to_argb(col), 1.0, UnitPixel, &mut pen) == 0 && !pen.is_null() {
+        GdipDrawLine(g, pen, x1, y1, x2, y2);
+        GdipDeletePen(pen);
+    }
 }
 
 unsafe fn paint_editor(hwnd: HWND, state: &EditorState) {
@@ -789,73 +960,13 @@ unsafe fn paint_editor(hwnd: HWND, state: &EditorState) {
     GetClientRect(hwnd, &mut rc);
     let w = (rc.right - rc.left).max(1);
     let h = (rc.bottom - rc.top).max(1);
+    let pal = palette_for(state.theme);
 
     let mem_dc = CreateCompatibleDC(hdc);
     let bmp = CreateCompatibleBitmap(hdc, w, h);
     let old_bmp = SelectObject(mem_dc, bmp);
 
-    // 1. Track background (y = 0..track_h)
-    let track_rc = RECT {
-        left: 0,
-        top: 0,
-        right: w,
-        bottom: state.track_h,
-    };
-    let track_bg = CreateSolidBrush(COL_TRACK_BG);
-    FillRect(mem_dc, &track_rc, track_bg);
-    DeleteObject(track_bg);
-
-    // 2. Ruler ticks & percentage labels
-    let tick_font = create_ui_font(state.dpi, 10, false);
-    let old_font = SelectObject(mem_dc, tick_font);
-    SetBkMode(mem_dc, TRANSPARENT as i32);
-    SetTextColor(mem_dc, COL_TEXT_MUTED);
-
-    let minor_pen = CreatePen(PS_SOLID, 1, COL_TICK_MINOR);
-    let major_pen = CreatePen(PS_SOLID, 1, COL_TICK_MAJOR);
-    for step in (5..100).step_by(5) {
-        let tx = ((w as f32) * (step as f32 / 100.0)).round() as i32;
-        let is_major = step % 10 == 0;
-        let tick_len = scale(if is_major { 12 } else { 6 }, state.dpi);
-        let old_pen = SelectObject(mem_dc, if is_major { major_pen } else { minor_pen });
-        MoveToEx(mem_dc, tx, state.track_h - tick_len, null_mut());
-        LineTo(mem_dc, tx, state.track_h);
-        SelectObject(mem_dc, old_pen);
-
-        if is_major {
-            let mut lbl_rc = RECT {
-                left: tx - scale(20, state.dpi),
-                top: state.track_h - scale(26, state.dpi),
-                right: tx + scale(20, state.dpi),
-                bottom: state.track_h - scale(12, state.dpi),
-            };
-            let wide = to_wide(&format!("{step}%"));
-            DrawTextW(
-                mem_dc,
-                wide.as_ptr(),
-                -1,
-                &mut lbl_rc,
-                DT_CENTER | DT_SINGLELINE | DT_VCENTER,
-            );
-        }
-    }
-    DeleteObject(minor_pen);
-    DeleteObject(major_pen);
-
-    // 3. Subtle panel position reference strip along bottom 3px of track
-    let panel_ref_rc = RECT {
-        left: state.panel_left_rel.clamp(0, w),
-        top: state.track_h - scale(3, state.dpi),
-        right: (state.panel_left_rel + state.panel_width).clamp(0, w),
-        bottom: state.track_h,
-    };
-    if panel_ref_rc.right > panel_ref_rc.left {
-        let ref_brush = CreateSolidBrush(COL_PANEL_REF);
-        FillRect(mem_dc, &panel_ref_rc, ref_brush);
-        DeleteObject(ref_brush);
-    }
-
-    // 4. Active trigger zone highlight
+    // 预计算布局坐标，严格拆分 阶段 1 (GDI+) 与 阶段 2 (GDI DrawTextW)
     let (zx1, zx2) = state.zone_x_bounds();
     let zone_active = matches!(
         state.hover,
@@ -865,42 +976,9 @@ unsafe fn paint_editor(hwnd: HWND, state: &EditorState) {
                 | ControlTarget::TrackInterior
         )
     ) || state.drag.is_some();
-    let zone_rc = RECT {
-        left: zx1,
-        top: 0,
-        right: zx2,
-        bottom: state.track_h,
-    };
-    let zone_brush = CreateSolidBrush(if zone_active {
-        COL_ZONE_HOVER
-    } else {
-        COL_ZONE_FILL
-    });
-    FillRect(mem_dc, &zone_rc, zone_brush);
-    DeleteObject(zone_brush);
-
-    // Exact physical hot_zone_px thickness band anchored at monitor top (y = 0)
     let hot_h = state.hot_zone_px.clamp(1, state.track_h);
-    let hot_band_rc = RECT {
-        left: zx1,
-        top: 0,
-        right: zx2,
-        bottom: hot_h,
-    };
-    let hot_brush = CreateSolidBrush(COL_HOT_BAND);
-    FillRect(mem_dc, &hot_band_rc, hot_brush);
-    DeleteObject(hot_brush);
-
-    let edge_pen = CreatePen(PS_SOLID, 1, COL_HOT_EDGE);
-    let old_edge_pen = SelectObject(mem_dc, edge_pen);
-    MoveToEx(mem_dc, zx1, hot_h.min(state.track_h - 1), null_mut());
-    LineTo(mem_dc, zx2, hot_h.min(state.track_h - 1));
-    SelectObject(mem_dc, old_edge_pen);
-    DeleteObject(edge_pen);
-
-    // Left & right grab handles
-    let hw = scale(6, state.dpi).max(4);
-    let hpad_y = scale(6, state.dpi);
+    let hw = scale(7, state.dpi).max(5);
+    let hpad_y = scale(7, state.dpi);
     let left_handle = RECT {
         left: zx1.clamp(0, (w - hw).max(0)),
         top: hpad_y,
@@ -914,13 +992,7 @@ unsafe fn paint_editor(hwnd: HWND, state: &EditorState) {
         right: right_handle_left + hw,
         bottom: state.track_h - hpad_y,
     };
-    draw_round_rect(mem_dc, &left_handle, COL_HANDLE_FILL, COL_ZONE_HOVER, 4);
-    draw_round_rect(mem_dc, &right_handle, COL_HANDLE_FILL, COL_ZONE_HOVER, 4);
 
-    // Zone live info text
-    let info_font = create_ui_font(state.dpi, 12, true);
-    SelectObject(mem_dc, info_font);
-    SetTextColor(mem_dc, COL_TEXT_BRIGHT);
     let zone_px_w = (zx2 - zx1).max(1);
     let info_text = format!(
         "触发区域 {}% ~ {}%  ·  宽 {}px  ·  高 {}px",
@@ -929,128 +1001,26 @@ unsafe fn paint_editor(hwnd: HWND, state: &EditorState) {
         zone_px_w,
         state.hot_zone_px
     );
-    let min_inside_w = scale(250, state.dpi);
-    let mut info_rc = if zone_px_w >= min_inside_w {
-        RECT {
-            left: zx1 + hw + scale(4, state.dpi),
-            top: scale(10, state.dpi),
-            right: zx2 - hw - scale(4, state.dpi),
-            bottom: state.track_h - scale(6, state.dpi),
-        }
-    } else if zx1 >= min_inside_w + scale(16, state.dpi) {
-        RECT {
-            left: (zx1 - min_inside_w - scale(12, state.dpi)).max(scale(8, state.dpi)),
-            top: scale(10, state.dpi),
-            right: zx1 - scale(10, state.dpi),
-            bottom: state.track_h - scale(6, state.dpi),
-        }
+    let pill_w = scale(286, state.dpi);
+    let pill_h = scale(24, state.dpi);
+    let pill_y = ((state.track_h - pill_h) / 2 + scale(2, state.dpi))
+        .max(hot_h.min(state.track_h - pill_h - 2) + 2)
+        .min((state.track_h - pill_h - scale(4, state.dpi)).max(2));
+    let pill_x = if zone_px_w >= pill_w + hw * 2 + scale(12, state.dpi) {
+        zx1 + (zone_px_w - pill_w) / 2
+    } else if zx1 >= pill_w + scale(16, state.dpi) {
+        zx1 - pill_w - scale(10, state.dpi)
     } else {
-        RECT {
-            left: (zx2 + scale(10, state.dpi)).min((w - min_inside_w).max(0)),
-            top: scale(10, state.dpi),
-            right: w - scale(8, state.dpi),
-            bottom: state.track_h - scale(6, state.dpi),
-        }
+        (zx2 + scale(10, state.dpi)).min((w - pill_w - scale(8, state.dpi)).max(scale(8, state.dpi)))
     };
-    let wide_info = to_wide(&info_text);
-    DrawTextW(
-        mem_dc,
-        wide_info.as_ptr(),
-        -1,
-        &mut info_rc,
-        DT_CENTER | DT_SINGLELINE | DT_VCENTER,
-    );
-
-    // 5. Toolbar background & borders
-    let tb_rc = RECT {
-        left: 0,
-        top: state.track_h,
-        right: w,
-        bottom: h,
+    let info_pill_rc = RECT {
+        left: pill_x,
+        top: pill_y,
+        right: pill_x + pill_w,
+        bottom: pill_y + pill_h,
     };
-    let tb_brush = CreateSolidBrush(COL_TOOLBAR_BG);
-    FillRect(mem_dc, &tb_rc, tb_brush);
-    DeleteObject(tb_brush);
 
-    let border_pen = CreatePen(PS_SOLID, 1, COL_BORDER);
-    let old_bp = SelectObject(mem_dc, border_pen);
-    MoveToEx(mem_dc, 0, state.track_h, null_mut());
-    LineTo(mem_dc, w, state.track_h);
-    MoveToEx(mem_dc, 0, h - 1, null_mut());
-    LineTo(mem_dc, w, h - 1);
-    SelectObject(mem_dc, old_bp);
-    DeleteObject(border_pen);
-
-    // Optional left hint when enough horizontal margin exists
-    let ui_font = create_ui_font(state.dpi, 12, false);
-    if let Some(first_ctrl) = state.controls.first() {
-        let hint_need = scale(250, state.dpi);
-        if first_ctrl.rect.left >= hint_need {
-            SelectObject(mem_dc, tick_font);
-            SetTextColor(mem_dc, COL_TEXT_MUTED);
-            let mut hint_rc = RECT {
-                left: scale(14, state.dpi),
-                top: state.track_h,
-                right: first_ctrl.rect.left - scale(10, state.dpi),
-                bottom: h,
-            };
-            let hint_w = to_wide("拖动蓝条边缘/空白画选 · 滚轮调高度");
-            DrawTextW(
-                mem_dc,
-                hint_w.as_ptr(),
-                -1,
-                &mut hint_rc,
-                DT_LEFT | DT_SINGLELINE | DT_VCENTER,
-            );
-        }
-    }
-
-    // 6. Toolbar buttons
-    let radius = scale(6, state.dpi);
-    for ctrl in &state.controls {
-        let hovered = state.hover == Some(ctrl.target);
-        let fill = if ctrl.primary {
-            if hovered {
-                COL_BTN_PRIMARY_HOVER
-            } else {
-                COL_BTN_PRIMARY
-            }
-        } else if ctrl.active {
-            COL_BTN_ACTIVE
-        } else if hovered {
-            COL_BTN_HOVER
-        } else {
-            COL_BTN_BG
-        };
-        let border = if ctrl.primary || ctrl.active {
-            COL_BTN_PRIMARY_HOVER
-        } else {
-            COL_BORDER
-        };
-        draw_round_rect(mem_dc, &ctrl.rect, fill, border, radius);
-
-        SelectObject(mem_dc, ui_font);
-        SetTextColor(
-            mem_dc,
-            if ctrl.primary || ctrl.active || hovered {
-                COL_TEXT_BRIGHT
-            } else {
-                COL_TEXT_MUTED
-            },
-        );
-        let mut text_rc = ctrl.rect;
-        let wide_lbl = to_wide(&ctrl.label);
-        DrawTextW(
-            mem_dc,
-            wide_lbl.as_ptr(),
-            -1,
-            &mut text_rc,
-            DT_CENTER | DT_SINGLELINE | DT_VCENTER,
-        );
-    }
-
-    // Draw "高度" label & "{px}px" readout between HeightMinus and HeightPlus
-    if let (Some(minus_c), Some(plus_c)) = (
+    let height_val_rc = match (
         state
             .controls
             .iter()
@@ -1060,38 +1030,314 @@ unsafe fn paint_editor(hwnd: HWND, state: &EditorState) {
             .iter()
             .find(|c| c.target == ControlTarget::HeightPlus),
     ) {
-        SelectObject(mem_dc, ui_font);
-        SetTextColor(mem_dc, COL_TEXT_MUTED);
-        let mut lbl_rc = RECT {
-            left: minus_c.rect.left - scale(40, state.dpi),
-            top: minus_c.rect.top,
-            right: minus_c.rect.left - scale(4, state.dpi),
-            bottom: minus_c.rect.bottom,
+        (Some(minus_c), Some(plus_c)) => Some((
+            RECT {
+                left: minus_c.rect.left - scale(40, state.dpi),
+                top: minus_c.rect.top,
+                right: minus_c.rect.left - scale(4, state.dpi),
+                bottom: minus_c.rect.bottom,
+            },
+            RECT {
+                left: minus_c.rect.right + scale(2, state.dpi),
+                top: minus_c.rect.top,
+                right: plus_c.rect.left - scale(2, state.dpi),
+                bottom: minus_c.rect.bottom,
+            },
+        )),
+        _ => None,
+    };
+
+    // 底色速填
+    let track_rc = RECT {
+        left: 0,
+        top: 0,
+        right: w,
+        bottom: state.track_h,
+    };
+    let track_bg = CreateSolidBrush(pal.track_bg);
+    FillRect(mem_dc, &track_rc, track_bg);
+    DeleteObject(track_bg);
+
+    let tb_rc = RECT {
+        left: 0,
+        top: state.track_h,
+        right: w,
+        bottom: h,
+    };
+    let tb_brush = CreateSolidBrush(pal.toolbar_bg);
+    FillRect(mem_dc, &tb_rc, tb_brush);
+    DeleteObject(tb_brush);
+
+    // ---------- 阶段 1：纯 GDI+ 抗锯齿矢量图形 ----------
+    let mut g: *mut GpGraphics = null_mut();
+    if GdipCreateFromHDC(mem_dc, &mut g) == 0 && !g.is_null() {
+        GdipSetSmoothingMode(g, SmoothingModeHighQuality);
+
+        // 1. 刻度线
+        for step in (5..100).step_by(5) {
+            let tx = ((w as f32) * (step as f32 / 100.0)).round() as f32;
+            let is_major = step % 10 == 0;
+            let tick_len = scale(if is_major { 11 } else { 5 }, state.dpi) as f32;
+            gdip_line(
+                g,
+                tx + 0.5,
+                state.track_h as f32 - tick_len,
+                tx + 0.5,
+                state.track_h as f32,
+                if is_major {
+                    pal.tick_major
+                } else {
+                    pal.tick_minor
+                },
+            );
+        }
+
+        // 2. 面板水平位置参考条（轨道底边 3px）
+        let panel_ref_rc = RECT {
+            left: state.panel_left_rel.clamp(0, w),
+            top: state.track_h - scale(3, state.dpi),
+            right: (state.panel_left_rel + state.panel_width).clamp(0, w),
+            bottom: state.track_h,
         };
+        gdip_fill_rect(g, &panel_ref_rc, pal.panel_ref);
+
+        // 3. 热区高亮背景块 + 左右边界细线
+        let zone_rc = RECT {
+            left: zx1,
+            top: 0,
+            right: zx2,
+            bottom: state.track_h,
+        };
+        gdip_fill_rect(
+            g,
+            &zone_rc,
+            if zone_active {
+                pal.zone_hover
+            } else {
+                pal.zone_fill
+            },
+        );
+        gdip_line(g, zx1 as f32 + 0.5, 0.0, zx1 as f32 + 0.5, state.track_h as f32, pal.zone_border);
+        gdip_line(
+            g,
+            (zx2 - 1).max(zx1) as f32 + 0.5,
+            0.0,
+            (zx2 - 1).max(zx1) as f32 + 0.5,
+            state.track_h as f32,
+            pal.zone_border,
+        );
+
+        // 4. 顶部物理高度热区条（精确映射 hot_zone_px）
+        let hot_band_rc = RECT {
+            left: zx1,
+            top: 0,
+            right: zx2,
+            bottom: hot_h,
+        };
+        gdip_fill_rect(g, &hot_band_rc, pal.hot_band);
+        let edge_y = hot_h.min(state.track_h - 1) as f32 + 0.5;
+        gdip_line(g, zx1 as f32, edge_y, zx2 as f32, edge_y, pal.hot_edge);
+
+        // 5. 左右圆角拖动手柄 + 中央抓握细线
+        let handle_r = scale(3, state.dpi) as f32;
+        gdip_round_rect(
+            g,
+            &left_handle,
+            pal.handle_fill,
+            Some(pal.handle_border),
+            handle_r,
+        );
+        gdip_round_rect(
+            g,
+            &right_handle,
+            pal.handle_fill,
+            Some(pal.handle_border),
+            handle_r,
+        );
+        for hr in [&left_handle, &right_handle] {
+            let cx = (hr.left + hr.right) as f32 * 0.5;
+            let gy1 = (hr.top + scale(8, state.dpi)) as f32;
+            let gy2 = (hr.bottom - scale(8, state.dpi)) as f32;
+            if gy2 > gy1 {
+                gdip_line(g, cx, gy1, cx, gy2, pal.handle_grip);
+            }
+        }
+
+        // 6. 中央悬浮信息胶囊
+        gdip_round_rect(
+            g,
+            &info_pill_rc,
+            pal.info_pill_bg,
+            Some(pal.info_pill_border),
+            scale(7, state.dpi) as f32,
+        );
+
+        // 7. 底栏上下 1px 分割线
+        gdip_line(
+            g,
+            0.0,
+            state.track_h as f32 + 0.5,
+            w as f32,
+            state.track_h as f32 + 0.5,
+            pal.border,
+        );
+        gdip_line(
+            g,
+            0.0,
+            (h - 1) as f32 + 0.5,
+            w as f32,
+            (h - 1) as f32 + 0.5,
+            pal.border,
+        );
+
+        // 8. 高度读数底框
+        let btn_r = scale(6, state.dpi) as f32;
+        if let Some((_, ref val_rc)) = height_val_rc {
+            gdip_round_rect(g, val_rc, pal.val_box_bg, Some(pal.border), btn_r);
+        }
+
+        // 9. 工具栏圆角按钮
+        for ctrl in &state.controls {
+            let hovered = state.hover == Some(ctrl.target);
+            let (fill, border) = if ctrl.primary {
+                (
+                    if hovered {
+                        pal.btn_primary_hover
+                    } else {
+                        pal.btn_primary_bg
+                    },
+                    None,
+                )
+            } else if ctrl.active {
+                (pal.btn_active_bg, Some(pal.btn_active_border))
+            } else if hovered {
+                (pal.btn_hover, Some(pal.btn_border))
+            } else {
+                (pal.btn_bg, Some(pal.btn_border))
+            };
+            gdip_round_rect(g, &ctrl.rect, fill, border, btn_r);
+        }
+
+        GdipDeleteGraphics(g);
+    }
+
+    // ---------- 阶段 2：纯 GDI 自然字距 ClearType 文本 ----------
+    let tick_font = create_ui_font(state.dpi, 10, false);
+    let info_font = create_ui_font(state.dpi, 12, true);
+    let ui_font = create_ui_font(state.dpi, 12, false);
+    let old_font = SelectObject(mem_dc, tick_font);
+    SetBkMode(mem_dc, TRANSPARENT as i32);
+    SetTextColor(mem_dc, pal.text_muted);
+
+    // 刻度数字（避开信息胶囊覆盖区）
+    for step in (10..100).step_by(10) {
+        let tx = ((w as f32) * (step as f32 / 100.0)).round() as i32;
+        let mut lbl_rc = RECT {
+            left: tx - scale(20, state.dpi),
+            top: state.track_h - scale(26, state.dpi),
+            right: tx + scale(20, state.dpi),
+            bottom: state.track_h - scale(11, state.dpi),
+        };
+        let overlaps_pill = lbl_rc.right > info_pill_rc.left - 4
+            && lbl_rc.left < info_pill_rc.right + 4
+            && lbl_rc.bottom > info_pill_rc.top
+            && lbl_rc.top < info_pill_rc.bottom;
+        if overlaps_pill {
+            continue;
+        }
+        let wide = to_wide(&format!("{step}%"));
+        DrawTextW(
+            mem_dc,
+            wide.as_ptr(),
+            -1,
+            &mut lbl_rc,
+            DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+        );
+    }
+
+    // 信息胶囊文字
+    SelectObject(mem_dc, info_font);
+    SetTextColor(mem_dc, pal.info_text);
+    let mut info_rc = info_pill_rc;
+    let wide_info = to_wide(&info_text);
+    DrawTextW(
+        mem_dc,
+        wide_info.as_ptr(),
+        -1,
+        &mut info_rc,
+        DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+    );
+
+    // 左侧提示文案
+    if let Some(first_ctrl) = state.controls.first() {
+        let hint_need = scale(250, state.dpi);
+        if first_ctrl.rect.left >= hint_need {
+            SelectObject(mem_dc, tick_font);
+            SetTextColor(mem_dc, pal.text_muted);
+            let mut hint_rc = RECT {
+                left: scale(14, state.dpi),
+                top: state.track_h,
+                right: first_ctrl.rect.left - scale(10, state.dpi),
+                bottom: h,
+            };
+            let hint_w = to_wide("拖动边缘/空白画选 · 滚轮调高度 · Esc 取消");
+            DrawTextW(
+                mem_dc,
+                hint_w.as_ptr(),
+                -1,
+                &mut hint_rc,
+                DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+            );
+        }
+    }
+
+    // 工具栏按钮文字
+    for ctrl in &state.controls {
+        let hovered = state.hover == Some(ctrl.target);
+        SelectObject(mem_dc, if ctrl.primary { info_font } else { ui_font });
+        let text_col = if ctrl.primary {
+            pal.btn_primary_text
+        } else if ctrl.active {
+            pal.btn_active_text
+        } else if hovered {
+            pal.text_primary
+        } else {
+            pal.text_muted
+        };
+        SetTextColor(mem_dc, text_col);
+        let mut text_rc = ctrl.rect;
+        let wide_lbl = to_wide(&ctrl.label);
+        DrawTextW(
+            mem_dc,
+            wide_lbl.as_ptr(),
+            -1,
+            &mut text_rc,
+            DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+        );
+    }
+
+    // "高度" 标签与 "{px}px" 读数
+    if let Some((mut lbl_rc, mut val_rc)) = height_val_rc {
+        SelectObject(mem_dc, ui_font);
+        SetTextColor(mem_dc, pal.text_muted);
         let lbl_w = to_wide("高度");
         DrawTextW(
             mem_dc,
             lbl_w.as_ptr(),
             -1,
             &mut lbl_rc,
-            DT_CENTER | DT_SINGLELINE | DT_VCENTER,
+            DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
         );
 
         SelectObject(mem_dc, info_font);
-        SetTextColor(mem_dc, COL_TEXT_VALUE);
-        let mut val_rc = RECT {
-            left: minus_c.rect.right,
-            top: minus_c.rect.top,
-            right: plus_c.rect.left,
-            bottom: minus_c.rect.bottom,
-        };
+        SetTextColor(mem_dc, pal.text_value);
         let val_w = to_wide(&format!("{}px", state.hot_zone_px));
         DrawTextW(
             mem_dc,
             val_w.as_ptr(),
             -1,
             &mut val_rc,
-            DT_CENTER | DT_SINGLELINE | DT_VCENTER,
+            DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
         );
     }
 

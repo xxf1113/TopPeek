@@ -5664,13 +5664,18 @@ unsafe fn paint_owner_button(state: &SettingsState, dis: &DRAWITEMSTRUCT) {
 /// 禁用设置窗口后调用热区编辑器（它有自己的嵌套消息循环）；返回后重新从 state_ptr
 /// 取可变引用更新草稿与摘要文本，彻底避免嵌套循环中的重入别名。
 unsafe fn handle_edit_hotzone(hwnd: HWND, state_ptr: *mut SettingsState) {
-    let (mon, geom, cur) = {
+    let (mon, geom, cur, theme) = {
         let state = &mut *state_ptr;
         end_recording(state);
-        (state.mon, state.geom, state.hot_zone)
+        let theme = if state.is_dark {
+            Theme::Dark
+        } else {
+            Theme::Light
+        };
+        (state.mon, state.geom, state.hot_zone, theme)
     };
     EnableWindow(hwnd, 0);
-    let edited = hotzone_editor::show_hotzone_editor(&mon, &geom, cur.0, cur.1, cur.2);
+    let edited = hotzone_editor::show_hotzone_editor(&mon, &geom, cur.0, cur.1, cur.2, theme);
     EnableWindow(hwnd, 1);
     if let Some(res) = edited {
         let (s, e, px) = normalize_hot_zone(res.start_pct, res.end_pct, res.hot_zone_px);

@@ -2,18 +2,12 @@ use crate::config::Theme;
 use crate::tabbar::to_wide;
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
-use windows_sys::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
-    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
-};
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreateSolidBrush,
-    DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC, GetMonitorInfoW,
-    GetTextExtentPoint32W, InvalidateRect, MonitorFromPoint, ReleaseDC, SelectObject, SetBkMode,
-    SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH,
-    DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, FF_SWISS,
-    FW_NORMAL, HBRUSH, HDC, HFONT, MONITORINFO, MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS,
-    PAINTSTRUCT, SRCCOPY, TRANSPARENT,
+    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateSolidBrush, DeleteDC,
+    DeleteObject, DrawTextW, EndPaint, FillRect, GetDC, GetMonitorInfoW, GetTextExtentPoint32W,
+    InvalidateRect, MonitorFromPoint, ReleaseDC, SelectObject, SetBkMode, SetTextColor, DT_CENTER,
+    DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HBRUSH, HDC, HFONT,
+    MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
 };
 use windows_sys::Win32::Graphics::GdiPlus::{
     FillModeAlternate, GdipAddPathArc, GdipClosePathFigure, GdipCreateFromHDC, GdipCreatePath,
@@ -32,8 +26,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
     GetWindowLongPtrW, GetWindowRect, KillTimer, LoadCursorW, PostQuitMessage, RegisterClassExW,
-    SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, ShowWindow, TranslateMessage,
-    CREATESTRUCTW, CS_DROPSHADOW, GWLP_USERDATA, IDC_ARROW, IDC_HAND, MA_NOACTIVATE, MSG, SW_SHOW,
+    SetCursor, SetTimer, SetWindowLongPtrW, ShowWindow, TranslateMessage, CREATESTRUCTW,
+    CS_DROPSHADOW, GWLP_USERDATA, IDC_ARROW, IDC_HAND, MA_NOACTIVATE, MSG, SW_SHOW,
     SW_SHOWNOACTIVATE, WA_INACTIVE, WM_ACTIVATE, WM_CANCELMODE, WM_CREATE, WM_DESTROY,
     WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
     WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
@@ -54,6 +48,17 @@ pub enum MenuIcon {
     Target,
     Layout,
     Bolt,
+    PanelToggle,
+    Pin,
+    Pause,
+    Settings,
+    Refresh,
+    Globe,
+    Sun,
+    Moon,
+    Download,
+    FileText,
+    Power,
 }
 
 #[derive(Clone)]
@@ -90,7 +95,6 @@ const TIMER_OPEN_SUBMENU: usize = 1;
 const TIMER_CLOSE_SUBMENU: usize = 2;
 const SUBMENU_DELAY_MS: u32 = 120;
 const SUBMENU_CLOSE_DELAY_MS: u32 = 220;
-const CLEARTYPE_NATURAL_QUALITY: u32 = 6;
 
 const fn rgb(r: u8, g: u8, b: u8) -> u32 {
     (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
@@ -135,7 +139,6 @@ struct Palette {
     active_bg: u32,
     active_fg: u32,
     border_bgr: u32,
-    dark_mode: i32,
 }
 
 fn palette(theme: Theme) -> Palette {
@@ -151,7 +154,6 @@ fn palette(theme: Theme) -> Palette {
             active_bg: rgb(232, 240, 254),
             active_fg: rgb(26, 115, 232),
             border_bgr: 0x00E5_E8E8,
-            dark_mode: 0,
         },
         Theme::Dark => Palette {
             bg: rgb(28, 30, 34),
@@ -164,7 +166,6 @@ fn palette(theme: Theme) -> Palette {
             active_bg: rgb(35, 48, 70),
             active_fg: rgb(122, 178, 255),
             border_bgr: 0x0038_312E,
-            dark_mode: 1,
         },
     }
 }
@@ -182,6 +183,7 @@ struct Session {
     sub_hwnd: HWND,
     sub_owner_row: Option<usize>,
     dpi: u32,
+    theme: Theme,
     pal: Palette,
     font: HFONT,
     small_font: HFONT,
@@ -205,29 +207,7 @@ struct MenuWindowData {
 }
 
 unsafe fn create_menu_font(dpi: u32, size_dip: i32) -> HFONT {
-    let height = -scale(size_dip, dpi);
-    let face = to_wide("Microsoft YaHei UI");
-    let quality = if CLEARTYPE_NATURAL_QUALITY != 0 {
-        CLEARTYPE_NATURAL_QUALITY
-    } else {
-        CLEARTYPE_QUALITY as u32
-    };
-    CreateFontW(
-        height,
-        0,
-        0,
-        0,
-        FW_NORMAL as i32,
-        0,
-        0,
-        0,
-        DEFAULT_CHARSET as u32,
-        OUT_DEFAULT_PRECIS as u32,
-        CLIP_DEFAULT_PRECIS as u32,
-        quality,
-        (DEFAULT_PITCH | FF_SWISS) as u32,
-        face.as_ptr(),
-    )
+    crate::ui_theme::create_ui_font(dpi, size_dip, false)
 }
 
 unsafe fn measure_text_width(hdc: HDC, font: HFONT, text: &str) -> i32 {
@@ -503,6 +483,116 @@ unsafe fn draw_menu_icon(
             ];
             GdipDrawLines(g, pen, pts.as_ptr(), pts.len() as i32);
         }
+        MenuIcon::PanelToggle => {
+            let mut p: *mut GpPath = null_mut();
+            if GdipCreatePath(FillModeAlternate, &mut p) == 0 && !p.is_null() {
+                add_round_rect_path(p, px(1.6), py(2.0), 10.8 * u, 10.0 * u, 1.8 * u);
+                GdipDrawPath(g, pen, p);
+                GdipDeletePath(p);
+            }
+            GdipDrawLine(g, pen, px(1.8), py(5.2), px(12.2), py(5.2));
+            let chev = [
+                PointF { X: px(4.8), Y: py(7.6) },
+                PointF { X: px(7.0), Y: py(9.8) },
+                PointF { X: px(9.2), Y: py(7.6) },
+            ];
+            GdipDrawLines(g, pen, chev.as_ptr(), chev.len() as i32);
+        }
+        MenuIcon::Pin => {
+            let head = [
+                PointF { X: px(5.2), Y: py(2.2) },
+                PointF { X: px(8.8), Y: py(2.2) },
+                PointF { X: px(8.2), Y: py(6.2) },
+                PointF { X: px(10.6), Y: py(8.2) },
+                PointF { X: px(3.4), Y: py(8.2) },
+                PointF { X: px(5.8), Y: py(6.2) },
+                PointF { X: px(5.2), Y: py(2.2) },
+            ];
+            GdipDrawLines(g, pen, head.as_ptr(), head.len() as i32);
+            GdipDrawLine(g, pen, px(7.0), py(8.2), px(7.0), py(12.2));
+        }
+        MenuIcon::Pause => {
+            let mut p1: *mut GpPath = null_mut();
+            if GdipCreatePath(FillModeAlternate, &mut p1) == 0 && !p1.is_null() {
+                add_round_rect_path(p1, px(3.0), py(2.6), 2.8 * u, 8.8 * u, 1.0 * u);
+                GdipDrawPath(g, pen, p1);
+                GdipDeletePath(p1);
+            }
+            let mut p2: *mut GpPath = null_mut();
+            if GdipCreatePath(FillModeAlternate, &mut p2) == 0 && !p2.is_null() {
+                add_round_rect_path(p2, px(8.2), py(2.6), 2.8 * u, 8.8 * u, 1.0 * u);
+                GdipDrawPath(g, pen, p2);
+                GdipDeletePath(p2);
+            }
+        }
+        MenuIcon::Settings => {
+            GdipDrawLine(g, pen, px(2.0), py(4.0), px(5.0), py(4.0));
+            GdipDrawLine(g, pen, px(8.2), py(4.0), px(12.0), py(4.0));
+            GdipDrawEllipse(g, pen, px(5.0), py(2.4), 3.2 * u, 3.2 * u);
+            GdipDrawLine(g, pen, px(2.0), py(10.0), px(6.2), py(10.0));
+            GdipDrawLine(g, pen, px(9.4), py(10.0), px(12.0), py(10.0));
+            GdipDrawEllipse(g, pen, px(6.2), py(8.4), 3.2 * u, 3.2 * u);
+        }
+        MenuIcon::Refresh => {
+            GdipDrawArc(g, pen, px(2.2), py(2.2), 9.6 * u, 9.6 * u, 30.0, 295.0);
+            let arr = [
+                PointF { X: px(9.0), Y: py(2.2) },
+                PointF { X: px(11.8), Y: py(2.2) },
+                PointF { X: px(11.8), Y: py(5.0) },
+            ];
+            GdipDrawLines(g, pen, arr.as_ptr(), arr.len() as i32);
+        }
+        MenuIcon::Globe => {
+            GdipDrawEllipse(g, pen, px(1.8), py(1.8), 10.4 * u, 10.4 * u);
+            GdipDrawEllipse(g, pen, px(4.6), py(1.8), 4.8 * u, 10.4 * u);
+            GdipDrawLine(g, pen, px(2.0), py(7.0), px(12.0), py(7.0));
+        }
+        MenuIcon::Sun => {
+            GdipDrawEllipse(g, pen, px(4.4), py(4.4), 5.2 * u, 5.2 * u);
+            GdipDrawLine(g, pen, px(7.0), py(1.4), px(7.0), py(2.8));
+            GdipDrawLine(g, pen, px(7.0), py(11.2), px(7.0), py(12.6));
+            GdipDrawLine(g, pen, px(1.4), py(7.0), px(2.8), py(7.0));
+            GdipDrawLine(g, pen, px(11.2), py(7.0), px(12.6), py(7.0));
+            GdipDrawLine(g, pen, px(3.0), py(3.0), px(4.0), py(4.0));
+            GdipDrawLine(g, pen, px(10.0), py(10.0), px(11.0), py(11.0));
+            GdipDrawLine(g, pen, px(11.0), py(3.0), px(10.0), py(4.0));
+            GdipDrawLine(g, pen, px(4.0), py(10.0), px(3.0), py(11.0));
+        }
+        MenuIcon::Moon => {
+            GdipDrawArc(g, pen, px(2.2), py(2.2), 9.6 * u, 9.6 * u, 25.0, 235.0);
+            GdipDrawArc(g, pen, px(5.4), py(1.6), 7.6 * u, 7.6 * u, 65.0, 145.0);
+        }
+        MenuIcon::Download => {
+            GdipDrawLine(g, pen, px(7.0), py(2.0), px(7.0), py(9.2));
+            let arr = [
+                PointF { X: px(4.2), Y: py(6.6) },
+                PointF { X: px(7.0), Y: py(9.4) },
+                PointF { X: px(9.8), Y: py(6.6) },
+            ];
+            GdipDrawLines(g, pen, arr.as_ptr(), arr.len() as i32);
+            let tray = [
+                PointF { X: px(2.2), Y: py(9.6) },
+                PointF { X: px(2.2), Y: py(11.8) },
+                PointF { X: px(11.8), Y: py(11.8) },
+                PointF { X: px(11.8), Y: py(9.6) },
+            ];
+            GdipDrawLines(g, pen, tray.as_ptr(), tray.len() as i32);
+        }
+        MenuIcon::FileText => {
+            let mut p: *mut GpPath = null_mut();
+            if GdipCreatePath(FillModeAlternate, &mut p) == 0 && !p.is_null() {
+                add_round_rect_path(p, px(2.6), py(1.8), 8.8 * u, 10.4 * u, 1.4 * u);
+                GdipDrawPath(g, pen, p);
+                GdipDeletePath(p);
+            }
+            GdipDrawLine(g, pen, px(4.8), py(5.2), px(9.2), py(5.2));
+            GdipDrawLine(g, pen, px(4.8), py(7.4), px(9.2), py(7.4));
+            GdipDrawLine(g, pen, px(4.8), py(9.6), px(7.6), py(9.6));
+        }
+        MenuIcon::Power => {
+            GdipDrawLine(g, pen, px(7.0), py(1.8), px(7.0), py(6.6));
+            GdipDrawArc(g, pen, px(2.4), py(2.8), 9.2 * u, 9.2 * u, -45.0, 270.0);
+        }
     }
     GdipDeletePen(pen);
 }
@@ -723,27 +813,7 @@ unsafe fn create_menu_window(
         data_ptr as *mut _,
     );
     if !hwnd.is_null() {
-        let dark = session.pal.dark_mode;
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
-            &dark as *const i32 as *const _,
-            std::mem::size_of::<i32>() as u32,
-        );
-        let round: i32 = DWMWCP_ROUND;
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
-            &round as *const i32 as *const _,
-            std::mem::size_of::<i32>() as u32,
-        );
-        let bgr = session.pal.border_bgr;
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_BORDER_COLOR as u32,
-            &bgr as *const u32 as *const _,
-            std::mem::size_of::<u32>() as u32,
-        );
+        crate::ui_theme::apply_rounded_dwm_frame(hwnd, session.theme, session.pal.border_bgr);
     }
     hwnd
 }
@@ -1413,6 +1483,7 @@ pub fn show_context_menu(
             sub_hwnd: null_mut(),
             sub_owner_row: None,
             dpi,
+            theme,
             pal,
             font,
             small_font,
@@ -1476,7 +1547,7 @@ pub fn show_context_menu(
 
         let _ = owner;
         ShowWindow(root_hwnd, SW_SHOW);
-        SetForegroundWindow(root_hwnd);
+        crate::focus::force_foreground_window(root_hwnd);
 
         let mut msg: MSG = std::mem::zeroed();
         while !session.done {

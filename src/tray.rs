@@ -1,17 +1,18 @@
 use crate::config::{format_pct_value, Config, HorizontalPos, Theme};
+use crate::context_menu::{self, MenuIcon, MenuItem, QuickAction};
 use crate::tabbar::to_wide;
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{HWND, POINT};
+use windows_sys::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONEAREST};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE,
     NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos, GetSystemMetrics,
-    LoadImageW, PostMessageW, SetForegroundWindow, TrackPopupMenu, HICON, HMENU, IMAGE_ICON,
-    LR_DEFAULTCOLOR, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING, SM_CXSMICON, SM_CYSMICON,
-    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON, WM_APP, WM_NULL,
+    DestroyIcon, GetCursorPos, GetSystemMetrics, LoadImageW, HICON, IMAGE_ICON, LR_DEFAULTCOLOR,
+    SM_CXSMICON, SM_CYSMICON, WM_APP,
 };
 
 pub const WM_APP_TRAY: u32 = WM_APP + 1;
@@ -104,137 +105,92 @@ impl TrayIcon {
         pinned: bool,
         paused: bool,
         width_pct: i32,
-    ) {
+        fallback_dpi: u32,
+    ) -> Option<usize> {
+        let mut pt: POINT = unsafe { std::mem::zeroed() };
         unsafe {
-            let menu = CreatePopupMenu();
-            if menu.is_null() {
-                return;
-            }
-
-            let hk_label = cfg
-                .toggle_hotkey
-                .as_ref()
-                .map(|h| format!("显示 / 隐藏面板 ({})", h.display))
-                .unwrap_or_else(|| "显示 / 隐藏面板".to_string());
-            AppendMenuW(menu, MF_STRING, ID_TOGGLE, to_wide(&hk_label).as_ptr());
-            AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
-
-            for (idx, site) in cfg.sites.iter().enumerate() {
-                let flags = if idx == active_site {
-                    MF_STRING | MF_CHECKED
-                } else {
-                    MF_STRING
-                };
-                AppendMenuW(
-                    menu,
-                    flags,
-                    ID_SITE_BASE + idx,
-                    to_wide(&site.name).as_ptr(),
-                );
-            }
-
-            AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
-            AppendMenuW(
-                menu,
-                MF_STRING,
-                ID_REFRESH,
-                to_wide("刷新当前网页").as_ptr(),
-            );
-            AppendMenuW(
-                menu,
-                if pinned {
-                    MF_STRING | MF_CHECKED
-                } else {
-                    MF_STRING
-                },
-                ID_PIN,
-                to_wide("固定面板 (不自动收起)").as_ptr(),
-            );
-            AppendMenuW(
-                menu,
-                if paused {
-                    MF_STRING | MF_CHECKED
-                } else {
-                    MF_STRING
-                },
-                ID_PAUSE,
-                to_wide("暂停顶部热区触发").as_ptr(),
-            );
-            let hz_label = format!(
-                "调节触发区域... ({}%~{}%, {}px)",
-                format_pct_value(cfg.hot_zone_start_pct),
-                format_pct_value(cfg.hot_zone_end_pct),
-                cfg.hot_zone_px
-            );
-            AppendMenuW(menu, MF_STRING, ID_SETTINGS, to_wide("设置...").as_ptr());
-            AppendMenuW(
-                menu,
-                MF_STRING,
-                ID_CHECK_UPDATE,
-                to_wide("检查更新...").as_ptr(),
-            );
-            AppendMenuW(
-                menu,
-                MF_STRING,
-                ID_EDIT_HOTZONE,
-                to_wide(&hz_label).as_ptr(),
-            );
-            AppendMenuW(
-                menu,
-                if cfg.theme == Theme::Light {
-                    MF_STRING | MF_CHECKED
-                } else {
-                    MF_STRING
-                },
-                ID_TOGGLE_THEME,
-                to_wide("浅色主题 (Win11 卡片风)").as_ptr(),
-            );
-
-            append_width_pos_submenu(menu, cfg, width_pct);
-
-            AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
-            AppendMenuW(
-                menu,
-                MF_STRING,
-                ID_OPEN_CONFIG,
-                to_wide("编辑配置文件 (config.ini)").as_ptr(),
-            );
-            AppendMenuW(
-                menu,
-                MF_STRING,
-                ID_RELOAD_CONFIG,
-                to_wide("重新加载配置").as_ptr(),
-            );
-
-            AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
-            AppendMenuW(menu, MF_STRING, ID_RESTART, to_wide("重启软件").as_ptr());
-            AppendMenuW(menu, MF_STRING, ID_EXIT, to_wide("退出").as_ptr());
-
-            let mut pt: POINT = std::mem::zeroed();
             GetCursorPos(&mut pt);
-
-            SetForegroundWindow(self.hwnd);
-            TrackPopupMenu(
-                menu,
-                TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RIGHTBUTTON,
-                pt.x,
-                pt.y,
-                0,
-                self.hwnd,
-                null_mut(),
-            );
-            PostMessageW(self.hwnd, WM_NULL, 0, 0);
-            DestroyMenu(menu);
         }
-    }
-}
+        let dpi = monitor_dpi_at(pt, fallback_dpi);
 
-pub fn append_width_pos_submenu(parent: HMENU, cfg: &Config, width_pct: i32) {
-    unsafe {
-        let sub = CreatePopupMenu();
-        if sub.is_null() {
-            return;
-        }
+        let quick_actions = vec![
+            QuickAction {
+                id: ID_TOGGLE,
+                icon: MenuIcon::PanelToggle,
+                label: "显隐".to_string(),
+                enabled: true,
+                active: false,
+            },
+            QuickAction {
+                id: ID_PIN,
+                icon: MenuIcon::Pin,
+                label: if pinned { "已置顶" } else { "置顶" }.to_string(),
+                enabled: true,
+                active: pinned,
+            },
+            QuickAction {
+                id: ID_PAUSE,
+                icon: MenuIcon::Pause,
+                label: if paused { "已暂停" } else { "暂停" }.to_string(),
+                enabled: true,
+                active: paused,
+            },
+            QuickAction {
+                id: ID_SETTINGS,
+                icon: MenuIcon::Settings,
+                label: "设置".to_string(),
+                enabled: true,
+                active: false,
+            },
+        ];
+
+        let mut items: Vec<MenuItem> = Vec::new();
+
+        // 切换站点二级菜单（收拢避免托盘菜单过长）
+        let site_items: Vec<MenuItem> = cfg
+            .sites
+            .iter()
+            .enumerate()
+            .map(|(idx, site)| MenuItem::Action {
+                id: ID_SITE_BASE + idx,
+                icon: None,
+                label: site.name.clone(),
+                badge: site.hotkey.as_ref().map(|h| h.display.clone()),
+                enabled: true,
+                danger: false,
+                checked: idx == active_site,
+            })
+            .collect();
+        let active_name = cfg
+            .sites
+            .get(active_site)
+            .map(|s| s.name.clone());
+        items.push(MenuItem::Submenu {
+            icon: Some(MenuIcon::Globe),
+            label: "切换站点".to_string(),
+            badge: active_name,
+            items: site_items,
+        });
+
+        items.push(MenuItem::Action {
+            id: ID_REFRESH,
+            icon: Some(MenuIcon::Refresh),
+            label: "刷新当前网页".to_string(),
+            badge: Some("F5".to_string()),
+            enabled: true,
+            danger: false,
+            checked: false,
+        });
+
+        items.push(MenuItem::Separator);
+
+        let pos_short = match cfg.pos_x {
+            HorizontalPos::Left => "居左",
+            HorizontalPos::Center => "居中",
+            HorizontalPos::Right => "居右",
+            _ => "自定义",
+        };
+        let mut layout_sub: Vec<MenuItem> = Vec::new();
         for (id, label, pct) in [
             (ID_WIDTH_24, "窄卡片 (24%)", 24),
             (ID_WIDTH_35, "较窄 (35%)", 35),
@@ -243,32 +199,151 @@ pub fn append_width_pos_submenu(parent: HMENU, cfg: &Config, width_pct: i32) {
             (ID_WIDTH_75, "较宽 (75%)", 75),
             (ID_WIDTH_100, "全屏宽 (100%)", 100),
         ] {
-            let flags = if (width_pct - pct).abs() <= 2 {
-                MF_STRING | MF_CHECKED
-            } else {
-                MF_STRING
-            };
-            AppendMenuW(sub, flags, id, to_wide(label).as_ptr());
+            layout_sub.push(MenuItem::Action {
+                id,
+                icon: None,
+                label: label.to_string(),
+                badge: None,
+                enabled: true,
+                danger: false,
+                checked: (width_pct - pct).abs() <= 2,
+            });
         }
-        AppendMenuW(sub, MF_SEPARATOR, 0, null_mut());
+        layout_sub.push(MenuItem::Separator);
         for (id, label, pos) in [
             (ID_POS_RIGHT, "贴靠右上角", HorizontalPos::Right),
             (ID_POS_CENTER, "水平居中", HorizontalPos::Center),
             (ID_POS_LEFT, "贴靠左上角", HorizontalPos::Left),
         ] {
-            let flags = if cfg.pos_x == pos {
-                MF_STRING | MF_CHECKED
-            } else {
-                MF_STRING
-            };
-            AppendMenuW(sub, flags, id, to_wide(label).as_ptr());
+            layout_sub.push(MenuItem::Action {
+                id,
+                icon: None,
+                label: label.to_string(),
+                badge: None,
+                enabled: true,
+                danger: false,
+                checked: cfg.pos_x == pos,
+            });
         }
-        AppendMenuW(
-            parent,
-            MF_POPUP,
-            sub as usize,
-            to_wide(&format!("面板宽度与位置 ({}%)", width_pct)).as_ptr(),
+        items.push(MenuItem::Submenu {
+            icon: Some(MenuIcon::Layout),
+            label: "面板宽度与位置".to_string(),
+            badge: Some(format!("{}% · {}", width_pct, pos_short)),
+            items: layout_sub,
+        });
+
+        let hz_badge = format!(
+            "{}%~{}%",
+            format_pct_value(cfg.hot_zone_start_pct),
+            format_pct_value(cfg.hot_zone_end_pct)
         );
+        items.push(MenuItem::Action {
+            id: ID_EDIT_HOTZONE,
+            icon: Some(MenuIcon::Target),
+            label: "调节触发区域...".to_string(),
+            badge: Some(hz_badge),
+            enabled: true,
+            danger: false,
+            checked: false,
+        });
+
+        let (theme_icon, theme_label, theme_badge) = match cfg.theme {
+            Theme::Light => (MenuIcon::Moon, "切换为深色主题", "当前浅色"),
+            Theme::Dark => (MenuIcon::Sun, "切换为浅色主题", "当前深色"),
+        };
+        items.push(MenuItem::Action {
+            id: ID_TOGGLE_THEME,
+            icon: Some(theme_icon),
+            label: theme_label.to_string(),
+            badge: Some(theme_badge.to_string()),
+            enabled: true,
+            danger: false,
+            checked: false,
+        });
+
+        items.push(MenuItem::Separator);
+
+        items.push(MenuItem::Action {
+            id: ID_CHECK_UPDATE,
+            icon: Some(MenuIcon::Download),
+            label: "检查更新...".to_string(),
+            badge: Some(format!("v{}", env!("CARGO_PKG_VERSION"))),
+            enabled: true,
+            danger: false,
+            checked: false,
+        });
+
+        items.push(MenuItem::Submenu {
+            icon: Some(MenuIcon::FileText),
+            label: "配置文件".to_string(),
+            badge: None,
+            items: vec![
+                MenuItem::Action {
+                    id: ID_OPEN_CONFIG,
+                    icon: Some(MenuIcon::Edit),
+                    label: "编辑 config.ini".to_string(),
+                    badge: None,
+                    enabled: true,
+                    danger: false,
+                    checked: false,
+                },
+                MenuItem::Action {
+                    id: ID_RELOAD_CONFIG,
+                    icon: Some(MenuIcon::Refresh),
+                    label: "重新加载配置".to_string(),
+                    badge: None,
+                    enabled: true,
+                    danger: false,
+                    checked: false,
+                },
+            ],
+        });
+
+        items.push(MenuItem::Separator);
+
+        items.push(MenuItem::Action {
+            id: ID_RESTART,
+            icon: Some(MenuIcon::Refresh),
+            label: "重启软件".to_string(),
+            badge: None,
+            enabled: true,
+            danger: false,
+            checked: false,
+        });
+
+        items.push(MenuItem::Action {
+            id: ID_EXIT,
+            icon: Some(MenuIcon::Power),
+            label: "退出 TopPeek".to_string(),
+            badge: None,
+            enabled: true,
+            danger: true,
+            checked: false,
+        });
+
+        context_menu::show_context_menu(
+            self.hwnd,
+            pt.x,
+            pt.y,
+            quick_actions,
+            items,
+            dpi,
+            cfg.theme,
+        )
+    }
+}
+
+fn monitor_dpi_at(pt: POINT, fallback_dpi: u32) -> u32 {
+    unsafe {
+        let hmon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+        if !hmon.is_null() {
+            let mut dx = 0u32;
+            let mut dy = 0u32;
+            if GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) == 0 && dx >= 72 {
+                return dx;
+            }
+        }
+        fallback_dpi.max(96)
     }
 }
 

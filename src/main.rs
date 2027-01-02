@@ -3640,6 +3640,7 @@ impl AppState {
             self.cfg.hot_zone_start_pct,
             self.cfg.hot_zone_end_pct,
             self.cfg.hot_zone_px,
+            self.cfg.theme,
         ) {
             let (s, e, px) = normalize_hot_zone(res.start_pct, res.end_pct, res.hot_zone_px);
             self.cfg.hot_zone_start_pct = s;
@@ -4743,15 +4744,23 @@ unsafe extern "system" fn controller_wnd_proc(
             let mouse_msg = (lparam & 0xFFFF) as u32;
             if mouse_msg == WM_LBUTTONUP {
                 state.toggle_panel();
-            } else if mouse_msg == WM_RBUTTONUP {
-                if let Some(tray) = &state.tray {
+            } else if mouse_msg == WM_RBUTTONUP && !state.modal_open {
+                let prev_modal = state.modal_open;
+                state.modal_open = true;
+                let cmd = state.tray.as_ref().and_then(|tray| {
                     tray.show_context_menu(
                         &state.cfg,
                         state.active_site,
                         state.pinned,
                         state.paused,
                         state.geom.width_pct,
-                    );
+                        state.mon.dpi,
+                    )
+                });
+                state.modal_open = prev_modal;
+                state.away_since = None;
+                if let Some(cmd_id) = cmd {
+                    PostMessageW(hwnd, WM_COMMAND, cmd_id, 0);
                 }
             }
             0
