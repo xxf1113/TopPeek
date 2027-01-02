@@ -1464,6 +1464,7 @@ unsafe extern "system" fn dropdown_wnd_proc(
     }
     let data = &mut *ptr;
     match msg {
+        WM_GETDLGCODE => 0x0001, // DLGC_WANTARROWS：允许上下方向键在 IsDialogMessageW 内切换选项
         WM_ERASEBKGND => 1,
         WM_SETCURSOR => {
             SetCursor(LoadCursorW(null_mut(), IDC_HAND));
@@ -2308,7 +2309,40 @@ unsafe extern "system" fn seg_control_proc(
         Some(((rel as usize) * count / inner_w as usize).min(count - 1))
     };
     match msg {
+        WM_GETDLGCODE => 0x0001, // DLGC_WANTARROWS
         WM_ERASEBKGND => 1,
+        WM_KEYDOWN => {
+            let vk = wparam as u16;
+            let seg = &mut state.segs[idx];
+            if !seg.items.is_empty() {
+                let next = if vk == windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_LEFT {
+                    Some(seg.selected.saturating_sub(1))
+                } else if vk == windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_RIGHT {
+                    Some((seg.selected + 1).min(seg.items.len() - 1))
+                } else if vk == VK_SPACE {
+                    Some((seg.selected + 1) % seg.items.len())
+                } else {
+                    None
+                };
+                if let Some(hit) = next {
+                    if seg.selected != hit {
+                        seg.selected = hit;
+                        if state.animations_enabled {
+                            seg.anim_from = seg.anim_cur;
+                            seg.anim_start = Some(std::time::Instant::now());
+                            SetTimer(hwnd, 1, 10, None);
+                        } else {
+                            seg.anim_from = hit as f32;
+                            seg.anim_cur = hit as f32;
+                            seg.anim_start = None;
+                        }
+                        InvalidateRect(hwnd, null_mut(), 0);
+                    }
+                    return 0;
+                }
+            }
+            0
+        }
         WM_SETCURSOR => {
             SetCursor(LoadCursorW(null_mut(), IDC_HAND));
             1
@@ -6957,7 +6991,13 @@ unsafe extern "system" fn hotkey_box_proc(
             EndPaint(hwnd, &ps);
             0
         }
-        WM_GETDLGCODE => DLGC_WANTALLKEYS as LRESULT,
+        WM_GETDLGCODE => {
+            if state.recording_target == Some(target) {
+                DLGC_WANTALLKEYS as LRESULT
+            } else {
+                0
+            }
+        }
         WM_LBUTTONDOWN => {
             SetFocus(hwnd);
             begin_recording(state, target);
@@ -6975,6 +7015,11 @@ unsafe extern "system" fn hotkey_box_proc(
         }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             if state.recording_target != Some(target) {
+                let vk = wparam as u32;
+                if vk == VK_SPACE as u32 || vk == VK_RETURN as u32 {
+                    begin_recording(state, target);
+                    return 0;
+                }
                 return DefWindowProcW(hwnd, msg, wparam, lparam);
             }
             let vk = wparam as u32;
@@ -11115,7 +11160,13 @@ unsafe extern "system" fn sh_hotkey_box_proc(
             EndPaint(hwnd, &ps);
             0
         }
-        WM_GETDLGCODE => DLGC_WANTALLKEYS as LRESULT,
+        WM_GETDLGCODE => {
+            if state.recording {
+                DLGC_WANTALLKEYS as LRESULT
+            } else {
+                0
+            }
+        }
         WM_LBUTTONDOWN => {
             if state.selected.is_none() {
                 return 0;
@@ -12261,9 +12312,24 @@ unsafe extern "system" fn settings_dialog_proc(
         }
         WM_PAINT => {
             let mut ps: PAINTSTRUCT = std::mem::zeroed();
-            let hdc = BeginPaint(hwnd, &mut ps);
+            let screen_hdc = BeginPaint(hwnd, &mut ps);
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(hwnd, &mut rc);
+            let pw = (rc.right - rc.left).max(1);
+            let ph = (rc.bottom - rc.top).max(1);
+            let mem_dc = CreateCompatibleDC(screen_hdc);
+            let mem_bmp = if !mem_dc.is_null() {
+                CreateCompatibleBitmap(screen_hdc, pw, ph)
+            } else {
+                null_mut()
+            };
+            let use_buf = !mem_dc.is_null() && !mem_bmp.is_null();
+            let old_mem_bmp = if use_buf {
+                SelectObject(mem_dc, mem_bmp)
+            } else {
+                null_mut()
+            };
+            let hdc = if use_buf { mem_dc } else { screen_hdc };
 
             // 双栏满铺背景：左侧暖纸白/深炭侧栏，右侧纯白/炭黑画布直通到底部栏。
             let sidebar_rc = RECT {
@@ -12576,6 +12642,20 @@ unsafe extern "system" fn settings_dialog_proc(
                 SelectObject(hdc, old_edit_pen);
                 DeleteObject(edit_pen);
             }
+            if use_buf {
+                let bx = ps.rcPaint.left.clamp(0, pw);
+                let by = ps.rcPaint.top.clamp(0, ph);
+                let bw = (ps.rcPaint.right.clamp(0, pw) - bx).max(0);
+                let bh = (ps.rcPaint.bottom.clamp(0, ph) - by).max(0);
+                if bw > 0 && bh > 0 {
+                    BitBlt(screen_hdc, bx, by, bw, bh, mem_dc, bx, by, SRCCOPY);
+                }
+                SelectObject(mem_dc, old_mem_bmp);
+                DeleteObject(mem_bmp);
+                DeleteDC(mem_dc);
+            } else if !mem_dc.is_null() {
+                DeleteDC(mem_dc);
+            }
             EndPaint(hwnd, &ps);
             0
         }
@@ -12637,12 +12717,22 @@ unsafe extern "system" fn settings_dialog_proc(
         WM_COMMAND => {
             let id = (wparam & 0xFFFF) as i32;
             let notify = ((wparam >> 16) & 0xFFFF) as u32;
+            let ctrl = lparam as HWND;
             if notify == EN_SETFOCUS || notify == EN_KILLFOCUS {
-                // 输入框聚焦 / 失焦：重绘圆角边框的强调色高亮。
-                InvalidateRect(hwnd, null_mut(), 0);
+                // 输入框聚焦 / 失焦：仅局部重绘对应外框区域，避免重绘整个设置窗口。
+                if let Some(&(_, outer, _)) = state.edits.iter().find(|&&(h, _, _)| h == ctrl) {
+                    let dirty = RECT {
+                        left: outer.left - 2,
+                        top: outer.top - 2,
+                        right: outer.right + 2,
+                        bottom: outer.bottom + 2,
+                    };
+                    InvalidateRect(hwnd, &dirty, 0);
+                } else {
+                    InvalidateRect(hwnd, null_mut(), 0);
+                }
                 return 0;
             }
-            let ctrl = lparam as HWND;
             if notify == BN_CLICKED {
                 if let Some(idx) = state.toggles.iter().position(|t| t.hwnd == ctrl) {
                     let animations = state.animations_enabled;

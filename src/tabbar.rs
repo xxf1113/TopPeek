@@ -809,7 +809,15 @@ impl TabBar {
 
     pub fn hide(&self) {
         unsafe {
-            ShowWindow(self.hwnd, SW_HIDE);
+            if !self.hwnd.is_null() {
+                KillTimer(self.hwnd, TIMER_LOADING_ANIM);
+                KillTimer(self.hwnd, TIMER_PILL_ANIM);
+                if !self.state_ptr.is_null() {
+                    let st = &mut *self.state_ptr;
+                    st.pill_anim_start = None;
+                }
+                ShowWindow(self.hwnd, SW_HIDE);
+            }
         }
     }
 }

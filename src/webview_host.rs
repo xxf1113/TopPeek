@@ -2144,7 +2144,7 @@ impl PanelHost {
             }
         }
         if sync_all {
-            let (bounds, bg_ctrls) = {
+            let (bounds, bg_ctrls, active_ctrl) = {
                 let core = self.core.borrow();
                 let mut bg = Vec::new();
                 for (i, s) in core.sessions.iter().enumerate() {
@@ -2155,9 +2155,19 @@ impl PanelHost {
                         bg.push(ctrl.clone());
                     }
                 }
-                (core.web_bounds, bg)
+                let active_ctrl = core
+                    .sessions
+                    .get(core.active)
+                    .filter(|s| !s.suspended && !s.suspending)
+                    .and_then(|s| s.controller.clone());
+                (core.web_bounds, bg, active_ctrl)
             };
             apply_bounds_to_controllers(&bg_ctrls, bounds);
+            if let Some(ctrl) = active_ctrl {
+                unsafe {
+                    let _ = ctrl.NotifyParentWindowPositionChanged();
+                }
+            }
         }
     }
 
@@ -2200,21 +2210,32 @@ impl PanelHost {
             right: (geom.vis_w - WEB_INSET_PX).max(WEB_INSET_PX + 1),
             bottom: (geom.vis_h - WEB_INSET_PX).max(geom.tab_bar_h + 1),
         };
-        let ctrls = {
+        let (ctrls, active_ctrl) = {
             let mut core = self.core.borrow_mut();
             let changed = core.web_bounds.left != bounds.left
                 || core.web_bounds.top != bounds.top
                 || core.web_bounds.right != bounds.right
                 || core.web_bounds.bottom != bounds.bottom;
-            if changed || !active_only {
+            let ctrls = if changed || !active_only {
                 core.web_bounds = bounds;
                 core.collect_bounds_controllers(active_only)
             } else {
                 Vec::new()
-            }
+            };
+            let active_ctrl = core
+                .sessions
+                .get(core.active)
+                .filter(|s| !s.suspended && !s.suspending)
+                .and_then(|s| s.controller.clone());
+            (ctrls, active_ctrl)
         };
         if !ctrls.is_empty() {
             apply_bounds_to_controllers(&ctrls, bounds);
+        }
+        if let Some(ctrl) = active_ctrl {
+            unsafe {
+                let _ = ctrl.NotifyParentWindowPositionChanged();
+            }
         }
         unsafe {
             InvalidateRect(self.hwnd, std::ptr::null(), 1);

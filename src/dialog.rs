@@ -1053,7 +1053,13 @@ unsafe extern "system" fn site_hotkey_box_proc(
             EndPaint(hwnd, &ps);
             0
         }
-        WM_GETDLGCODE => DLGC_WANTALLKEYS as LRESULT,
+        WM_GETDLGCODE => {
+            if state.recording {
+                DLGC_WANTALLKEYS as LRESULT
+            } else {
+                0
+            }
+        }
         WM_LBUTTONDOWN => {
             SetFocus(hwnd);
             state.recording = true;
@@ -1074,6 +1080,15 @@ unsafe extern "system" fn site_hotkey_box_proc(
         }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             if !state.recording {
+                let vk = wparam as u32;
+                if vk == windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_SPACE as u32
+                    || vk == windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_RETURN as u32
+                {
+                    state.recording = true;
+                    set_dialog_error(state, "");
+                    InvalidateRect(hwnd, null_mut(), 0);
+                    return 0;
+                }
                 return DefWindowProcW(hwnd, msg, wparam, lparam);
             }
             let vk = wparam as u32;

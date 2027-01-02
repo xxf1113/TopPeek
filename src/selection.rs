@@ -307,9 +307,49 @@ unsafe fn capture_unfocused_document_via_uia(automation: &IUIAutomation) -> Opti
     best.map(|(text, _)| text)
 }
 
+fn uia_worker_sender() -> Option<&'static std::sync::mpsc::Sender<std::sync::mpsc::Sender<Option<String>>>> {
+    use std::sync::{mpsc, OnceLock};
+    static WORKER: OnceLock<Option<mpsc::Sender<mpsc::Sender<Option<String>>>>> = OnceLock::new();
+    WORKER
+        .get_or_init(|| {
+            let (tx, rx) = mpsc::channel::<mpsc::Sender<Option<String>>>();
+            let spawned = std::thread::Builder::new()
+                .name("uia-selection".into())
+                .spawn(move || unsafe {
+                    use windows::Win32::System::Com::{
+                        CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED,
+                    };
+                    let com_ok = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+                    let automation: Option<IUIAutomation> = CoCreateInstance(
+                        &CUIAutomation,
+                        None::<&windows::core::IUnknown>,
+                        CLSCTX_INPROC_SERVER,
+                    )
+                    .ok();
+                    while let Ok(reply) = rx.recv() {
+                        let result = automation.as_ref().and_then(|auto| {
+                            if let Ok(focused) = auto.GetFocusedElement() {
+                                if let Some((text, _)) = extract_uia_selection(&focused, None, None)
+                                {
+                                    return Some(text);
+                                }
+                            }
+                            capture_unfocused_document_via_uia(auto)
+                        });
+                        let _ = reply.send(result);
+                    }
+                    if com_ok {
+                        CoUninitialize();
+                    }
+                });
+            spawned.ok().map(|_| tx)
+        })
+        .as_ref()
+}
+
 fn capture_via_uia() -> Option<String> {
     unsafe {
-        // 避免前台为 TopPeek 自身窗口时在主 STA 线程内触发同进程 UIA 重入死锁。
+        // 避免前台为 TopPeek 自身窗口时触发同进程 UIA 探测。
         let fg = GetForegroundWindow();
         if !fg.is_null() {
             let mut fg_pid = 0u32;
@@ -318,19 +358,17 @@ fn capture_via_uia() -> Option<String> {
                 return None;
             }
         }
-        let automation: IUIAutomation = CoCreateInstance(
-            &CUIAutomation,
-            None::<&windows::core::IUnknown>,
-            CLSCTX_INPROC_SERVER,
-        )
-        .ok()?;
-        if let Ok(focused) = automation.GetFocusedElement() {
-            if let Some((text, _)) = extract_uia_selection(&focused, None, None) {
-                return Some(text);
-            }
-        }
-        capture_unfocused_document_via_uia(&automation)
     }
+    let tx = uia_worker_sender()?;
+    let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+    if tx.send(reply_tx).is_err() {
+        return None;
+    }
+    // 硬性 160ms 超时上限：即使前台应用可访问性树庞大或卡死，也绝不卡住截图热键触发。
+    reply_rx
+        .recv_timeout(std::time::Duration::from_millis(160))
+        .ok()
+        .flatten()
 }
 
 unsafe fn class_name_of(hwnd: HWND) -> String {

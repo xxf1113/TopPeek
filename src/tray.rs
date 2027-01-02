@@ -80,6 +80,10 @@ impl TrayIcon {
         }
     }
 
+    pub fn is_added(&self) -> bool {
+        self.added
+    }
+
     /// 响应 Explorer 重启（`TaskbarCreated`）或异常丢失时重新注册托盘图标。
     pub fn recreate(&mut self) -> bool {
         if self.hwnd.is_null() || self.icon.is_null() {

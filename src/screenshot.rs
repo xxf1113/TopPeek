@@ -1878,8 +1878,28 @@ unsafe fn paint_overlay(hwnd: HWND, state: &OverlayState) {
     GetClientRect(hwnd, &mut rc);
     let w = (rc.right - rc.left).max(1);
     let h = (rc.bottom - rc.top).max(1);
+    let dirty_l = ps.rcPaint.left.clamp(0, w);
+    let dirty_t = ps.rcPaint.top.clamp(0, h);
+    let dirty_r = ps.rcPaint.right.clamp(dirty_l, w);
+    let dirty_b = ps.rcPaint.bottom.clamp(dirty_t, h);
+    let dirty_w = dirty_r - dirty_l;
+    let dirty_h = dirty_b - dirty_t;
+    if dirty_w <= 0 || dirty_h <= 0 {
+        EndPaint(hwnd, &ps);
+        return;
+    }
 
-    BitBlt(state.buf_dc, 0, 0, w, h, state.dim_dc, 0, 0, SRCCOPY);
+    BitBlt(
+        state.buf_dc,
+        dirty_l,
+        dirty_t,
+        dirty_w,
+        dirty_h,
+        state.dim_dc,
+        dirty_l,
+        dirty_t,
+        SRCCOPY,
+    );
 
     // 选区等待态顶部轻提示胶囊（开始拖拽或进入编辑态自动隐藏）
     if state.phase == Phase::Selecting && matches!(state.drag_mode, DragMode::None) {
@@ -2093,7 +2113,17 @@ unsafe fn paint_overlay(hwnd: HWND, state: &OverlayState) {
         }
     }
 
-    BitBlt(hdc, 0, 0, w, h, state.buf_dc, 0, 0, SRCCOPY);
+    BitBlt(
+        hdc,
+        dirty_l,
+        dirty_t,
+        dirty_w,
+        dirty_h,
+        state.buf_dc,
+        dirty_l,
+        dirty_t,
+        SRCCOPY,
+    );
     EndPaint(hwnd, &ps);
 }
 
@@ -2284,6 +2314,7 @@ unsafe extern "system" fn overlay_wnd_proc(
             let pt = point_from_lparam(lparam);
             match state.drag_mode {
                 DragMode::None => {
+                    let pad = scale(12, state.dpi);
                     if !matches!(&state.site_menu_mode, SiteMenuMode::Closed) {
                         let hover = match hit_test(state, pt) {
                             HitTarget::SiteMenu(idx) => Some(idx),
@@ -2292,7 +2323,13 @@ unsafe extern "system" fn overlay_wnd_proc(
                         if state.site_menu_hover != hover || state.hover_action.is_some() {
                             state.site_menu_hover = hover;
                             state.hover_action = None;
-                            InvalidateRect(hwnd, null_mut(), 0);
+                            let dirty = RECT {
+                                left: state.site_menu_rect.left - pad,
+                                top: state.site_menu_rect.top - pad,
+                                right: state.site_menu_rect.right + pad,
+                                bottom: state.site_menu_rect.bottom + pad,
+                            };
+                            InvalidateRect(hwnd, &dirty, 0);
                         }
                         return 0;
                     }
@@ -2302,7 +2339,13 @@ unsafe extern "system" fn overlay_wnd_proc(
                     };
                     if state.hover_action != hover {
                         state.hover_action = hover;
-                        InvalidateRect(hwnd, null_mut(), 0);
+                        let dirty = RECT {
+                            left: state.bar_rect.left - pad,
+                            top: state.bar_rect.top - pad,
+                            right: state.bar_rect.right + pad,
+                            bottom: state.bar_rect.bottom + pad,
+                        };
+                        InvalidateRect(hwnd, &dirty, 0);
                     }
                 }
                 DragMode::SelectNew => {

@@ -127,6 +127,7 @@ const WM_ENDSESSION: u32 = 0x0016;
 const WM_POWERBROADCAST: u32 = 0x0218;
 const WM_WTSSESSION_CHANGE: u32 = 0x02B1;
 const WM_SETTINGCHANGE: u32 = 0x001A;
+const WM_DPICHANGED: u32 = 0x02E0;
 const NOTIFY_FOR_THIS_SESSION: u32 = 0;
 const WTS_CONSOLE_CONNECT: usize = 0x1;
 const WTS_CONSOLE_DISCONNECT: usize = 0x2;
@@ -4754,7 +4755,7 @@ unsafe extern "system" fn controller_wnd_proc(
             match wparam {
                 TIMER_POLL => state.poll(),
                 TIMER_DAV => {
-                    if state.tray.is_none() {
+                    if state.tray.as_ref().is_none_or(|t| !t.is_added()) {
                         state.ensure_tray_icon(false);
                     }
                     if let Some(message) = dav_sync::tick() {
@@ -5130,7 +5131,7 @@ unsafe extern "system" fn controller_wnd_proc(
             }
             0
         }
-        WM_DISPLAYCHANGE => {
+        WM_DISPLAYCHANGE | WM_DPICHANGED => {
             state.close_tab_switcher();
             if matches!(state.panel_state, PanelState::Hidden) {
                 state.refresh_monitor_geometry();
@@ -5257,23 +5258,41 @@ fn bool_ini(v: bool) -> &'static str {
 }
 
 fn trace(msg: &str) {
-    let dir = std::env::var_os("LOCALAPPDATA")
-        .map(std::path::PathBuf::from)
-        .map(|p| p.join("TopPeek"));
-    if let Some(dir) = dir {
+    const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
+    static LOG_PATH: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    let path = LOG_PATH.get_or_init(|| {
+        let dir = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .map(|p| p.join("TopPeek"))?;
         let _ = std::fs::create_dir_all(&dir);
-        if let Ok(mut file) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(dir.join("TopPeek.log"))
-        {
-            use std::io::Write;
-            let _ = writeln!(file, "{msg}");
-        }
+        Some(dir.join("TopPeek.log"))
+    });
+    let Some(log_path) = path.as_ref() else {
+        return;
+    };
+    if std::fs::metadata(log_path).is_ok_and(|m| m.len() >= MAX_LOG_BYTES) {
+        let old_path = log_path.with_extension("log.old");
+        let _ = std::fs::remove_file(&old_path);
+        let _ = std::fs::rename(log_path, &old_path);
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_path)
+    {
+        use std::io::Write;
+        let _ = writeln!(file, "{msg}");
     }
 }
 
 unsafe fn run_app() {
+    let mutex_name = to_wide("Local\\TopHoverPanel_SingleInstance_v1");
+    let mutex = CreateMutexW(null_mut(), 0, mutex_name.as_ptr());
+    if !mutex.is_null() && GetLastError() == ERROR_ALREADY_EXISTS {
+        CloseHandle(mutex);
+        return;
+    }
+
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
     let icc = INITCOMMONCONTROLSEX {
@@ -5290,13 +5309,6 @@ unsafe fn run_app() {
         SuppressExternalCodecs: 0,
     };
     GdiplusStartup(&mut gdip_token, &gdip_input, null_mut());
-
-    let mutex_name = to_wide("Local\\TopHoverPanel_SingleInstance_v1");
-    let mutex = CreateMutexW(null_mut(), 0, mutex_name.as_ptr());
-    if !mutex.is_null() && GetLastError() == ERROR_ALREADY_EXISTS {
-        CloseHandle(mutex);
-        return;
-    }
 
     let cfg_path = config_path();
     let cfg = load_or_create_config(&cfg_path);
